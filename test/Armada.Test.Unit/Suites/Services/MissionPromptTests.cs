@@ -1869,7 +1869,7 @@ namespace Armada.Test.Unit.Suites.Services
                 {
                     LoggingModule logging = CreateLogging();
                     ArmadaSettings settings = CreateSettings();
-                    settings.CaptainInstructionByteBudget = 1;
+                    settings.CaptainInstructionByteBudget = 5000000;
                     StubGitService git = new StubGitService();
                     MissionService service = CreateMissionService(logging, testDb.Driver, settings, git);
 
@@ -1900,7 +1900,7 @@ namespace Armada.Test.Unit.Suites.Services
                         AssertContains("mission.rules", payload, "module names must be recorded");
                         AssertContains("mission.project_context_wrapper", payload, "vessel context module must be recorded");
                         AssertContains("mission.model_context_wrapper", payload, "model context module must be recorded");
-                        AssertContains("\"OverBudget\":true", payload, "a file over the configured budget must be flagged");
+                        AssertContains("\"OverBudget\":false", payload, "a delivered file must fit the configured budget");
                         AssertEqual(mission.Id, events[0].MissionId, "the event must be attributed to the mission");
                     }
                     finally
@@ -4323,9 +4323,14 @@ namespace Armada.Test.Unit.Suites.Services
                 await Task.CompletedTask;
             });
 
-            await RunTest("An over-budget brief records a named warning event", async () =>
+            await RunTest("An irreducible over-budget brief refuses launch and records the required content", async () =>
             {
                 SampleBrief over = await RenderSampleBriefAsync(MissionModeEnum.Implementation, "Worker", byteBudget: 4000);
+                AssertContains("prompt_budget_exceeded:", over.Refusal ?? "", "irreducible required content must refuse launch");
+                AssertContains("\"OverBudget\":true", over.BudgetPayload, "retained telemetry marks the refused required-content floor");
+                AssertContains("No captain was launched", over.Refusal ?? "", "the refusal names the launch outcome");
+                AssertTrue(over.FileBytes > 4000, "the retained evidence preserves the required floor rather than cutting it");
+                AssertContains("## Required Output Contract", over.Content, "required output survives refusal");
                 AssertEqual(1, over.OverBudgetPayloads.Count, "one mission.prompt_over_budget event is recorded");
                 string payload = over.OverBudgetPayloads[0];
                 AssertContains("\"ByteBudget\":4000", payload, "the event names the budget");
@@ -4333,6 +4338,7 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertContains("\"LargestModules\":", payload, "the event names the largest modules");
 
                 SampleBrief under = await RenderSampleBriefAsync(MissionModeEnum.Implementation, "Worker", byteBudget: 5000000);
+                AssertNull(under.Refusal, "a brief within budget is delivered normally");
                 AssertEqual(0, under.OverBudgetPayloads.Count, "a brief within budget records no warning");
             });
         }
@@ -4350,6 +4356,10 @@ namespace Armada.Test.Unit.Suites.Services
             public string LaunchPrompt { get; set; } = "";
             public int LaunchPromptBytes { get; set; }
             public List<string> OverBudgetPayloads { get; set; } = new List<string>();
+
+            public string? Refusal { get; set; }
+
+            public string BudgetPayload { get; set; } = String.Empty;
         }
 
         private const string SampleSkillDry =
@@ -4454,15 +4464,25 @@ namespace Armada.Test.Unit.Suites.Services
                     dock = await testDb.Driver.Docks.CreateAsync(dock);
                     mission.DockId = dock.Id;
 
-                    await service.GenerateClaudeMdAsync(worktree, mission, vessel, captain);
+                    string? refusal = null;
+                    try
+                    {
+                        await service.GenerateClaudeMdAsync(worktree, mission, vessel, captain);
+                    }
+                    catch (InvalidOperationException ex) when (ex.Message.StartsWith("prompt_budget_exceeded:", StringComparison.Ordinal))
+                    {
+                        refusal = ex.Message;
+                    }
 
                     SampleBrief brief = new SampleBrief();
+                    brief.Refusal = refusal;
                     brief.Label = mode + " " + persona;
                     brief.Content = await File.ReadAllTextAsync(Path.Combine(worktree, "CLAUDE.md"));
                     brief.FileBytes = System.Text.Encoding.UTF8.GetByteCount(brief.Content);
 
                     List<ArmadaEvent> budgets = await testDb.Driver.Events.EnumerateByTypeAsync("mission.prompt_budget", 10);
                     AssertEqual(1, budgets.Count, "one prompt-budget event per brief");
+                    brief.BudgetPayload = budgets[0].Payload ?? String.Empty;
                     PromptBudgetModules? ledger = System.Text.Json.JsonSerializer.Deserialize<PromptBudgetModules>(budgets[0].Payload ?? "{}");
                     brief.Modules = ledger?.Modules ?? new Dictionary<string, int>();
                     brief.UntrackedBytes = brief.FileBytes - brief.Modules.Values.Sum();

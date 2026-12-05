@@ -21,6 +21,15 @@ namespace Armada.Test.Unit.Suites.Services
         /// <summary>Run all tests.</summary>
         protected override async Task RunTestsAsync()
         {
+            await RunTest("Numeric load measurements do not consume git anchor slots", () =>
+            {
+                List<string> paths = MissionSubjectExtractor.ExtractPaths(
+                    "Load average 23.38/22.20/12.31. Read src/v1.2/Packet.cs and 2024/07/Parser.cs.");
+                AssertEqual(2, paths.Count, "Only the two source paths are anchor subjects.");
+                AssertEqual("src/v1.2/Packet.cs", paths[0], "A versioned directory remains valid.");
+                AssertEqual("2024/07/Parser.cs", paths[1], "Numeric directories retain a source file.");
+            });
+
             await RunTest("Plain repo-relative path is extracted unchanged", () =>
             {
                 List<string> paths = MissionSubjectExtractor.ExtractPaths(

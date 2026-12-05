@@ -1521,6 +1521,8 @@ namespace Armada.Core.Services
                 }
                 catch (Exception ex)
                 {
+                    bool promptBudgetExceeded = ex is InvalidOperationException
+                        && ex.Message.StartsWith("prompt_budget_exceeded:", StringComparison.Ordinal);
                     bool capacityWait = ex is HarborLaunchException harborFailure
                         && String.Equals(harborFailure.Reason, MissionAssignmentHold.HarborRunnerCapacity, StringComparison.Ordinal);
                     if (capacityWait)
@@ -1535,7 +1537,12 @@ namespace Armada.Core.Services
                     mission.AssignmentState = capacityWait
                         ? MissionAssignmentStateEnum.WaitingForDependency
                         : MissionAssignmentStateEnum.Failed;
-                    mission.Status = MissionStatusEnum.Pending;
+                    mission.Status = promptBudgetExceeded ? MissionStatusEnum.Failed : MissionStatusEnum.Pending;
+                    if (promptBudgetExceeded)
+                    {
+                        mission.FailureReason = ex.Message;
+                        mission.CompletedUtc = DateTime.UtcNow;
+                    }
                     mission.CaptainId = null;
                     // Keep a retained root-continuation (or inherited) branch so the retry continues it
                     // rather than cutting a fresh one from the default branch and orphaning committed work.
@@ -1558,6 +1565,13 @@ namespace Armada.Core.Services
                             " after launch failure for mission " + mission.Id + ": " + reclaimEx.Message);
                     }
                     await ClearHarborProvisionAttemptAfterConfirmedReclaimAsync(mission, dock, token).ConfigureAwait(false);
+
+                    if (promptBudgetExceeded && assignmentRestored)
+                    {
+                        await AppendMissionActivityAsync(mission.Id, "assignment refused: " + ex.Message, token).ConfigureAwait(false);
+                        await MissionAttemptFactRecorder.RecordAsync(_Database, mission, MissionAttemptFactTypeEnum.Failed,
+                            "prompt_budget_exceeded", _Logging, token).ConfigureAwait(false);
+                    }
 
                     if (capacityWait)
                     {
@@ -4896,6 +4910,12 @@ namespace Armada.Core.Services
 
             await RecordPromptBudgetAsync(mission, captain, ledger, instructionsRelativePath, content, memorySlimming, token).ConfigureAwait(false);
             await RecordPromptOverBudgetAsync(mission, captain, assembledBytes, assembledModules, ledger, content, token).ConfigureAwait(false);
+
+            int finalBytes = System.Text.Encoding.UTF8.GetByteCount(content);
+            if (finalBytes > _Settings.CaptainInstructionByteBudget)
+                throw new InvalidOperationException("prompt_budget_exceeded: required instruction content is " + finalBytes
+                    + " UTF-8 bytes; configured limit is " + _Settings.CaptainInstructionByteBudget
+                    + ". No captain was launched. Keep required criteria and rules intact; revise the brief or its configured limit before retrying.");
         }
 
         /// <summary>

@@ -132,6 +132,7 @@ namespace Armada.Core.Services
                     candidate = candidate.Substring(2);
                 }
 
+                if (IsNumericPath(candidate)) continue;
                 if (!seen.Add(candidate)) continue;
 
                 results.Add(candidate);
@@ -139,6 +140,18 @@ namespace Armada.Core.Services
             }
 
             return results;
+        }
+
+        /// <summary>
+        /// Whether a path-shaped token contains only numeric measurements and separators.
+        /// </summary>
+        internal static bool IsNumericPath(string value)
+        {
+            foreach (char character in value)
+            {
+                if (!Char.IsDigit(character) && character != '.' && character != '/') return false;
+            }
+            return true;
         }
 
         /// <summary>

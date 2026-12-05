@@ -59,6 +59,19 @@ namespace Armada.Test.Unit.Suites.Services
         /// <summary>Run all tests.</summary>
         protected override async Task RunTestsAsync()
         {
+            await RunTest("A stale foreign worktree refusal without a test failure is Infra", () =>
+            {
+                DefinitionOfDoneFailureClassifier classifier = new DefinitionOfDoneFailureClassifier();
+                string refusal = "Shutting down MSBuild server...\n--- STDERR ---\narmada: refusing stale foreign ExampleLibrary worktree without changing it";
+                AssertEqual(DefinitionOfDoneFailureClassEnum.Infra, classifier.Classify("unit-test", 1, refusal),
+                    "Sibling preparation refused before the test command ran.");
+                AssertEqual(DefinitionOfDoneFailureClassEnum.TestFail, classifier.Classify("unit-test", 1, refusal + "\nFailed: 1, Passed: 10"),
+                    "A real failed test still wins over a quoted preparation refusal.");
+                AssertEqual(DefinitionOfDoneFailureClassEnum.TestFail, classifier.Classify("unit-test", 1, "unrecognized command failure"),
+                    "An unknown nonzero test command keeps the existing failure default.");
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
+
             await RunTest("A single deterministic assertion failure is TestFail even beside weak environment words", () =>
             {
                 DefinitionOfDoneFailureClassifier classifier = new DefinitionOfDoneFailureClassifier();

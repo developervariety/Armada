@@ -5009,6 +5009,7 @@ namespace Armada.Server
                 "start_from_ref_missing",
                 "start_from_ref_base_missing",
                 "start_from_ref_unverified",
+                "prompt_budget_exceeded",
                 "provisioning fault",
                 "ineffective_rescue",
                 "working_directory_sync_failed",

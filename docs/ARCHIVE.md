@@ -41,6 +41,8 @@ Every key starts with `archive.keyPrefix`.
 | `raw/manifests/<yyyy>/<MM>/<yyyy-MM-ddTHHmmssZ>-<run>.jsonl` | One run's manifest: path, size, SHA-256, key and time of each archived file or bundle; a bundle's line names its folder and carries `bundledFiles`. |
 | `trace/<yyyy>/<MM>/<id>.json` | One trace record. |
 
+On Linux, a temporary folder bundle is created with owner-only read and write permissions. Its permission mode is set in the file creation call, independently of an ambient group-writable umask. Source identity and permission checks still apply to every packed history file and to the bundle.
+
 ## Contracts
 
 - `IArchiveSink` uploads a file or in-memory content and reports success only

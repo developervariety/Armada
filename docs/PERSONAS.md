@@ -562,7 +562,14 @@ and written sizes, the largest modules and every module the backstop
 shortened. The metadata description keeps bounded head-and-tail context beside
 its complete criteria and output references. The final reference pass can drop
 small code-index lookup guidance and updates its ledger size to zero. It does
-not drop the persona, rules or metadata to hide a budget excess.
+not drop the persona, rules or metadata to hide a budget excess. If the final
+file still exceeds the limit, generation refuses launch with
+`prompt_budget_exceeded`, the final UTF-8 byte count and the configured limit.
+The full rendered file and budget events remain available as evidence. No
+captain process starts. The mission ends Failed with that reason, and automatic
+recovery reports the configuration problem instead of creating a larger rescue.
+Required criteria and rules remain intact; the operator must revise the brief or
+its configured limit before an explicit restart.
 
 When commit metadata is on and the mission is not read-only, the launch prompt
 ends with the `commit.instructions_preamble` text and the Armada trailers. The

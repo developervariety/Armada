@@ -34,6 +34,16 @@ namespace Armada.Test.Unit.Suites.Services
         /// </summary>
         protected override async Task RunTestsAsync()
         {
+            await RunTest("Context manifest excludes numeric measurements and preserves versioned source paths", () =>
+            {
+                List<string> paths = ContextPackManifest.ExtractAssignedPaths(
+                    "Host load average 23.38/22.20/12.31. Read src/v1.2/Packet.cs and 2024/07/Parser.cs.");
+                AssertEqual(2, paths.Count, "Load averages must not consume an assigned-file slot.");
+                AssertTrue(paths.Contains("src/v1.2/Packet.cs"), "Versioned source directories remain valid.");
+                AssertTrue(paths.Contains("2024/07/Parser.cs"), "Numeric directories with a source file remain valid.");
+                return Task.CompletedTask;
+            });
+
             await RunTest("Unified query reuses the code index without query embeddings or implicit builds", async () =>
             {
                 TestRepository repository = await CreateRepositoryWithFilesAsync(new Dictionary<string, string>

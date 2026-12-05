@@ -7,6 +7,15 @@ upstream integrations and excludes changes already present at that baseline.
 
 ## Unreleased
 
+- Create temporary history archive bundles with private Linux permissions at file creation; keep archive source guards and synthetic archive fixture modes independent of the caller’s umask.
+
+
+- Classify an explicit stale foreign worktree preparation refusal as infrastructure when no test failed; preserve named test failures and unknown nonzero exits.
+
+- Keep saved Ask input disabled until history and active-turn status load, so a late history read cannot erase a new reply.
+- Ignore numeric slash-separated measurements when extracting assigned context paths; retain versioned source directories.
+- Refuse captain launch with a named byte-budget error when required instruction content cannot fit; retain required text and budget evidence.
+
 - Local image retention removes only matching old tags, preserves untagged parents, and leaves unrelated dangling images intact.
 
 - Resume a never-started cancelled Judge on its directly completed, approved producer after dependency recovery; retain failed-voyage, owner, source and review guards.

@@ -328,6 +328,33 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             }).ConfigureAwait(false);
 
+            const string writableSourceTest = "Archive refuses a group-writable source before upload and keeps its bytes";
+            if (!OperatingSystem.IsLinux()) SkipTest(writableSourceTest, "Linux inode permission guard is not available on this platform.");
+            else await RunTest(writableSourceTest, async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Layout layout = CreateLayout();
+                    try
+                    {
+                        string file = CreateRetentionFile(Path.Combine(layout.Settings.LogDirectory, "missions"), "msn_group_writable.log", DateTime.UtcNow.AddDays(-40));
+                        File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite);
+                        byte[] expected = File.ReadAllBytes(file);
+                        FakeArchiveSink sink = new FakeArchiveSink();
+                        DiskLifecycleService service = CreateArchivingService(testDb, layout, sink);
+                        layout.Settings.DiskLifecycle.Enabled = true;
+                        layout.Settings.DiskLifecycle.DryRun = false;
+                        DiskLifecycleReport report = await service.ReconcileAsync().ConfigureAwait(false);
+                        AssertTrue(File.ReadAllBytes(file).SequenceEqual(expected), "The unqualified source remains byte-exact.");
+                        AssertEqual(0, sink.VerifyCalls, "Source permission qualification precedes remote reads.");
+                        AssertFalse(sink.Puts.Any(key => key.EndsWith("/msn_group_writable.log", StringComparison.Ordinal)), "The unqualified source is never uploaded.");
+                        AssertEqual(1, report.ArchiveFailures, "The refusal is counted rather than silently skipped.");
+                        AssertTrue(report.Actions.Any(action => action.Path == file && action.Reason.Contains("local_read_failed", StringComparison.Ordinal)), "The source-read refusal is explicit.");
+                    }
+                    finally { Cleanup(layout); }
+                }
+            }).ConfigureAwait(false);
+
             await RunTest("With the archive active an expired history file is uploaded and verified before it is freed, and the pass writes a manifest", async () =>
             {
                 using TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false);
@@ -1029,6 +1056,7 @@ namespace Armada.Test.Unit.Suites.Services
                 {
                     string expired = CreateEvidenceFolder(Path.Combine(layout.Settings.LogDirectory, "operator-evidence"), "proof-big", DateTime.UtcNow.AddDays(-20));
                     File.WriteAllText(Path.Combine(expired, "checkout", "src", "Extra.cs"), "class Extra { }");
+                    SetArchiveSourceMode(Path.Combine(expired, "checkout", "src", "Extra.cs"));
                     File.SetLastWriteTimeUtc(Path.Combine(expired, "checkout", "src", "Extra.cs"), DateTime.UtcNow.AddDays(-20));
                     FakeArchiveSink sink = new FakeArchiveSink();
                     DiskLifecycleService service = CreateArchivingService(testDb, layout, sink);
@@ -2040,7 +2068,10 @@ namespace Armada.Test.Unit.Suites.Services
             if (keep) File.WriteAllText(Path.Combine(folder, ".armada-keep"), "pinned");
 
             foreach (string file in Directory.EnumerateFiles(folder, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }))
+            {
+                SetArchiveSourceMode(file);
                 File.SetLastWriteTimeUtc(file, writtenUtc);
+            }
             foreach (string directory in Directory.EnumerateDirectories(folder, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }).OrderByDescending(d => d.Length))
                 Directory.SetLastWriteTimeUtc(directory, writtenUtc);
             Directory.SetLastWriteTimeUtc(folder, writtenUtc);
@@ -2084,8 +2115,15 @@ namespace Armada.Test.Unit.Suites.Services
             Directory.CreateDirectory(root);
             string file = Path.Combine(root, name);
             File.WriteAllText(file, new string('d', 1024));
+            SetArchiveSourceMode(file);
             File.SetLastWriteTimeUtc(file, writtenUtc);
             return file;
+        }
+
+        private static void SetArchiveSourceMode(string file)
+        {
+            // Archive fixtures model closed, owner-writable history independently of the caller's umask.
+            if (OperatingSystem.IsLinux()) File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
 
         private static void Cleanup(Layout layout)

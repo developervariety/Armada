@@ -19,6 +19,11 @@ stored successful turns rather than accepting client-supplied history.
 
 ## Turn requests and restart
 
+The saved-thread composer stays disabled until the selected thread's history
+and active-turn status have loaded. A failed read stays visible and keeps the
+composer disabled until a successful reload. A late initial history response
+cannot replace a newly sent reply.
+
 Each send has a client request identifier. The database stores that identifier
 and claims the thread before the runtime starts. A second request with the same
 identifier and payload returns the stored result or its current state. A changed

@@ -266,6 +266,10 @@ source owners.
 
 ## Retrieval and captain recall
 
+Assigned-path extraction ignores slash-separated numeric measurements such as
+`23.38/22.20/12.31`. Versioned source paths such as `src/v1.2/Packet.cs` and
+`2024/07/Parser.cs` remain valid file references.
+
 `ContextRetrievalService` is the retrieval layer over the built index. It takes
 a request — free query text and/or explicit topics, the requesting persona, the
 vessel, and a leaf byte budget — and returns an ordered result in three

@@ -65,7 +65,7 @@ namespace Armada.Core.Services
             foreach (Match match in _PathPattern.Matches(missionText))
             {
                 string candidate = Clean(match.Value);
-                if (String.IsNullOrEmpty(candidate)) continue;
+                if (String.IsNullOrEmpty(candidate) || MissionSubjectExtractor.IsNumericPath(candidate)) continue;
                 if (candidate.IndexOf("..", StringComparison.Ordinal) >= 0) continue;
                 if (MissionSubjectExtractor.IsExternalSourceTreePath(candidate)) continue;
                 if (!seen.Add(candidate)) continue;
@@ -106,7 +106,7 @@ namespace Armada.Core.Services
             foreach (Match match in _PathPattern.Matches(missionText))
             {
                 string candidate = Clean(match.Value);
-                if (!candidate.StartsWith("../", StringComparison.Ordinal)) continue;
+                if (!candidate.StartsWith("../", StringComparison.Ordinal) || MissionSubjectExtractor.IsNumericPath(candidate)) continue;
                 if (!seen.Add(candidate)) continue;
 
                 results.Add(candidate);

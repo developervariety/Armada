@@ -575,6 +575,88 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
+            await RunTest("TryAssign_RequiredInstructionsExceedBudget_ReleasesCaptainAndLaunchesNothing", async () =>
+            {
+                foreach (int budget in new int[] { 1, ArmadaSettings.DefaultCaptainInstructionByteBudget })
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        LoggingModule logging = CreateLogging();
+                        ArmadaSettings settings = CreateSettings();
+                        settings.CaptainInstructionByteBudget = budget;
+                        StubGitService git = new StubGitService();
+                        IDockService dock = new DockService(logging, testDb.Driver, settings, git);
+                        ICaptainService captains = new CaptainService(logging, testDb.Driver, settings, git, dock);
+                        int launches = 0;
+                        string criterion = "Required acceptance criteria must stay intact.";
+                        captains.OnLaunchAgent = async (_, _, launchDock) =>
+                        {
+                            launches++;
+                            string instructions = await File.ReadAllTextAsync(Path.Combine(launchDock.WorktreePath!, "CLAUDE.md")).ConfigureAwait(false);
+                            AssertContains(criterion, instructions, "the admitted brief retains its required criterion");
+                            return 12345;
+                        };
+                        MissionService missions = new MissionService(logging, testDb.Driver, settings, dock, captains,
+                            resourcePressureAdmission: TestResourcePressure.Unconstrained(settings));
+                        Vessel vessel = await testDb.Driver.Vessels.CreateAsync(new Vessel("instruction-budget-vessel", "https://github.com/test/repo.git")
+                        {
+                            DefaultBranch = "main", AllowConcurrentMissions = true
+                        }).ConfigureAwait(false);
+                        Captain captain = await testDb.Driver.Captains.CreateAsync(new Captain("instruction-budget-captain")
+                        {
+                            State = CaptainStateEnum.Idle
+                        }).ConfigureAwait(false);
+                        Voyage voyage = await testDb.Driver.Voyages.CreateAsync(new Voyage("Instruction budget")
+                        {
+                            Status = VoyageStatusEnum.InProgress
+                        }).ConfigureAwait(false);
+                        Objective objective = await testDb.Driver.Objectives.CreateAsync(new Objective
+                        {
+                            Title = "Keep required criteria", VoyageIds = new List<string> { voyage.Id },
+                            AcceptanceCriteria = new List<string> { criterion }
+                        }).ConfigureAwait(false);
+                        Mission mission = await testDb.Driver.Missions.CreateAsync(new Mission("Instruction budget", "Follow the required acceptance criteria.")
+                        {
+                            VesselId = vessel.Id, VoyageId = voyage.Id, Status = MissionStatusEnum.Pending
+                        }).ConfigureAwait(false);
+
+                        bool assigned = await missions.TryAssignAsync(mission, vessel).ConfigureAwait(false);
+                        Mission? stored = await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false);
+                        Captain? currentCaptain = await testDb.Driver.Captains.ReadAsync(captain.Id).ConfigureAwait(false);
+                        Objective? retained = await testDb.Driver.Objectives.ReadAsync(objective.Id).ConfigureAwait(false);
+                        AssertEqual(criterion, retained!.AcceptanceCriteria[0], "a refusal never shortens the owning acceptance criteria");
+                        if (budget == 1)
+                        {
+                            AssertFalse(assigned, "irreducible required content refuses assignment");
+                            AssertEqual(0, launches, "oversized instructions never reach the launch callback");
+                            AssertEqual(CaptainStateEnum.Idle, currentCaptain!.State, "the refused captain is released");
+                            AssertNull(currentCaptain.CurrentMissionId, "the refused captain holds no mission");
+                            AssertNull(currentCaptain.ProcessId, "the refused captain has no process");
+                            AssertEqual(MissionStatusEnum.Failed, stored!.Status, "a deterministic budget refusal does not requeue provisioning");
+                            AssertContains("prompt_budget_exceeded:", stored.FailureReason ?? String.Empty, "the persisted refusal is actionable");
+                            AssertNotNull(stored.CompletedUtc, "the refusal is terminal until an explicit repair and restart");
+                            int docksBeforeRetry = (await testDb.Driver.Docks.EnumerateByVesselAsync(vessel.Id).ConfigureAwait(false)).Count;
+                            AssertFalse(await missions.TryAssignAsync(stored, vessel).ConfigureAwait(false), "a later assignment sweep cannot retry terminal work");
+                            AssertEqual(docksBeforeRetry, (await testDb.Driver.Docks.EnumerateByVesselAsync(vessel.Id).ConfigureAwait(false)).Count,
+                                "the next sweep provisions no second dock");
+                            AssertEqual(0, launches, "the next sweep still launches no captain");
+                            AssertNull(stored.ProcessId, "a refused launch records no process");
+                            List<Signal> signals = await testDb.Driver.Signals.EnumerateRecentAsync(50).ConfigureAwait(false);
+                            AssertTrue(signals.Any(signal => signal.Type == SignalTypeEnum.Error
+                                && signal.FromCaptainId == captain.Id
+                                && signal.Payload != null && signal.Payload.Contains("prompt_budget_exceeded", StringComparison.Ordinal)),
+                                "the launch error names the budget refusal");
+                        }
+                        else
+                        {
+                            AssertTrue(assigned, "the ordinary budget admits the same required content");
+                            AssertEqual(1, launches, "the ordinary-budget control launches once");
+                            AssertEqual(12345, stored!.ProcessId, "the admitted launch records its process");
+                        }
+                    }
+                }
+            });
+
             await RunTest("Held dock failure remains visible and stops after one retry", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))

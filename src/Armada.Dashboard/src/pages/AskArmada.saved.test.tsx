@@ -18,12 +18,15 @@ vi.mock('../context/LocaleContext', () => {
   return { useLocale: () => context };
 });
 vi.mock('../context/WebSocketContext', () => ({ useWebSocket: () => ({ subscribe: () => () => undefined }) }));
-vi.mock('../components/shared/CaptainChatPanel', () => ({ default: (props: MockPanelProps) => (
+const panelReadiness = vi.hoisted(() => ({ observe: undefined as ((disabled: boolean) => void) | undefined }));
+vi.mock('../components/shared/CaptainChatPanel', () => ({ default: (props: MockPanelProps) => {
+  panelReadiness.observe?.(props.inputDisabled ?? false);
+  return (
   <div data-testid="chat-panel">{props.emptyState}{props.notice}{props.turns.map((turn) => <div key={turn.id}><p>{turn.text}</p>{turn.thinking && <span>{turn.thinking}</span>}</div>)}
-    <input aria-label="Message" value={props.input} onChange={(event) => props.onInputChange(event.target.value)} />
+    <input aria-label="Message" disabled={props.inputDisabled} value={props.input} onChange={(event) => props.onInputChange(event.target.value)} />
     <button disabled={!props.canSend} onClick={props.onSend}>Send</button>
   </div>
-) }));
+); } }));
 vi.mock('../components/askGreetings', () => ({ randomGreeting: () => 'Ahoy! How can Armada help?' }));
 vi.mock('../components/shared/ErrorModal', () => ({ default: (props: { error: string }) => props.error ? <div role="alert">{props.error}</div> : null }));
 
@@ -35,6 +38,7 @@ interface MockPanelProps {
   onInputChange: (value: string) => void;
   onSend: () => void;
   canSend: boolean;
+  inputDisabled?: boolean;
 }
 
 const captain = { id: 'cpt_test', name: 'Test captain', runtime: 'ClaudeCode', model: 'test' } as Captain;
@@ -77,7 +81,7 @@ function setup() {
 }
 
 describe('Ask Armada saved conversations', () => {
-  beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); setup(); });
+  beforeEach(() => { vi.clearAllMocks(); panelReadiness.observe = undefined; localStorage.clear(); setup(); });
 
   it('loads saved turns and keeps thread metadata edits in the service', async () => {
     await renderSavedPage();
@@ -154,6 +158,7 @@ describe('Ask Armada saved conversations', () => {
     vi.mocked(listAskTurns).mockResolvedValue([] as never);
     vi.mocked(sendAskTurn).mockResolvedValue({ statusCode: 200, turn, message: null } as never);
     await renderSavedPage();
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled());
     fireEvent.change(await screen.findByLabelText('Message'), { target: { value: 'Which captains are stalled?' } });
     fireEvent.click(screen.getByText('Send'));
     await screen.findByText('No captains are stalled.');
@@ -162,6 +167,68 @@ describe('Ask Armada saved conversations', () => {
     expect(request.requestId).toMatch(/^[-a-z0-9]+$/i);
     expect(request).not.toHaveProperty('history');
     expect(screen.getByText('I checked.')).toBeInTheDocument();
+  });
+
+  it('waits for the saved history before accepting a new turn', async () => {
+    const history = deferred<AskTurn[]>();
+    vi.mocked(listAskTurns).mockReturnValue(history.promise as never);
+    vi.mocked(sendAskTurn).mockResolvedValue({ statusCode: 200, turn, message: null } as never);
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Saved conversations' }));
+    const message = await screen.findByLabelText('Message');
+    expect(message).toBeDisabled();
+    fireEvent.change(message, { target: { value: 'Which captains are stalled?' } });
+    fireEvent.click(screen.getByText('Send'));
+    expect(sendAskTurn).not.toHaveBeenCalled();
+
+    await act(async () => { history.resolve([]); });
+    await waitFor(() => expect(message).toBeEnabled());
+    fireEvent.change(message, { target: { value: 'Which captains are stalled?' } });
+    fireEvent.click(screen.getByText('Send'));
+    expect(await screen.findByText('No captains are stalled.')).toBeInTheDocument();
+    expect(screen.getByText('I checked.')).toBeInTheDocument();
+    expect(sendAskTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['reopen saved mode', 'toggle archived'] as const)('invalidates loaded history in every render before %s reloads it', async (reload) => {
+    const history = deferred<AskTurn[]>();
+    vi.mocked(listAskTurns).mockResolvedValueOnce([] as never).mockReturnValue(history.promise as never);
+    vi.mocked(sendAskTurn).mockResolvedValue({ statusCode: 200, turn, message: null } as never);
+    await renderSavedPage();
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Which captains are stalled?' } });
+    if (reload === 'reopen saved mode') fireEvent.click(screen.getByRole('tab', { name: 'Temporary chat' }));
+    const renderedDisabled: boolean[] = [];
+    panelReadiness.observe = (disabled) => renderedDisabled.push(disabled);
+    if (reload === 'reopen saved mode') fireEvent.click(screen.getByRole('tab', { name: 'Saved conversations' }));
+    else fireEvent.click(screen.getByLabelText('Show archived'));
+    await waitFor(() => expect(listAskTurns).toHaveBeenCalledTimes(2));
+    expect(renderedDisabled.length).toBeGreaterThan(0);
+    expect(renderedDisabled).not.toContain(false);
+    fireEvent.click(screen.getByText('Send'));
+    expect(sendAskTurn).not.toHaveBeenCalled();
+
+    panelReadiness.observe = undefined;
+    await act(async () => { history.resolve([]); });
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled());
+    fireEvent.click(screen.getByText('Send'));
+    expect(await screen.findByText('No captains are stalled.')).toBeInTheDocument();
+    expect(sendAskTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('enables input after reopening a conversation whose history read failed', async () => {
+    vi.mocked(listAskTurns).mockRejectedValueOnce(new Error('history unavailable')).mockResolvedValue([] as never);
+    vi.mocked(sendAskTurn).mockResolvedValue({ statusCode: 200, turn, message: null } as never);
+    await renderSavedPage();
+    expect(await screen.findByRole('alert')).toHaveTextContent('history unavailable');
+    expect(screen.getByLabelText('Message')).toBeDisabled();
+    fireEvent.click(screen.getByRole('tab', { name: 'Temporary chat' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Saved conversations' }));
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Which captains are stalled?' } });
+    fireEvent.click(screen.getByText('Send'));
+    expect(await screen.findByText('No captains are stalled.')).toBeInTheDocument();
+    expect(sendAskTurn).toHaveBeenCalledTimes(1);
   });
 
   it('shows an explicit uncertain state and does not resend it on reload', async () => {
@@ -247,6 +314,7 @@ describe('Ask Armada saved conversations', () => {
     vi.mocked(getAskTurn).mockRejectedValueOnce(Object.assign(new Error('not found'), { status: 404 }));
     vi.mocked(sendAskTurn).mockResolvedValueOnce({ statusCode: 200, turn, message: null } as never);
     await renderSavedPage();
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled());
     fireEvent.change(await screen.findByLabelText('Message'), { target: { value: 'Question' } });
     fireEvent.click(screen.getByText('Send'));
     const retry = await screen.findByText('Retry same turn');
@@ -262,6 +330,7 @@ describe('Ask Armada saved conversations', () => {
     vi.mocked(listAskTurns).mockResolvedValue([] as never);
     const first = renderPage();
     fireEvent.click(await screen.findByRole('tab', { name: 'Saved conversations' }));
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled());
     fireEvent.change(await screen.findByLabelText('Message'), { target: { value: 'draft for the first' } });
     fireEvent.click(screen.getByText(secondThread.title));
     await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''));
@@ -297,6 +366,7 @@ describe('Ask Armada saved conversations', () => {
     vi.mocked(getAskThread).mockResolvedValue({ ...thread, unreadCount: 1 } as never);
     vi.mocked(sendAskTurn).mockResolvedValue({ statusCode: 200, turn, message: null } as never);
     const threadReads = vi.mocked(getAskThread).mock.calls.length;
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled());
     fireEvent.change(await screen.findByLabelText('Message'), { target: { value: 'Another question' } });
     fireEvent.click(screen.getByText('Send'));
     await screen.findByText('No captains are stalled.');

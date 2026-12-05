@@ -61,6 +61,7 @@ export default function AskArmada() {
   const deleteProgress = useDeleteProgress();
   const [threadsLoading, setThreadsLoading] = useState(true);
   const [hasEarlierTurns, setHasEarlierTurns] = useState(false);
+  const [loadedThreadId, setLoadedThreadId] = useState('');
   const [turnStatusNotice, setTurnStatusNotice] = useState('');
   const [retryRequest, setRetryRequest] = useState<{ threadId: string; requestId: string; content: string; showThinking: boolean } | null>(null);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
@@ -161,6 +162,7 @@ export default function AskArmada() {
   useEffect(() => {
     if (mode !== 'saved') { setThreadsLoading(false); return undefined; }
     let active = true;
+    setLoadedThreadId('');
     setThreadsLoading(true);
     listAskThreads(includeArchived)
       .then((result) => {
@@ -179,7 +181,8 @@ export default function AskArmada() {
   const selectedThread = threads.find((thread) => thread.id === selectedThreadId) || null;
 
   useEffect(() => {
-    if (mode !== 'saved') return undefined;
+    setLoadedThreadId('');
+    if (mode !== 'saved' || threadsLoading) return undefined;
     if (!selectedThreadId) {
       earliestLoadedSequence.current = null;
       setTurns([]);
@@ -191,7 +194,7 @@ export default function AskArmada() {
     setTurns([]);
     setTurnStatusNotice('');
     Promise.all([getAskThread(selectedThreadId), listAskTurns(selectedThreadId, undefined, 100)])
-      .then(([thread, stored]) => {
+      .then(async ([thread, stored]) => {
         if (!active) return;
         setThreads((current) => current.map((item) => item.id === thread.id ? thread : item));
         void readOpenThread(thread);
@@ -200,13 +203,17 @@ export default function AskArmada() {
         setTurns(toChatTurns(stored));
         setHasEarlierTurns(stored.length >= 100);
         if (thread.activeTurnId) {
-          getAskTurn(thread.id, thread.activeTurnId).then((turn) => {
-            if (!active) return;
-            setTurns((current) => replaceAskTurn(current, turn));
-            if (turn.state === 'Uncertain') setTurnStatusNotice(t('This turn may not have completed. Armada will not replay it. Start a new conversation to continue.'));
-            setBusy(turn.state === 'Pending' || turn.state === 'Running');
-          }).catch(() => { if (active) setTurnStatusNotice(t('Armada could not confirm the active turn. Do not resend it.')); });
+          const turn = await getAskTurn(thread.id, thread.activeTurnId).catch(() => null);
+          if (!active) return;
+          if (!turn) {
+            setTurnStatusNotice(t('Armada could not confirm the active turn. Do not resend it.'));
+            return;
+          }
+          setTurns((current) => replaceAskTurn(current, turn));
+          if (turn.state === 'Uncertain') setTurnStatusNotice(t('This turn may not have completed. Armada will not replay it. Start a new conversation to continue.'));
+          setBusy(turn.state === 'Pending' || turn.state === 'Running');
         }
+        if (active) setLoadedThreadId(thread.id);
       })
       .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : t('Failed to load this conversation.')); });
     return () => { active = false; };
@@ -340,6 +347,7 @@ export default function AskArmada() {
 
   function changeMode(next: 'temporary' | 'saved') {
     if (next === mode || busy) return;
+    setLoadedThreadId('');
     selectedThreadGeneration.current += 1;
     if (mode === 'temporary') { setTemporaryTurns(turns); setTemporaryCaptainId(captainId); }
     if (next === 'temporary') { setTurns(temporaryTurns); setCaptainId(temporaryCaptainId); setTurnStatusNotice(''); setInput(''); }
@@ -426,7 +434,7 @@ export default function AskArmada() {
     if (mode === 'temporary') { await sendTemporary(message); return; }
     const text = message.trim();
     const threadId = retry?.threadId ?? selectedThreadId;
-    if (!text || text.length > 32000 || busy || !captainId || !threadId) return;
+    if (!text || text.length > 32000 || busy || !captainId || !threadId || threadsLoading || loadedThreadId !== threadId) return;
     recordPrompt(text);
     saveAskDraft(userId, threadId, '');
     setInput('');
@@ -572,7 +580,7 @@ export default function AskArmada() {
           onToggleDeleteSelection={(thread) => setDeleteSelection((current) => current.includes(thread.id) ? current.filter((id) => id !== thread.id) : [...current, thread.id])}
           onDelete={deleteThread}
           onDeleteSelected={deleteSelectedThreads}
-          onToggleArchived={() => setIncludeArchived((value) => !value)}
+          onToggleArchived={() => { setLoadedThreadId(''); setThreadsLoading(true); setIncludeArchived((value) => !value); }}
         />}
         {mode === 'saved' && (
           <div
@@ -665,12 +673,12 @@ export default function AskArmada() {
             onSend={() => send(input)}
             onStop={stop}
             busy={busy}
-            canSend={!busy && !!captainId && (mode === 'temporary' || (!!selectedThread && !selectedThread.archived)) && input.trim().length > 0}
+            canSend={!busy && !!captainId && (mode === 'temporary' || (!!selectedThread && !selectedThread.archived && !threadsLoading && loadedThreadId === selectedThreadId)) && input.trim().length > 0}
             canStop={busy}
             thinking={thinking}
             inputPlaceholder={t('Message the captain...')}
             inputMaxLength={32000}
-            inputDisabled={!captainId || (mode === 'saved' && (!selectedThread || selectedThread.archived))}
+            inputDisabled={!captainId || (mode === 'saved' && (!selectedThread || selectedThread.archived || threadsLoading || loadedThreadId !== selectedThreadId))}
             onClear={mode === 'temporary' ? () => { setTemporaryTurns([]); setTurns([]); setThinking(''); setError(''); } : undefined}
             clearDisabled={busy || turns.length === 0}
             toolRuntimeLabel={selectedCaptain?.runtime || tools?.runtime || undefined}

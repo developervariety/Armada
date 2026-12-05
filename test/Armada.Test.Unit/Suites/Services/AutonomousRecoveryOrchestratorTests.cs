@@ -145,6 +145,8 @@ namespace Armada.Test.Unit.Suites.Services
 
             await RunTest("IsEnvironmentalFailure separates provisioning faults from stage defects", () =>
             {
+                AssertTrue(AutonomousRecoveryOrchestrator.IsEnvironmentalFailure("prompt_budget_exceeded: required instruction content cannot fit"),
+                    "A larger rescue cannot repair an over-budget required-content floor.");
                 AssertTrue(
                     AutonomousRecoveryOrchestrator.IsEnvironmentalFailure(
                         "stage_base_missing: this stage was provisioned on branch 'x' which lacks its dependency's commit"),

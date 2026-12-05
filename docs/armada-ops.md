@@ -177,6 +177,11 @@ fails the gate.
 
 ## Blocked gate recovery
 
+A preparation refusal that explicitly names an unchanged stale foreign worktree
+is an infrastructure failure when the command reports no failed test. A named
+test failure still takes precedence. An unknown nonzero test exit remains a
+test failure; it is not assumed to be infrastructure.
+
 A recorded definition-of-done failure class of `Infra` or `Timeout` blocks
 an autonomous rescue on the same host. The blocked event message contains the
 reason `gate_class_not_rescuable:`. The incident retains that reason, the failure

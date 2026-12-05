@@ -58,7 +58,7 @@ namespace Armada.Core.Services
         // at the environment only when no test evidence explains the failure; read before the
         // test evidence they labelled a single deterministic assertion as host trouble.
         private static readonly Regex _WeakInfrastructurePattern = new Regex(
-            @"(?:\bdependency\b|\bno such file or directory\b|\bpermission denied\b)",
+            @"(?:\bdependency\b|\bno such file or directory\b|\bpermission denied\b|(?:\A|[\r\n])armada: refusing stale foreign [^\r\n]+ worktree without changing it(?:\r?\n|\z))",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         // A test-host crash: many failures land at once with a process-level signature, and the

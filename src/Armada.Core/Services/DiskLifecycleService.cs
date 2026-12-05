@@ -1876,7 +1876,15 @@ namespace Armada.Core.Services
             try
             {
                 List<string> ordered = files.OrderBy(f => f, StringComparer.Ordinal).ToList();
-                using (FileStream output = new FileStream(bundlePath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, FileOptions.Asynchronous))
+                FileStreamOptions bundleOptions = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+                    BufferSize = 1024 * 1024, Options = FileOptions.Asynchronous
+                };
+                // A private bundle must satisfy the same source-permission guard as the history it packs,
+                // even when the caller's umask permits group writes. Set the mode at creation, not afterwards.
+                if (OperatingSystem.IsLinux()) bundleOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                using (FileStream output = new FileStream(bundlePath, bundleOptions))
                 {
                     using (System.IO.Compression.GZipStream gzip = new System.IO.Compression.GZipStream(output, System.IO.Compression.CompressionLevel.Optimal))
                     {
