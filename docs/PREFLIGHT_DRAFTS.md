@@ -1,6 +1,6 @@
 # Objective preflight drafts
 
-These REST actions require an authenticated global or tenant administrator under the existing objective ownership rules. Mission-scoped and Ask-scoped credentials cannot act, even when the owner is an administrator. No action uses a model, runs a command, starts a voyage, changes AutoDispatch, or approves automatically. The normal scheduler, role requirements and admission checks remain in force.
+These REST actions require an authenticated non-mission operator under the existing objective ownership rules. An admin flag is not required; an ordinary operator can act only on its own objectives. Mission-scoped and Ask-scoped credentials cannot act, even when the owner is an administrator. No action uses a model, runs a command, starts a voyage, changes AutoDispatch, or approves automatically. The normal scheduler, role requirements and admission checks remain in force.
 
 ## Create and inspect
 
@@ -8,7 +8,7 @@ These REST actions require an authenticated global or tenant administrator under
 
 The deterministic draft reads the exact objective snapshot, including source and target anchors, claim states and Check IDs. Each of the fourteen answers stays `Unanswered` with the input digest and a reason that operator evidence review is required. The draft does not infer a Yes or infer No for owner-only question 13. It proposes a review worksheet, not verified answers. A pending proposal must be reviewed or rejected before another draft can replace it.
 
-The proposal carries `id`, `inputSha256`, `questions`, `state`, `createdBy`, `createdUtc`, decision identity/time/reason, and cumulative `draftedCount`, `approvedCount`, `rejectedCount`. Actor and time come from the authenticated caller and server. Create/update requests cannot supply `preflightDraft`: `preflight_draft_server_owned` refuses the write. Ordinary preparation replacement retains the stored draft.
+The proposal carries `id`, `inputSha256`, `questions`, `state`, `createdBy`, `createdUtc`, decision identity/time/reason, and cumulative `draftedCount`, `approvedCount`, `rejectedCount`. Actor and time come from the authenticated caller and server. The audit also stores `createdCredentialId`, `createdPrincipalDisplay`, `decidedCredentialId` and `decidedPrincipalDisplay`. A credential identifier can be null for an authentication method without one; supplied client attribution never replaces the authenticated values. Create/update requests cannot supply `preflightDraft`: `preflight_draft_server_owned` refuses the write. Ordinary preparation replacement retains the stored draft.
 
 ## Review
 

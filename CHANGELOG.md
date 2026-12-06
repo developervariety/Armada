@@ -7,6 +7,8 @@ upstream integrations and excludes changes already present at that baseline.
 
 ## Unreleased
 
+- Let authenticated non-mission operators review their own preflight drafts without an admin flag, and retain credential and principal attribution with each proposal and decision.
+
 - Keep Helm CLI fixture output plain after CI terminal enrichment, so semantic count checks do not depend on host styling. Production CLI rendering is unchanged.
 
 - Add bounded hosted Release build and shared SQLite contract checks on main and pull requests. Keep the full Linux and database-provider gates separate.

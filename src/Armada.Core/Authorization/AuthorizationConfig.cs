@@ -63,6 +63,10 @@ namespace Armada.Core.Authorization
                 return GetPermissionLevel("GET", collection.Substring(0, collection.Length - "/enumerate".Length));
             }
 
+            // These operator worksheets use the existing owner scope; mission and Ask callers remain refused.
+            if (method == "POST" && (path == "/api/v1/objectives/preflight-drafts/sweep"
+                || _PreflightDraftPattern.IsMatch(path))) return PermissionLevel.Authenticated;
+
             // AdminOnly endpoints
 
             // Fleet status aggregates every tenant's captains, missions, voyages and signals, so only a
@@ -190,6 +194,10 @@ namespace Armada.Core.Authorization
         #endregion
 
         #region Private-Members
+
+        private static readonly System.Text.RegularExpressions.Regex _PreflightDraftPattern =
+            new System.Text.RegularExpressions.Regex(@"\A/api/v1/objectives/[^/]+/preflight-draft(?:/decision)?\z",
+                System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
         private static readonly System.Text.RegularExpressions.Regex _TenantIdPattern =
             new System.Text.RegularExpressions.Regex(@"/tenants/[^/]+$", System.Text.RegularExpressions.RegexOptions.Compiled);

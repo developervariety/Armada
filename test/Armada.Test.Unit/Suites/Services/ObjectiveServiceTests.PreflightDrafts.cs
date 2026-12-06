@@ -106,6 +106,28 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertNotNull((await h.Driver.Objectives.ReadAsync(own.Id).ConfigureAwait(false))!.Preparation.PreflightDraft);
                     AssertNotNull((await h.Driver.Objectives.ReadAsync(sameTenant.Id).ConfigureAwait(false))!.Preparation.PreflightDraft);
                     AssertTrue((await h.Driver.Objectives.ReadAsync(outside.Id).ConfigureAwait(false))!.Preparation.PreflightDraft == null);
+                    // A non-admin operator still reviews only its own worksheet, with server-authenticated attribution.
+                    AuthContext operatorCaller = AuthContext.Authenticated(Constants.DefaultTenantId, Constants.DefaultUserId,
+                        false, false, "Bearer", "crd_preflight_fixture", "Isolated worksheet operator");
+                    Objective ownReview = await SeedDraftObjectiveAsync(h).ConfigureAwait(false);
+                    ObjectivePreflightDraft proposed = await service.DraftPreflightAsync(operatorCaller, ownReview.Id).ConfigureAwait(false);
+                    DraftWire wire = JsonSerializer.Deserialize<DraftWire>(JsonSerializer.Serialize(proposed), _DraftWireJson)!;
+                    ObjectivePreflightDraftDecision decision = JsonSerializer.Deserialize<ObjectivePreflightDraftDecision>(
+                        JsonSerializer.Serialize(Decision(wire, true)), _DraftWireJson)!;
+                    await service.DecidePreflightDraftAsync(operatorCaller, ownReview.Id, decision).ConfigureAwait(false);
+                    Objective reopened = (await h.Driver.Objectives.ReadAsync(ownReview.Id).ConfigureAwait(false))!;
+                    AssertTrue(ObjectivePreflightEvaluator.IsComplete(reopened.Preparation.Preflight));
+                    using (JsonDocument audit = JsonDocument.Parse(JsonSerializer.Serialize(reopened.Preparation.PreflightDraft)))
+                    {
+                        foreach (string name in new[] { "CreatedCredentialId", "DecidedCredentialId" })
+                            AssertEqual(operatorCaller.CredentialId, audit.RootElement.GetProperty(name).GetString());
+                        foreach (string name in new[] { "CreatedPrincipalDisplay", "DecidedPrincipalDisplay" })
+                            AssertEqual(operatorCaller.PrincipalDisplay, audit.RootElement.GetProperty(name).GetString());
+                    }
+                    bool foreignRefused = false;
+                    try { await service.DraftPreflightAsync(operatorCaller, sameTenant.Id).ConfigureAwait(false); }
+                    catch (ObjectiveNotFoundException) { foreignRefused = true; }
+                    AssertTrue(foreignRefused, "a non-admin operator cannot review another user's objective");
                 }
             }).ConfigureAwait(false);
 

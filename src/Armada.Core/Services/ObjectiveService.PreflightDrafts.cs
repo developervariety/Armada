@@ -33,6 +33,7 @@ namespace Armada.Core.Services
             {
                 Id = Guid.NewGuid().ToString("N"), InputSha256 = fingerprint,
                 CreatedBy = auth.UserId!, CreatedUtc = DateTime.UtcNow,
+                CreatedCredentialId = auth.CredentialId, CreatedPrincipalDisplay = auth.PrincipalDisplay,
                 DraftedCount = (prior?.DraftedCount ?? 0) + 1,
                 ApprovedCount = prior?.ApprovedCount ?? 0, RejectedCount = prior?.RejectedCount ?? 0
             };
@@ -97,6 +98,8 @@ namespace Armada.Core.Services
                 draft.RejectedCount++;
             }
             draft.DecidedBy = auth.UserId;
+            draft.DecidedCredentialId = auth.CredentialId;
+            draft.DecidedPrincipalDisplay = auth.PrincipalDisplay;
             draft.DecidedUtc = DateTime.UtcNow;
             draft.DecisionReason = request.Reason.Trim();
             await SavePreflightDraftAsync(auth, objective, expected, request.Approve ? "approved" : "rejected", token).ConfigureAwait(false);
@@ -146,7 +149,7 @@ namespace Armada.Core.Services
 
         private static void RequirePreflightOperator(AuthContext auth)
         {
-            if (auth == null || !auth.IsAuthenticated || (!auth.IsAdmin && !auth.IsTenantAdmin) || String.IsNullOrWhiteSpace(auth.UserId)
+            if (auth == null || !auth.IsAuthenticated || String.IsNullOrWhiteSpace(auth.TenantId) || String.IsNullOrWhiteSpace(auth.UserId)
                 || !String.IsNullOrWhiteSpace(auth.MissionId) || !String.IsNullOrWhiteSpace(auth.AskThreadId)
                 || !String.IsNullOrWhiteSpace(auth.AskTurnId))
                 throw new UnauthorizedAccessException("preflight_draft_operator_required");

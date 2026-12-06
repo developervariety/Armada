@@ -16,10 +16,18 @@ namespace Armada.Core.Models
         public string State { get; set; } = "Pending";
         /// <summary>Authenticated actor who created this proposal.</summary>
         public string CreatedBy { get; set; } = String.Empty;
+        /// <summary>Authenticated credential that created the proposal, when the authentication method has one.</summary>
+        public string? CreatedCredentialId { get; set; }
+        /// <summary>Authenticated principal label that created the proposal.</summary>
+        public string? CreatedPrincipalDisplay { get; set; }
         /// <summary>Server creation time.</summary>
         public DateTime CreatedUtc { get; set; }
         /// <summary>Authenticated actor who decided this proposal.</summary>
         public string? DecidedBy { get; set; }
+        /// <summary>Authenticated credential that decided the proposal, when the authentication method has one.</summary>
+        public string? DecidedCredentialId { get; set; }
+        /// <summary>Authenticated principal label that decided the proposal.</summary>
+        public string? DecidedPrincipalDisplay { get; set; }
         /// <summary>Server decision time.</summary>
         public DateTime? DecidedUtc { get; set; }
         /// <summary>Operator reason for the decision.</summary>
