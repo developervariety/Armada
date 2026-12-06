@@ -177,7 +177,7 @@ namespace Armada.Test.Unit.Suites.Services
                         // The fixture allows native launcher startup; its real 2 s deadline remains far below the 30 s child.
                         DefinitionOfDoneResult result = await AdmissionGate(db, locks, TimeSpan.FromSeconds(2))
                         .EvaluateAsync(CreateWorkerMission(tenant, profile.VesselId!), new Dock { WorktreePath = root }).ConfigureAwait(false);
-                        AssertFalse(result.Passed); AssertTrue(result.TimedOut);
+                        AssertFalse(result.Passed, "Execution must fail at its real deadline: " + JsonSerializer.Serialize(result)); AssertTrue(result.TimedOut, JsonSerializer.Serialize(result));
                         AssertContains("CLAIM_ADMITTED_BUDGET_RESET", result.GateCommandOutput ?? String.Empty,
                         "Ordinary stdout cannot pause or refill the declared execution budget.");
                         int pid = Int32.Parse(File.ReadAllText(Path.Combine(root, "child.pid")).Trim());
@@ -190,7 +190,7 @@ namespace Armada.Test.Unit.Suites.Services
                         }
                         catch (IOException) { alive = false; }
                         AssertFalse(alive, "The physical resource is released only after the bounded descendant is stopped.");
-                        AssertFalse(Directory.EnumerateFiles(locks, "*.active").Any());
+                        AssertFalse(Directory.EnumerateFiles(locks, "*.active").Any(), "Active marker cleanup proof: " + JsonSerializer.Serialize(result));
                     }
                     finally { TryDeleteDirectory(root); }
                 }
