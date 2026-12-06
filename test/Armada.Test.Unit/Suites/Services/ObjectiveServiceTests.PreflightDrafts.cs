@@ -25,6 +25,14 @@ namespace Armada.Test.Unit.Suites.Services
             public string State { get; set; } = String.Empty;
             /// <summary>Wire contract value read from the actual HTTP response.</summary>
             public string? DecidedBy { get; set; }
+            /// <summary>Authenticated attribution read from the persisted draft.</summary>
+            public string? CreatedCredentialId { get; set; }
+            /// <summary>Authenticated attribution read from the persisted draft.</summary>
+            public string? DecidedCredentialId { get; set; }
+            /// <summary>Authenticated attribution read from the persisted draft.</summary>
+            public string? CreatedPrincipalDisplay { get; set; }
+            /// <summary>Authenticated attribution read from the persisted draft.</summary>
+            public string? DecidedPrincipalDisplay { get; set; }
             /// <summary>Wire contract value read from the actual HTTP response.</summary>
             public DateTime? DecidedUtc { get; set; }
             /// <summary>Wire contract value read from the actual HTTP response.</summary>
@@ -117,13 +125,11 @@ namespace Armada.Test.Unit.Suites.Services
                     await service.DecidePreflightDraftAsync(operatorCaller, ownReview.Id, decision).ConfigureAwait(false);
                     Objective reopened = (await h.Driver.Objectives.ReadAsync(ownReview.Id).ConfigureAwait(false))!;
                     AssertTrue(ObjectivePreflightEvaluator.IsComplete(reopened.Preparation.Preflight));
-                    using (JsonDocument audit = JsonDocument.Parse(JsonSerializer.Serialize(reopened.Preparation.PreflightDraft)))
-                    {
-                        foreach (string name in new[] { "CreatedCredentialId", "DecidedCredentialId" })
-                            AssertEqual(operatorCaller.CredentialId, audit.RootElement.GetProperty(name).GetString());
-                        foreach (string name in new[] { "CreatedPrincipalDisplay", "DecidedPrincipalDisplay" })
-                            AssertEqual(operatorCaller.PrincipalDisplay, audit.RootElement.GetProperty(name).GetString());
-                    }
+                    DraftWire audit = JsonSerializer.Deserialize<DraftWire>(JsonSerializer.Serialize(reopened.Preparation.PreflightDraft), _DraftWireJson)!;
+                    AssertEqual(operatorCaller.CredentialId, audit.CreatedCredentialId);
+                    AssertEqual(operatorCaller.CredentialId, audit.DecidedCredentialId);
+                    AssertEqual(operatorCaller.PrincipalDisplay, audit.CreatedPrincipalDisplay);
+                    AssertEqual(operatorCaller.PrincipalDisplay, audit.DecidedPrincipalDisplay);
                     bool foreignRefused = false;
                     try { await service.DraftPreflightAsync(operatorCaller, sameTenant.Id).ConfigureAwait(false); }
                     catch (ObjectiveNotFoundException) { foreignRefused = true; }
