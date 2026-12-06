@@ -540,6 +540,8 @@ namespace Test.Shared.Suites.Services
                 Interactive = InteractionSupport.No,
                 Out = new AnsiConsoleOutput(writer)
             });
+            // CI enrichment can enable ANSI after factory settings. This fixture compares plain output.
+            console.Profile.Capabilities.Ansi = false;
             console.Profile.Width = 4096;
             return console;
         }

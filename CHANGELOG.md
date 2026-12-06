@@ -7,6 +7,8 @@ upstream integrations and excludes changes already present at that baseline.
 
 ## Unreleased
 
+- Keep Helm CLI fixture output plain after CI terminal enrichment, so semantic count checks do not depend on host styling. Production CLI rendering is unchanged.
+
 - Add bounded hosted Release build and shared SQLite contract checks on main and pull requests. Keep the full Linux and database-provider gates separate.
 
 - Offer running mission Mail on the next authorized MCP tool result for supported launch-bound runtimes. Require an explicit `armada_acknowledge_mail` receipt before marking unchanged offered messages read; pending storage does not prove delivery or an immediate interruption.
