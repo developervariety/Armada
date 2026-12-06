@@ -137,7 +137,7 @@ One session runs one turn at a time. The turn claims the session before it write
 Route permissions follow the normal Armada rules:
 
 - reads are available to authenticated callers in scope
-- backlog/objective mutations require tenant admin or global admin
+- backlog/objective mutations require tenant admin or global admin, except the separately bound [preflight draft routes](PREFLIGHT_DRAFTS.md), which accept authenticated non-mission operators under existing record ownership
 - refinement-session mutations also require tenant admin or global admin
 
 See [REST_API.md](./REST_API.md) for the full route reference.
