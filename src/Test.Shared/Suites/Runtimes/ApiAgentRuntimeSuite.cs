@@ -737,6 +737,7 @@ namespace Test.Shared.Suites.Runtimes
             cases.Add(CaseAsync("stop_cancels_running_loop", "StopAsync cancels a running loop and it is no longer tracked", TestTags.Positive, async () =>
             {
                 string dir = NewTempDir();
+                ManualResetEventSlim releaseExitCallback = new ManualResetEventSlim(false);
                 try
                 {
                     // A client that blocks until cancelled, so the loop stays running until StopAsync fires.
@@ -745,7 +746,11 @@ namespace Test.Shared.Suites.Runtimes
 
                     int? exitCode = null;
                     ManualResetEventSlim exited = new ManualResetEventSlim(false);
-                    runtime.OnProcessExited += (pid2, code) => { exitCode = code; exited.Set(); };
+                    runtime.OnProcessExited += (pid2, code) =>
+                    {
+                        exitCode = code; exited.Set();
+                        releaseExitCallback.Wait(TimeSpan.FromSeconds(5));
+                    };
 
                     int pid = await runtime.StartAsync(dir, "do work").ConfigureAwait(false);
                     // Give the loop a moment to enter the blocking call.
@@ -753,11 +758,14 @@ namespace Test.Shared.Suites.Runtimes
                     AssertTrue(await runtime.IsRunningAsync(pid).ConfigureAwait(false), "Expected the loop to be running.");
 
                     await runtime.StopAsync(pid).ConfigureAwait(false);
+                    AssertTrue(!await runtime.IsRunningAsync(pid).ConfigureAwait(false), "The completed stop receipt must not leave the exact loop running while exit callbacks are held.");
+                    AssertFalse(ApiAgentRuntime.IsTracked(pid), "The static stop owner must agree before the callback returns.");
                     AssertTrue(exited.Wait(TimeSpan.FromSeconds(10)), "Expected the loop to exit after cancellation.");
                     AssertTrue(!await runtime.IsRunningAsync(pid).ConfigureAwait(false), "Expected the loop to no longer be tracked.");
                 }
                 finally
                 {
+                    releaseExitCallback.Set();
                     Cleanup(dir);
                 }
             }));

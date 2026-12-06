@@ -49,7 +49,9 @@ There is no force or time-to-live bypass, and missing state after restart does
 not prove that a prior process stopped.
 
 A managed cancellation request is not a confirmed stop. The API runtime waits
-for its actual loop to finish before reporting a stopped result. If the bounded
+for its actual loop to finish before reporting a stopped result. It removes the
+exact tracked run before publishing that receipt or exit callbacks. Asynchronous
+lease cleanup remains separately fenced; the receipt does not release command pins. If the bounded
 wait expires, `managed_loop_stop_unconfirmed` refuses stop-dependent state changes.
 After loop completion, exact-launch cleanup returns its physical grant and
 clears durable authority only when no command pin remains. Exit handling retries

@@ -511,11 +511,15 @@ namespace Armada.Runtimes
                 ProcessSupervisor.UnregisterSyntheticProcess(processId);
                 try { cts.Dispose(); } catch { }
                 try { afterRun?.Invoke(); } catch { }
-                if (_Running.TryGetValue(processId, out TrackedRun? stoppedRun)) stoppedRun.Stopped.TrySetResult(true);
+                if (_Running.TryGetValue(processId, out TrackedRun? stoppedRun))
+                {
+                    // A completed stop receipt and exit callback must not expose the stopped loop as running.
+                    _Running.TryRemove(new KeyValuePair<int, TrackedRun>(processId, stoppedRun));
+                    stoppedRun.Stopped.TrySetResult(true);
+                }
                 try { if (afterRunAsync != null) await afterRunAsync().ConfigureAwait(false); }
                 catch (Exception ex) { _Logging.Warn("managed_stopped_lease_cleanup_pending: " + ex.GetType().Name); }
                 RaiseProcessExited(processId, exitCode);
-                if (stoppedRun != null) _Running.TryRemove(new KeyValuePair<int, TrackedRun>(processId, stoppedRun));
             }
         }
 
