@@ -30,7 +30,10 @@ namespace Armada.Test.Database
 
             await _Driver.MissionAttemptFacts.CreateAsync(NewFact(tenant, "msn_a_" + suffix, MissionAttemptFactTypeEnum.AttemptStarted, false, null, baseUtc), token).ConfigureAwait(false);
             await _Driver.MissionAttemptFacts.CreateAsync(NewFact(tenant, "msn_b_" + suffix, MissionAttemptFactTypeEnum.Retried, true, "Transient Captain Failure!", baseUtc.AddMinutes(1)), token).ConfigureAwait(false);
-            await _Driver.MissionAttemptFacts.CreateAsync(NewFact(tenant, "msn_c_" + suffix, MissionAttemptFactTypeEnum.Landed, false, "landed", baseUtc.AddMinutes(2)), token).ConfigureAwait(false);
+            MissionAttemptFact landed = NewFact(tenant, "msn_c_" + suffix, MissionAttemptFactTypeEnum.Landed, false, "landed", baseUtc.AddMinutes(2));
+            landed.LandedCommitHash = new string('a', 40);
+            landed.TargetBranch = "release/Selected";
+            await _Driver.MissionAttemptFacts.CreateAsync(landed, token).ConfigureAwait(false);
             await _Driver.MissionAttemptFacts.CreateAsync(NewFact(tenant, "msn_late_" + suffix, MissionAttemptFactTypeEnum.Failed, false, null, baseUtc.AddHours(2)), token).ConfigureAwait(false);
             await _Driver.MissionAttemptFacts.CreateAsync(NewFact(otherTenant, "msn_other_" + suffix, MissionAttemptFactTypeEnum.AttemptStarted, false, null, baseUtc.AddMinutes(1)), token).ConfigureAwait(false);
 
@@ -46,6 +49,11 @@ namespace Armada.Test.Database
                 DatabaseAssert.True(!page.Truncated, "An unbounded page is not truncated");
                 DatabaseAssert.Equal("msn_a_" + suffix, page.Items[0].MissionId, "Facts return in creation order");
                 MissionAttemptFact retried = page.Items[1];
+                DatabaseAssert.Equal(landed.LandedCommitHash, page.Items[2].LandedCommitHash, "Verified landing SHA survives reopen");
+                DatabaseAssert.Equal(landed.TargetBranch, page.Items[2].TargetBranch, "Target branch keeps case and slash on reopen");
+                DatabaseAssert.True(page.Items[0].LandedCommitHash == null && page.Items[0].TargetBranch == null, "Non-landing metadata remains null");
+                MissionAttemptFact? readLanded = await reopened.MissionAttemptFacts.ReadAsync(landed.Id, token).ConfigureAwait(false);
+                DatabaseAssert.Equal(landed.LandedCommitHash, readLanded!.LandedCommitHash, "Direct read retains the landed SHA");
                 DatabaseAssert.Equal(MissionAttemptFactTypeEnum.Retried, retried.FactType, "Fact type survives reopen");
                 DatabaseAssert.True(retried.IsRescue, "Rescue marker survives reopen");
                 DatabaseAssert.Equal("transient_captain_failure_", retried.ReasonCode, "Reason code is stored in bounded machine form");
@@ -63,6 +71,16 @@ namespace Armada.Test.Database
                 DatabaseAssert.Equal(2, bounded.Items.Count, "Limit bounds the page");
                 DatabaseAssert.True(bounded.Truncated, "A bounded page reports truncation");
                 DatabaseAssert.True(bounded.Items.All(item => item.TenantId == tenant), "Tenant scope excludes other tenants");
+                Mission landedMission = new Mission("Provider receipt")
+                { Id = "msn_provider_receipt_" + suffix, TenantId = tenant, UserId = "usr_receipt", CommitHash = new string('d', 40) };
+                MissionAttemptFact? receipt = await Armada.Core.Services.MissionAttemptFactRecorder.RecordLandedAsync(reopened,
+                    landedMission, new string('e', 40), "release/Selected", token: token).ConfigureAwait(false);
+                MissionAttemptFact? sameReceipt = await Armada.Core.Services.MissionAttemptFactRecorder.RecordLandedAsync(reopened,
+                    landedMission, new string('f', 40), "release/Selected", token: token).ConfigureAwait(false);
+                DatabaseAssert.True(receipt != null && sameReceipt != null, "The provider stores a verified receipt");
+                DatabaseAssert.Equal(receipt!.Id, sameReceipt!.Id, "Repeated source and target use one provider receipt");
+                DatabaseAssert.Equal(new string('e', 40), sameReceipt.LandedCommitHash, "A later target does not overwrite the first receipt");
+
             }
         }
 

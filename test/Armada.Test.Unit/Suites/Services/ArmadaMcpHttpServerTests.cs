@@ -12,7 +12,7 @@ namespace Armada.Test.Unit.Suites.Services
     /// <summary>
     /// Protocol compatibility tests for Armada's official MCP SDK HTTP adapter.
     /// </summary>
-    public class ArmadaMcpHttpServerTests : TestSuite
+    public partial class ArmadaMcpHttpServerTests : TestSuite
     {
         /// <inheritdoc />
         public override string Name => "Armada MCP HTTP Server";
@@ -20,6 +20,7 @@ namespace Armada.Test.Unit.Suites.Services
         /// <inheritdoc />
         protected override async Task RunTestsAsync()
         {
+            await RunMissionMailTestsAsync().ConfigureAwait(false);
             await RunTest("ModernDiscoveryAndToolCalls_Use2026Protocol", async () =>
             {
                 int port = GetAvailablePort();

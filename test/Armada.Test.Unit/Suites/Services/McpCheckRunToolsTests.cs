@@ -13,7 +13,7 @@ namespace Armada.Test.Unit.Suites.Services
     /// <summary>
     /// Tests for MCP structured check-run tools.
     /// </summary>
-    public class McpCheckRunToolsTests : TestSuite
+    public partial class McpCheckRunToolsTests : TestSuite
     {
         private const string _CustomRunnerOutput =
             "running 3 tests\n"
@@ -28,6 +28,7 @@ namespace Armada.Test.Unit.Suites.Services
         /// <inheritdoc />
         protected override async Task RunTestsAsync()
         {
+            await RunOperatorCommandAuthorityTestsAsync().ConfigureAwait(false);
             await RunTest("run_check returns structured failure instead of Error object", async () =>
             {
                 using TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false);

@@ -99,6 +99,18 @@ RUN dotnet publish src/Armada.Server -c Release -f net10.0 -o /app --no-restore 
 # traversable, and leave execute bits only where a file already had one.
 RUN if [ -d /app/battery ]; then chmod -R a+rX /app/battery; fi
 
+# --- Declared dock tools ---
+# Keep required native tools in an image layer, not a mutable post-start hook.
+# The EF CLI is pinned independently so consumers can select a matching version.
+FROM ${SDK_IMAGE} AS dock-tools
+ARG DOTNET_EF_VERSION=10.0.12
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends age shellcheck sqlcipher \
+    && dotnet tool install --tool-path /opt/dotnet-ef dotnet-ef --version "${DOTNET_EF_VERSION}" \
+    && chmod -R a+rX /opt/dotnet-ef \
+    && ln -s /opt/dotnet-ef/dotnet-ef /usr/local/bin/dotnet-ef \
+    && rm -rf /var/lib/apt/lists/* /root/.nuget/packages /tmp/NuGetScratch
+
 # --- Runtime stage ---
 # Captains run repository checks inside mission docks. Use the SDK image so
 # .NET vessel gates can honor repo global.json files instead of failing after
@@ -107,7 +119,7 @@ RUN if [ -d /app/battery ]; then chmod -R a+rX /app/battery; fi
 # runtime-base holds the whole image. The final stage, runtime, adds nothing, so a
 # build without --target produces the root image. runtime-nonroot is the opt-in
 # variant (see the stage below); stage order keeps runtime last.
-FROM ${SDK_IMAGE} AS runtime-base
+FROM dock-tools AS runtime-base
 WORKDIR /app
 
 # CLI_REFRESH busts this layer so @latest actually re-pulls. Pass

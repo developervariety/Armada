@@ -371,3 +371,7 @@ The in-process Admiral in `test/Armada.Test.Automated` and in the shared `E2ESer
 3. Use assertion helpers: `Assert()`, `AssertEqual()`, `AssertNotNull()`, `AssertTrue()`, `AssertStatusCode()`
 4. Track any created entity IDs and delete them in the suite's cleanup section
 5. Register new suites in `Program.cs` via `runner.AddSuite(new YourTests(...))`
+
+### Gate telemetry environment
+
+The common POSIX test controller and the Linux remote gate build export `DOTNET_CLI_TELEMETRY_OPTOUT=1`, including when the caller supplied `0` or no value. The Build Server Environment owner tests inspect actual Check and definition-of-done child-process output. They also start the real common controller against a private SDK fixture and inspect both child environments; that fixture proves controller propagation, not a real SDK build or test result.

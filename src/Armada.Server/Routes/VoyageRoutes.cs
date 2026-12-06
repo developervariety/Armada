@@ -164,6 +164,7 @@ namespace Armada.Server.Routes
             string _Header = "[ArmadaServer] ";
 
             RegisterResearchReplay(app, authenticate, authz);
+            RegisterProducedReview(app, authenticate, authz);
             RegisterAdministrativeRecovery(app, authenticate, authz);
 
             // Voyages

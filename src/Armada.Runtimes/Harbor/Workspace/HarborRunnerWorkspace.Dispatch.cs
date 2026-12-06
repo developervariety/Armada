@@ -54,6 +54,11 @@ namespace Armada.Runtimes.Harbor
                     HarborCheckoutIntent removeIntent = ReadIntent(request, removeBinding, grant);
                     await RemoveCheckoutAsync(request, removeIntent, grant, result, token).ConfigureAwait(false);
                     break;
+                case HarborWorkspaceOperationEnum.PrepareGeneratedArtifacts:
+                    HarborCheckoutBinding generatedBinding = RequireBinding(request, ack, grant);
+                    HarborCheckoutIntent generatedIntent = ReadReadyIntent(request, generatedBinding, grant);
+                    await PrepareGeneratedArtifactsAsync(request, generatedIntent, grant, result, token).ConfigureAwait(false);
+                    break;
                 case HarborWorkspaceOperationEnum.RunVerification:
                     HarborCheckoutBinding verificationBinding = RequireBinding(request, ack, grant);
                     HarborCheckoutIntent verificationIntent = ReadReadyIntent(request, verificationBinding, grant);

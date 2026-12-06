@@ -16,7 +16,7 @@ namespace Armada.Server.Routes
     /// <summary>
     /// REST API routes for objective and intake-style scoping records.
     /// </summary>
-    public class ObjectiveRoutes
+    public partial class ObjectiveRoutes
     {
         private readonly DatabaseDriver _Database;
         private readonly ObjectiveService _Objectives;
@@ -52,6 +52,8 @@ namespace Armada.Server.Routes
             Func<HttpContextBase, Task<AuthContext>> authenticate,
             IAuthorizationService authz)
         {
+            RegisterPreflightDraftRoutes(app, authenticate, authz);
+
             app.Get("/api/v1/objectives", async (ApiRequest req) =>
             {
                 AuthContext? ctx = await AuthorizeAsync(req, authenticate, authz).ConfigureAwait(false);

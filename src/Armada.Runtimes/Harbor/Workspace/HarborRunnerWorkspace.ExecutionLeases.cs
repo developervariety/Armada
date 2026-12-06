@@ -39,7 +39,8 @@ namespace Armada.Runtimes.Harbor
         private static bool NeedsRepositoryLease(HarborWorkspaceOperationRequest request, bool mutation)
         {
             if (!mutation) return false;
-            return request.Operation == HarborWorkspaceOperationEnum.Git
+            return request.Operation == HarborWorkspaceOperationEnum.PrepareGeneratedArtifacts
+                || request.Operation == HarborWorkspaceOperationEnum.Git
                 || request.Operation == HarborWorkspaceOperationEnum.ProvisionCheckout
                 || request.Operation == HarborWorkspaceOperationEnum.RemoveCheckout;
         }

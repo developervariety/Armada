@@ -61,6 +61,9 @@ namespace Armada.Core.Harbor
             // Registered before the launch is sent, so an exit the runner reports at once cannot arrive before the
             // registration it removes.
             ProcessSupervisor.RegisterSyntheticProcess(processId, stopToken => StopAsync(owner, observer, stopToken));
+            // Assignment reads this same registry after launch returns. Keep the exact remote-job timestamp,
+            // not an OS process lookup or a new timestamp, so it cannot erase the durable Harbor launch identity.
+            ProcessSupervisor.RecordLaunchedProcess(processId, processStartedUtc);
             HarborLaunchResult result;
             try
             {

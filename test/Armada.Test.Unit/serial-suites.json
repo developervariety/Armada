@@ -1,5 +1,6 @@
 {
   "Suites": {
+    "Captain Suite Lease": "Process-global: changes CaptainSuiteLeaseRegistry and host command slots, scopes Linux child-subreaper state, reaps only recorded fixture children, and asserts bounded command-pin, queue and cancellation waits.",
     "Disk Lifecycle": "Cross-process: reconciliation lists the shared system temp directory and deletes entries with Armada test prefixes past the retention window, which can include files another test process owns.",
     "Dispatch Assignment State": "Wall-clock bound: asserts an operation finishes in under 500 ms.",
     "Host-Wide Command Lock": "Process-global: sets the process-wide host command slot count, holds and queues its slots and asserts who holds them.",

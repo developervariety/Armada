@@ -100,6 +100,15 @@ namespace Armada.Core.Services
         }
 
         /// <inheritdoc />
+        public Task RefreshRemoteTrackingBranchAsync(string repoPath, string branch, CancellationToken token = default)
+        {
+            if (!IsRemote(repoPath)) return _Local.RefreshRemoteTrackingBranchAsync(repoPath, branch, token);
+            HarborGitOperationRequest request = NewRequest(HarborGitOperationEnum.RefreshRemoteTrackingBranch, repoPath);
+            request.BranchName = branch;
+            return SendVoidAsync(repoPath, request, token);
+        }
+
+        /// <inheritdoc />
         public Task PushBranchAsync(string worktreePath, string remoteName = "origin", CancellationToken token = default)
         {
             if (!IsRemote(worktreePath)) return _Local.PushBranchAsync(worktreePath, remoteName, token);

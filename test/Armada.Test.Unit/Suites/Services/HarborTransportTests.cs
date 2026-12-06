@@ -727,7 +727,10 @@ namespace Armada.Test.Unit.Suites.Services
                         AssertTrue(await runner.NoMessageAsync().ConfigureAwait(false), "the runner sends no exit before the confirmation wait completes");
                         AssertFalse(stopTask.IsCompleted, "the lifecycle waits for a confirmed runner exit");
 
-                        await stopTask.ConfigureAwait(false);
+                        bool refused = false;
+                        try { await stopTask.ConfigureAwait(false); }
+                        catch (InvalidOperationException ex) { refused = ex.Message.StartsWith("captain_stop_refused:", StringComparison.Ordinal); }
+                        AssertTrue(refused, "An unconfirmed runner exit refuses the lifecycle stop.");
 
                         HarborJobRecord? uncertain = await harness.Driver.HarborJobs.ReadAsync(launch.JobId).ConfigureAwait(false);
                         AssertEqual(HarborJobStateEnum.Uncertain, uncertain!.State, "a kill request without an exit becomes an uncertainty hold");
@@ -763,7 +766,10 @@ namespace Armada.Test.Unit.Suites.Services
                         AssertTrue(await WaitUntilAsync(() => harness.Registry.SessionCount == 0).ConfigureAwait(false), "runner disconnected");
 
                         Captain? captain = await harness.Driver.Captains.ReadAsync(scope.Captain.Id).ConfigureAwait(false);
-                        await scope.Handler.HandleStopAgentAsync(captain!).ConfigureAwait(false);
+                        bool refused = false;
+                        try { await scope.Handler.HandleStopAgentAsync(captain!).ConfigureAwait(false); }
+                        catch (InvalidOperationException ex) { refused = ex.Message.StartsWith("captain_stop_refused:", StringComparison.Ordinal); }
+                        AssertTrue(refused, "A disconnected runner refuses the stop instead of reporting success.");
                         HarborJobRecord? uncertain = await harness.Driver.HarborJobs.ReadAsync(jobId).ConfigureAwait(false);
                         AssertEqual(HarborJobStateEnum.Uncertain, uncertain!.State, "a disconnected stop does not claim that the runner process stopped");
                         AssertFalse(uncertain.StopConfirmed, "disconnected stop leaves stop confirmation unset");
@@ -1712,6 +1718,12 @@ namespace Armada.Test.Unit.Suites.Services
                         Mission? resumedMission = await harness.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false);
                         AssertNotNull(resumedMission, "resumed mission is durable");
                         AssertEqual(MissionStatusEnum.InProgress, resumedMission!.Status, "the mission starts after capacity becomes available");
+                        AssertNotNull(resumedMission.ProcessStartedUtc, "Real MissionService assignment must retain the Harbor executor's launch timestamp.");
+                        Captain resumedCaptain = (await harness.Driver.Captains.ReadAsync(captain.Id).ConfigureAwait(false))!;
+                        AssertEqual(resumedMission.ProcessStartedUtc, resumedCaptain.ProcessStartedUtc,
+                            "Mission and captain retain the same exact Harbor start identity after the real assignment commit.");
+                        AssertEqual(resumedMission.ProcessStartedUtc, ProcessSupervisor.GetRecordedLaunchStartUtc(resumedMission.ProcessId!.Value),
+                            "The recorded synthetic launch identity is not replaced by a null OS lookup.");
                         AssertNull(resumedMission.AssignmentHoldReason, "successful assignment clears the capacity hold");
                         AssertNull(resumedMission.AssignmentHoldEntityId, "successful assignment clears the runner identity from the hold");
                         AssertEqual("hbr_a", probedRunners[2], "resumed assignment still probes the configured runner");
@@ -2021,7 +2033,7 @@ namespace Armada.Test.Unit.Suites.Services
             { Paths = new List<string> { "manifest.json" }, RegenerateCommand = "sh tools/regenerate.sh" };
             AssertFalse(await landing.MergeInDedicatedWorktreeAsync(vessel, run.Mission, "main", run.Mission.BranchName).ConfigureAwait(false),
                 "A Harbor declaration must not fall through to an ordinary text merge.");
-            AssertStartsWith("generated_artifacts_harbor_unsupported", run.Mission.FailureReason ?? String.Empty);
+            AssertStartsWith("generated_artifacts_preparer_unavailable", run.Mission.FailureReason ?? String.Empty);
             AssertEqual(beforeGenerated.HeadCommit, (await checkouts.InspectRepositoryAsync(vessel, "hbr_a", grantId,
                 "refs/heads/main").ConfigureAwait(false)).HeadCommit);
             await harness.Driver.Vessels.UpdateAsync(vessel).ConfigureAwait(false);
@@ -2043,7 +2055,7 @@ namespace Armada.Test.Unit.Suites.Services
             AssertNotNull(refusedPolicy);
             AssertEqual(MergeStatusEnum.Failed, refusedPolicy!.Status,
                 "The Harbor queue refuses a declaration before it provisions or publishes a candidate.");
-            AssertContains("generated_artifacts_harbor_unsupported",
+            AssertContains("generated_artifacts_preparer_unavailable",
                 (refusedPolicy.TestOutput ?? String.Empty) + refusedPolicy.MergeFailureSummary);
             AssertEqual(beforeGenerated.HeadCommit, (await checkouts.InspectRepositoryAsync(vessel, "hbr_a", grantId,
                 "refs/heads/main").ConfigureAwait(false)).HeadCommit);
@@ -2571,10 +2583,44 @@ namespace Armada.Test.Unit.Suites.Services
                 git: hostGit,
                 resourcePressureAdmission: global::Test.Shared.Infrastructure.TestResourcePressure.Unconstrained(settings));
             missions.SetHarborCheckouts(checkouts);
+            CheckRun stagedCheck = await harness.Driver.CheckRuns.CreateAsync(new CheckRun
+            {
+                TenantId = mission.TenantId, UserId = mission.UserId, VesselId = vessel.Id, MissionId = mission.Id,
+                Command = "fixture-native-check", Type = CheckRunTypeEnum.UnitTest, Source = CheckRunSourceEnum.Armada,
+                Status = CheckRunStatusEnum.Passed, ExitCode = 0, CommitHash = mission.CommitHash,
+                Output = "harbor-owned-staged-check-output"
+            }).ConfigureAwait(false);
+            CheckRun outsideCheck = await harness.Driver.CheckRuns.CreateAsync(new CheckRun
+            {
+                TenantId = mission.TenantId, UserId = "another-check-owner", VesselId = vessel.Id, MissionId = mission.Id,
+                Command = "outside-native-check", Output = "OUTSIDE_HARBOR_CHECK_OUTPUT"
+            }).ConfigureAwait(false);
             await missions.GenerateClaudeMdAsync(dock.WorktreePath!, mission, vessel, captain).ConfigureAwait(false);
             string brief = await checkouts.ReadTextAsync(HarborCheckoutAddress.ForDock(dock.Id), "CLAUDE.md").ConfigureAwait(false);
             if (!brief.Contains("Harbor owned acceptance", StringComparison.Ordinal))
                 throw new InvalidOperationException("The Harbor-owned mission brief was not written through the opaque address.");
+
+            if (!brief.Contains(stagedCheck.Id, StringComparison.Ordinal) || brief.Contains(outsideCheck.Id, StringComparison.Ordinal))
+                throw new InvalidOperationException("The Harbor brief did not stage exactly the owned Check record.");
+            string stagedRecord = await checkouts.ReadTextAsync(HarborCheckoutAddress.ForDock(dock.Id),
+                "_briefing/native-checks/" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(stagedCheck.Id))).ToLowerInvariant().Substring(0, 16)
+                    + "-record.json").ConfigureAwait(false);
+            {
+                StagedCheckSnapshot record = JsonSerializer.Deserialize<StagedCheckSnapshot>(stagedRecord)
+                    ?? throw new InvalidOperationException("The Harbor staged Check must parse as its wire contract.");
+                if (record.CheckId != stagedCheck.Id
+                    || record.OutputCoverage != "complete_redacted_copy")
+                    throw new InvalidOperationException("The wire-read record must bind the native Check and its complete output copy.");
+                foreach (StagedCheckOutputPart part in record.OutputParts)
+                {
+                    string text = await checkouts.ReadTextAsync(HarborCheckoutAddress.ForDock(dock.Id),
+                        part.RelativePath).ConfigureAwait(false);
+                    string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+                    if (hash != part.Sha256 || !text.Contains("harbor-owned-staged-check-output", StringComparison.Ordinal)
+                        || text.Contains("OUTSIDE_HARBOR_CHECK_OUTPUT", StringComparison.Ordinal))
+                        throw new InvalidOperationException("The actual Harbor wire reader must see only the owned bytes and verify their staged hash.");
+                }
+            }
 
             string checkoutPath = Path.Combine(checkoutRoot, dock.HostCheckout.CheckoutId);
             string runtimeDirectory = Path.Combine(checkoutPath, ".armada", "runtime", captain.Id);
@@ -2843,6 +2889,35 @@ namespace Armada.Test.Unit.Suites.Services
             HarborWorkspaceOperationResult gitResult = await gitTask.ConfigureAwait(false);
             AssertEqual("main", gitResult.Git!.Text, "typed Git result survives wire serialization");
 
+            HarborWorkspaceOperationRequest generated = BoundWorkspaceRequest(binding, dock.Id, vessel.Id, fingerprint);
+            generated.Operation = HarborWorkspaceOperationEnum.PrepareGeneratedArtifacts;
+            generated.OperationKey = "configured-generation-key";
+            generated.ExpectedHead = binding.BaseCommit;
+            generated.GeneratedArtifacts = new HarborGeneratedArtifactRequest
+            {
+                CommandKey = "selected-generator", SourceBranch = "feature/generated", TargetBranch = "main",
+                SourceCommit = new string('c', 40), Paths = new List<string> { "manifest.txt" }
+            };
+            Task<HarborWorkspaceOperationResult> generatedTask = harness.Workspace.ExecuteAsync(harness.OwnerA.Auth, generated);
+            HarborWorkspaceOperationRequest generatedWire = await runner.NextAsync<HarborWorkspaceOperationRequest>().ConfigureAwait(false);
+            AssertEqual("selected-generator", generatedWire.GeneratedArtifacts!.CommandKey, "Only the configured command name crosses the real channel.");
+            AssertEqual("manifest.txt", generatedWire.GeneratedArtifacts.Paths.Single(), "Declared paths survive the coordinator's deep copy.");
+            AssertEqual(generated.GeneratedArtifacts.SourceCommit, generatedWire.GeneratedArtifacts.SourceCommit);
+            await runner.SendAsync(new HarborWorkspaceOperationResult
+            {
+                RequestId = generatedWire.RequestId, CorrelationId = generatedWire.RequestId, Operation = generatedWire.Operation,
+                Binding = generatedWire.Binding, RepositoryFingerprint = fingerprint, Accepted = true, HeadCommit = new string('d', 40),
+                GeneratedArtifacts = new GeneratedArtifactLandingResult
+                {
+                    Outcome = "ReviewRequired", SourceCommit = generatedWire.GeneratedArtifacts.SourceCommit,
+                    TargetBaseCommit = generatedWire.ExpectedHead, CandidateCommit = new string('d', 40)
+                }
+            }).ConfigureAwait(false);
+            HarborWorkspaceOperationResult generatedResult = await generatedTask.ConfigureAwait(false);
+            AssertTrue(generatedResult.Accepted, "A pinned generation result returns through the authenticated pending request.");
+            AssertEqual(new string('d', 40), generatedResult.GeneratedArtifacts!.CandidateCommit);
+
+
             foreach (bool autoResolve in new[] { false, true })
             {
                 HarborWorkspaceOperationRequest mergePolicy = BoundWorkspaceRequest(binding, dock.Id, vessel.Id, fingerprint);
@@ -2938,6 +3013,11 @@ namespace Armada.Test.Unit.Suites.Services
             AssertEqual("workspace_request_invalid", (await harness.Workspace.ExecuteAsync(harness.OwnerA.Auth, nestedMismatch).ConfigureAwait(false)).Reason,
                 "verification payload cannot accompany another operation");
             nestedMismatch = RepositoryInspectRequest("hbr_a", "vessel_a", "grant_a", new string('a', 64));
+            nestedMismatch.GeneratedArtifacts = new HarborGeneratedArtifactRequest
+            { CommandKey = "selected-generator", SourceCommit = new string('b', 40), SourceBranch = "feature/generated", TargetBranch = "main", Paths = new List<string> { "manifest.txt" } };
+            AssertEqual("workspace_request_invalid", (await harness.Workspace.ExecuteAsync(harness.OwnerA.Auth, nestedMismatch).ConfigureAwait(false)).Reason,
+                "Generation payload cannot accompany another operation.");
+            nestedMismatch.GeneratedArtifacts = null;
             nestedMismatch.Version++;
             AssertEqual("workspace_protocol_unsupported", (await harness.Workspace.ExecuteAsync(harness.OwnerA.Auth, nestedMismatch).ConfigureAwait(false)).Reason,
                 "unsupported workspace protocol is refused before dispatch");

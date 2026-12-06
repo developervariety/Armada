@@ -332,7 +332,7 @@ namespace Armada.Core.Services
             if (request == null) throw new ArgumentNullException(nameof(request));
             if (String.IsNullOrWhiteSpace(request.VesselId)) throw new ArgumentNullException(nameof(request.VesselId));
 
-            if (!String.IsNullOrWhiteSpace(request.CommandOverride) && !auth.IsAdmin)
+            if (!String.IsNullOrWhiteSpace(request.CommandOverride) && !IsGlobalCheckOperator(auth))
                 throw new UnauthorizedAccessException(CommandOverrideRefusal);
 
             if (IsDeploymentExecutionType(request.Type))
@@ -413,6 +413,7 @@ namespace Armada.Core.Services
             try
             {
                 run = await _Database.CheckRuns.CreateAsync(run, token).ConfigureAwait(false);
+                await RecordCommandAuthorityAsync(run, !String.IsNullOrWhiteSpace(request.CommandOverride), token).ConfigureAwait(false);
                 OnCheckRunChanged?.Invoke(run);
                 onRecorded?.Invoke(run);
 
@@ -630,12 +631,20 @@ namespace Armada.Core.Services
                 return await CompleteExistingRunAsFailureAsync(run, "Vessel not found or not accessible.", token).ConfigureAwait(false);
 
             if (CheckRunGateRules.IsNativeSlopRun(run))
+            {
+                if (await CheckCommandAuthorityRecorder.HasArmedAsync(_Database, run, token).ConfigureAwait(false))
+                {
+                    run.Command = SlopCheckRunner.CommandLabel;
+                    await RecordCommandAuthorityAsync(run, false, token).ConfigureAwait(false);
+                }
                 return await ExecuteSlopRunAsync(run, vessel, token).ConfigureAwait(false);
+            }
 
             CheckRun? unstamped = await HandleUnstampedVoyageRecordAsync(run, token).ConfigureAwait(false);
             if (unstamped != null) return unstamped;
 
             bool needsProfileCommand = ShouldResolvePendingCommand(run);
+            bool trustedArmedOrigin = needsProfileCommand && await CheckCommandAuthorityRecorder.HasArmedAsync(_Database, run, token).ConfigureAwait(false);
             VesselReadinessResult readiness = await _Readiness.EvaluateAsync(
                 auth,
                 vessel,
@@ -668,6 +677,8 @@ namespace Armada.Core.Services
                 if (!String.IsNullOrWhiteSpace(resolved))
                 {
                     run.Command = resolved;
+                    run.WorkflowProfileId = profile.Id;
+                    if (trustedArmedOrigin) await RecordCommandAuthorityAsync(run, false, token).ConfigureAwait(false);
                 }
                 else
                 {
@@ -891,8 +902,10 @@ namespace Armada.Core.Services
             // An imported record carries a command Armada never resolved, and any stored command is the same raw
             // shell text an override is, so only a global administrator re-executes it verbatim. Everyone else
             // retries with the command the workflow profile resolves now.
-            if (prior.Source == CheckRunSourceEnum.External && !auth.IsAdmin)
+            if (prior.Source == CheckRunSourceEnum.External && !IsGlobalCheckOperator(auth))
                 throw new UnauthorizedAccessException("Only a global administrator can re-execute an imported check; run a new check instead.");
+            if (!IsGlobalCheckOperator(auth) && !await HasProfileCommandAuthorityAsync(prior, token).ConfigureAwait(false))
+                throw new UnauthorizedAccessException(CommandOverrideRefusal);
             if (prior.Status == CheckRunStatusEnum.Pending)
             {
                 _OperatorRuns[prior.Id] = 0;
@@ -922,7 +935,7 @@ namespace Armada.Core.Services
                 RegressionPurpose = prior.RegressionPurpose,
                 RegressionObjectiveId = prior.RegressionObjectiveId,
                 RegressionLandedCommit = prior.RegressionLandedCommit,
-                CommandOverride = auth.IsAdmin ? prior.Command : null
+                CommandOverride = IsGlobalCheckOperator(auth) ? prior.Command : null
             }, false, token, onRecorded, operatorRun: true).ConfigureAwait(false);
         }
 
@@ -1011,6 +1024,7 @@ namespace Armada.Core.Services
             try
             {
                 run = await _Database.CheckRuns.CreateAsync(run, token).ConfigureAwait(false);
+                await RecordCommandAuthorityAsync(run, false, token).ConfigureAwait(false);
                 OnCheckRunChanged?.Invoke(run);
                 return await ExecuteSlopRunAsync(run, vessel, token).ConfigureAwait(false);
             }
@@ -1119,6 +1133,10 @@ namespace Armada.Core.Services
                     if (!String.IsNullOrWhiteSpace(pair.Key)) environment[pair.Key] = pair.Value ?? String.Empty;
                 }
             }
+
+            foreach (string key in environment.Keys.Where(key => String.Equals(key, BuildServerEnvironment.TelemetryOptOutVariable, StringComparison.OrdinalIgnoreCase)).ToList())
+                environment.Remove(key);
+            environment[BuildServerEnvironment.TelemetryOptOutVariable] = "1";
 
             Vessel? vessel = String.IsNullOrWhiteSpace(run.VesselId) ? null : await _Database.Vessels.ReadAsync(run.VesselId!, token).ConfigureAwait(false);
             foreach (KeyValuePair<string, string> pin in SiblingPinOverride.ToEnvironment(await ResolveRunSiblingPinsAsync(vessel, run, token).ConfigureAwait(false)))

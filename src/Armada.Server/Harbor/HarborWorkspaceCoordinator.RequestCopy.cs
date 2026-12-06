@@ -26,6 +26,18 @@ namespace Armada.Server.Harbor
             };
         }
 
+        private static HarborGeneratedArtifactRequest? CopyGeneratedArtifacts(HarborGeneratedArtifactRequest? request)
+        {
+            if (request == null) return null;
+            return new HarborGeneratedArtifactRequest
+            {
+                CommandKey = request.CommandKey, SourceCommit = request.SourceCommit, SourceBranch = request.SourceBranch,
+                TargetBranch = request.TargetBranch, RequireFreshReview = request.RequireFreshReview,
+                Paths = request.Paths == null ? new System.Collections.Generic.List<string>()
+                    : new System.Collections.Generic.List<string>(request.Paths)
+            };
+        }
+
         private static HarborVerificationRequest? CopyVerification(HarborVerificationRequest? request)
         {
             if (request == null) return null;

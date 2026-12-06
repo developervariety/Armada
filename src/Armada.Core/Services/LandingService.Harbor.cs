@@ -25,11 +25,13 @@ namespace Armada.Core.Services
 
             if (vessel.GeneratedArtifacts != null)
             {
-                mission.FailureReason = "generated_artifacts_harbor_unsupported: generated artifacts require a native owned worktree";
-                mission.LastUpdateUtc = DateTime.UtcNow;
-                await PersistMissionRetryStateAsync(mission, token).ConfigureAwait(false);
-                _Logging.Warn(_Header + "refusing Harbor generated-artifact landing for " + mission.Id + ": " + mission.FailureReason);
-                return false;
+                GeneratedArtifactLandingResult generated = await PrepareGeneratedLandingAsync(vessel, mission, targetBranch, token).ConfigureAwait(false);
+                if (generated.Outcome == "Failed" || generated.Outcome == "ReviewRequired")
+                {
+                    mission.FailureReason = generated.Reason;
+                    await PersistMissionRetryStateAsync(mission, token).ConfigureAwait(false);
+                    return false;
+                }
             }
 
             string branch = !String.IsNullOrWhiteSpace(sourceBranch) ? sourceBranch! : mission.BranchName ?? dock.BranchName ?? String.Empty;

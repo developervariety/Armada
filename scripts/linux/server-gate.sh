@@ -182,6 +182,7 @@ remote_args="$(printf '%q ' "$scratch_dir" "$sha" "$shards" "$host_lock" "$lock_
 set +e
 ssh "$ssh_host" "bash -s -- $remote_args" <<'REMOTE'
 set -uo pipefail
+export DOTNET_CLI_TELEMETRY_OPTOUT=1
 scratch="$1"
 sha="$2"
 shards="$3"

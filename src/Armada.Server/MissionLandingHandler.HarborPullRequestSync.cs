@@ -15,14 +15,23 @@ namespace Armada.Server
         {
             HarborCheckoutService? checkouts = _HarborCheckouts;
             if (checkouts == null) return;
-            string targetBranch = String.IsNullOrWhiteSpace(vessel.DefaultBranch) ? "main" : vessel.DefaultBranch;
+            PullRequestMergeEvidence? evidence = await _Git.ReadPullRequestMergeEvidenceAsync(
+                HarborCheckoutAddress.ForDock(sourceDock.Id) + "/repository", mission.PrUrl!).ConfigureAwait(false);
+            if (evidence == null || !evidence.Matches(mission.PrUrl, mission.CommitHash))
+            {
+                _Logging.Warn(_Header + "landing_fact_pr_merge_identity_unverified for Harbor mission " + mission.Id);
+                return;
+            }
+            string targetBranch = evidence.TargetBranch;
             string attemptId = HarborPullRequestSyncAttemptId(mission.Id, targetBranch);
             string branch = "armada/pr-sync/" + attemptId.Substring("prsync_".Length, 16);
             Dock? integration = null;
             try
             {
                 integration = await checkouts.ProvisionAuxiliaryAsync(vessel, branch, sourceBinding.RunnerId,
-                    sourceBinding.RepositoryGrantId, "refs/heads/" + targetBranch, true, attemptId, sourceDock.CaptainId).ConfigureAwait(false);
+                    sourceBinding.RepositoryGrantId, mission.CommitHash!, true, attemptId, sourceDock.CaptainId).ConfigureAwait(false);
+                await RecordFreshPullRequestLandingFactAsync(mission,
+                    HarborCheckoutAddress.ForDock(integration.Id) + "/repository", observedEvidence: evidence).ConfigureAwait(false);
                 string working = HarborCheckoutAddress.ForDock(integration.Id) + "/working";
                 string? currentBranch = await _Git.GetCurrentBranchAsync(working).ConfigureAwait(false);
                 if (!String.Equals(currentBranch, targetBranch, StringComparison.OrdinalIgnoreCase)

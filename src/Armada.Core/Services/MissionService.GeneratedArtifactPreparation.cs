@@ -7,6 +7,7 @@ namespace Armada.Core.Services
     using System.Threading.Tasks;
     using Armada.Core.Authorization;
     using Armada.Core.Enums;
+    using Armada.Core.Harbor;
     using Armada.Core.Models;
 
     public partial class MissionService
@@ -43,9 +44,15 @@ namespace Armada.Core.Services
                 return new GeneratedArtifactLandingResult();
             Dock? producedDock = String.IsNullOrWhiteSpace(produced.DockId) ? null
                 : await _Database.Docks.ReadAsync(produced.DockId, token).ConfigureAwait(false);
-            if (producedDock?.HostCheckout != null || producedDock?.HostCheckoutLifecycle != null)
-                return GeneratedPreparationFailure("generated_artifacts_harbor_unsupported");
-            if (_Git == null || String.IsNullOrWhiteSpace(vessel.LocalPath) || String.IsNullOrWhiteSpace(produced.BranchName))
+            if (producedDock == null && !String.IsNullOrWhiteSpace(produced.GeneratedArtifactReview?.HarborPreparationDockId))
+                producedDock = await _Database.Docks.ReadAsync(produced.GeneratedArtifactReview.HarborPreparationDockId, token).ConfigureAwait(false);
+            if (producedDock?.HostCheckoutLifecycle != null && producedDock.HostCheckout == null)
+                return GeneratedPreparationFailure("harbor_checkout_lifecycle_incomplete");
+            bool harbor = producedDock?.HostCheckout != null;
+            if (harbor && !ValidHarborGeneratedOwner(produced, vessel, producedDock!))
+                return GeneratedPreparationFailure("generated_checkout_owner_mismatch");
+            string? repository = harbor ? HarborCheckoutAddress.ForDock(producedDock!.Id) + "/repository" : vessel.LocalPath;
+            if (_Git == null || String.IsNullOrWhiteSpace(repository) || String.IsNullOrWhiteSpace(produced.BranchName))
                 return GeneratedPreparationFailure("generated_candidate_repository_unavailable");
             Mission? originalJudge = await FindGeneratedReviewJudgeAsync(produced, token).ConfigureAwait(false);
             bool hasJudge = originalJudge != null;
@@ -57,20 +64,21 @@ namespace Armada.Core.Services
                 if (judge.HeldForOperatorReview) return GeneratedPreparationFailure("generated_candidate_operator_hold");
                 if (!String.Equals(judge.BranchName, produced.BranchName, StringComparison.Ordinal))
                     return GeneratedPreparationFailure("generated_candidate_review_branch_mismatch");
-                string? target = await _Git.GetRevisionCommitShaAsync(vessel.LocalPath,
+                string? target = await _Git.GetRevisionCommitShaAsync(repository,
                     "refs/heads/" + (targetBranch ?? vessel.DefaultBranch), token).ConfigureAwait(false);
-                string? source = await _Git.GetRevisionCommitShaAsync(vessel.LocalPath,
+                string? source = await _Git.GetRevisionCommitShaAsync(repository,
                     "refs/heads/" + produced.BranchName, token).ConfigureAwait(false);
                 if (String.IsNullOrWhiteSpace(target) || String.IsNullOrWhiteSpace(source))
                     return GeneratedPreparationFailure("generated_candidate_source_unresolved");
                 GeneratedArtifactReviewBinding? binding = judge.GeneratedArtifactReview;
                 if (binding != null && binding.ApprovedUtc == null)
                 {
-                    await FinishGeneratedCandidateBranchAsync(vessel, judge, source, token).ConfigureAwait(false);
+                    if (harbor) await FinishHarborGeneratedCandidateBranchAsync(vessel, judge, producedDock!, source, token).ConfigureAwait(false);
+                    else await FinishGeneratedCandidateBranchAsync(vessel, judge, source, token).ConfigureAwait(false);
                     return BoundCandidateResult(binding, "ReviewRequired", "generated_candidate_review_pending");
                 }
                 if ((binding == null || (binding.ApprovedUtc != null && binding.CandidateCommit == source))
-                    && await _Git.TryIsAncestorAsync(vessel.LocalPath, source, target, token).ConfigureAwait(false) == true)
+                    && await _Git.TryIsAncestorAsync(repository, source, target, token).ConfigureAwait(false) == true)
                     return new GeneratedArtifactLandingResult { Reason = "generated_source_already_delivered" };
                 if (binding?.ApprovedUtc != null && String.Equals(binding.TargetBaseCommit, target, StringComparison.Ordinal)
                     && String.Equals(binding.CandidateCommit, source, StringComparison.Ordinal))
@@ -87,27 +95,43 @@ namespace Armada.Core.Services
                             return GeneratedPreparationFailure("generated_candidate_branch_in_use");
                 }
                 string root = Path.Combine(_Settings.DocksDirectory, "_generated-artifacts", judge.Id);
-                Directory.CreateDirectory(root);
+                if (!harbor) Directory.CreateDirectory(root);
                 string worktree = Path.Combine(root, Guid.NewGuid().ToString("N"));
+                Dock? generationDock = null;
+                string? generationAttempt = null;
                 bool created = false;
                 bool safeToRemove = true;
                 try
                 {
-                    await _Git.CreateDetachedWorktreeAtCommitAsync(vessel.LocalPath, worktree, target, token).ConfigureAwait(false);
-                    created = true;
-                    GeneratedArtifactLandingResult result = await GeneratedArtifactLandingRunner.PrepareAsync(worktree,
-                        source, vessel.GeneratedArtifacts, judge.Id, vessel.Id,
-                        TimeSpan.FromSeconds(_Settings.MergeQueueTestTimeoutSeconds), binding != null, token).ConfigureAwait(false);
+                    GeneratedArtifactLandingResult result;
+                    if (harbor)
+                    {
+                        generationAttempt = HarborGeneratedAttemptId(judge.Id, source, target, binding?.PreparationAttempt ?? 0)
+                            + "-" + Guid.NewGuid().ToString("N");
+                        generationDock = await CreateHarborGeneratedDockAsync(vessel, producedDock!, target, generationAttempt, token).ConfigureAwait(false);
+                        repository = HarborCheckoutAddress.ForDock(generationDock.Id) + "/repository";
+                        created = true;
+                        result = await RunHarborGeneratedPreparationAsync(generationDock, produced.BranchName, source,
+                            targetBranch ?? vessel.DefaultBranch, target, vessel.GeneratedArtifacts, binding != null, generationAttempt, token).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await _Git.CreateDetachedWorktreeAtCommitAsync(repository, worktree, target, token).ConfigureAwait(false);
+                        created = true;
+                        result = await GeneratedArtifactLandingRunner.PrepareAsync(worktree,
+                            source, vessel.GeneratedArtifacts, judge.Id, vessel.Id,
+                            TimeSpan.FromSeconds(_Settings.MergeQueueTestTimeoutSeconds), binding != null, token).ConfigureAwait(false);
+                    }
                     if (result.Outcome == "Unchanged" || result.Outcome == "Failed") return result;
                     if (result.Outcome == "ReviewRequired" && !hasJudge)
                         return GeneratedPreparationFailure("generated_candidate_judge_missing");
                     if (String.IsNullOrWhiteSpace(result.CandidateCommit))
                         return GeneratedPreparationFailure("generated_candidate_missing");
                     string anchor = "refs/armada/missions/" + judge.Id;
-                    await PinGeneratedCandidateAsync(vessel.LocalPath, result.CandidateCommit, anchor, token).ConfigureAwait(false);
+                    await PinGeneratedCandidateAsync(repository, result.CandidateCommit, anchor, token).ConfigureAwait(false);
                     if (result.Outcome != "ReviewRequired") return result;
                     if (String.IsNullOrWhiteSpace(judge.CommitHash)
-                        || await _Git.TryIsAncestorAsync(vessel.LocalPath, judge.CommitHash, result.CandidateCommit, token).ConfigureAwait(false) != true)
+                        || await _Git.TryIsAncestorAsync(repository, judge.CommitHash, result.CandidateCommit, token).ConfigureAwait(false) != true)
                         return GeneratedPreparationFailure("generated_candidate_reviewed_source_missing");
                     GeneratedArtifactLandingResult reviewed = new GeneratedArtifactLandingResult
                     {
@@ -116,6 +140,7 @@ namespace Armada.Core.Services
                     };
                     GeneratedArtifactReviewBinding next = GeneratedArtifactReviewRule.NextBinding(judge, reviewed,
                         _Settings.MaxLandingRetries, DateTime.UtcNow);
+                    if (generationDock != null) next.HarborPreparationDockId = generationDock.Id;
                     if (grant != null) next.TerminalContinuation = grant;
                     using (await MissionExecutionBoundary.LaunchWrites.AcquireAsync(judge.Id, token).ConfigureAwait(false))
                     {
@@ -128,9 +153,9 @@ namespace Armada.Core.Services
                     // the existing mission anchor is refreshed. A failed refresh retains this worktree.
                     safeToRemove = false;
                     await ReclaimGeneratedReviewLaunchAsync(judge, token).ConfigureAwait(false);
-                    await PinGeneratedCandidateAsync(vessel.LocalPath, next.CandidateCommit, anchor, token).ConfigureAwait(false);
+                    await PinGeneratedCandidateAsync(repository, next.CandidateCommit, anchor, token).ConfigureAwait(false);
                     safeToRemove = true;
-                    await _Git.CompareAndSwapBranchRefAsync(vessel.LocalPath, produced.BranchName,
+                    await SwapGeneratedBranchAsync(repository, produced.BranchName,
                         next.CandidateCommit, source, token).ConfigureAwait(false);
                     ArmadaEvent prepared = new ArmadaEvent("mission.generated_candidate_review_prepared",
                         "Regenerated landing candidate waits for the same Judge at " + next.CandidateCommit)
@@ -151,7 +176,12 @@ namespace Armada.Core.Services
                 {
                     if (created && safeToRemove)
                     {
-                        try { await _Git.RemoveWorktreeAsync(worktree, CancellationToken.None).ConfigureAwait(false); }
+                        try
+                        {
+                            if (generationDock != null)
+                                await RequireHarborCheckouts().ReleaseAuxiliaryAsync(generationDock, generationAttempt!, CancellationToken.None).ConfigureAwait(false);
+                            else await _Git.RemoveWorktreeAsync(worktree, CancellationToken.None).ConfigureAwait(false);
+                        }
                         catch (Exception ex)
                         { _Logging.Warn(_Header + "generated candidate worktree cleanup failed: " + ex.Message); }
                     }
@@ -179,7 +209,8 @@ namespace Armada.Core.Services
 
         private async Task PinGeneratedCandidateAsync(string repository, string candidate, string anchor, CancellationToken token)
         {
-            await _Git!.CopyRefAsync(repository, candidate, anchor, token).ConfigureAwait(false);
+            await WithGeneratedRepositoryScopeAsync(repository, "generated-pin:" + anchor + ":" + candidate,
+                () => _Git!.CopyRefAsync(repository, candidate, anchor, token), token).ConfigureAwait(false);
             if (!String.Equals(await _Git.GetRevisionCommitShaAsync(repository, anchor, token).ConfigureAwait(false), candidate, StringComparison.Ordinal))
                 throw new InvalidOperationException("generated_candidate_anchor_unverified");
         }

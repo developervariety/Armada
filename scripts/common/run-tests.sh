@@ -37,6 +37,9 @@
 #
 set -uo pipefail
 
+# Gate commands never opt this host into .NET CLI telemetry.
+export DOTNET_CLI_TELEMETRY_OPTOUT=1
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 

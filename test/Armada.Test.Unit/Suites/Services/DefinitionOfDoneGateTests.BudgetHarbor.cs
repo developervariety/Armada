@@ -90,6 +90,26 @@ namespace Armada.Test.Unit.Suites.Services
                     return await gate.EvaluateAsync(mission, dock).ConfigureAwait(false);
                 }
 
+                channel.FirstExitCode = 0;
+                channel.FirstDurationMilliseconds = 500;
+                profile.EnvironmentVariables = new Dictionary<string, string> { ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1" };
+                await testDb.Driver.WorkflowProfiles.UpdateAsync(profile).ConfigureAwait(false);
+                DefinitionOfDoneResult protectedEnvironment = await EvaluateAsync().ConfigureAwait(false);
+                AssertTrue(protectedEnvironment.Passed, "Canonical protected telemetry1 must not disable Harbor budget execution: " + protectedEnvironment.OutputTail);
+                AssertEqual(1, channel.VerificationCount, "The canonical protected environment reaches the actual Harbor channel.");
+                foreach (KeyValuePair<string, string> forbidden in new[]
+                    { new KeyValuePair<string, string>("DOTNET_CLI_TELEMETRY_OPTOUT", "0"), new KeyValuePair<string, string>("TEST_ENV", "unrelated") })
+                {
+                    profile.EnvironmentVariables = new Dictionary<string, string> { [forbidden.Key] = forbidden.Value };
+                    await testDb.Driver.WorkflowProfiles.UpdateAsync(profile).ConfigureAwait(false);
+                    DefinitionOfDoneResult refusedEnvironment = await EvaluateAsync().ConfigureAwait(false);
+                    AssertFalse(refusedEnvironment.Passed, "Unsupported profile environment must not be normalized into authority.");
+                    AssertContains("harbor_owned_gate_profile_environment_unsupported", refusedEnvironment.OutputTail ?? String.Empty);
+                    AssertEqual(0, channel.VerificationCount, "Unsupported environment refuses before any remote verification command.");
+                    AssertFalse(File.Exists(localMarker), "No refused Harbor command falls back to local execution.");
+                }
+                profile.EnvironmentVariables.Clear();
+                await testDb.Driver.WorkflowProfiles.UpdateAsync(profile).ConfigureAwait(false);
                 channel.FirstExitCode = 1;
                 channel.FirstDurationMilliseconds = 28001;
                 channel.RetryDurationMilliseconds = 500;

@@ -365,12 +365,6 @@ namespace Armada.Server
             }
 
             Vessel? vessel = evidence.Vessel;
-            if (vessel?.GeneratedArtifacts != null && dock.HostCheckout != null)
-            {
-                await RefuseLandingAsync(mission, MissionStatusEnum.LandingFailed,
-                    "generated_artifacts_harbor_unsupported: generated artifacts require a native owned worktree").ConfigureAwait(false);
-                return;
-            }
 
 
             // The gate scans the change read now together with the diff captured at completion, so a
@@ -733,6 +727,7 @@ namespace Armada.Server
                         // Preserve branch on failure for retry.
                         if (landingSucceeded)
                         {
+                            await RecordVerifiedLandingFactAsync(mission, repositoryPath, vessel.DefaultBranch).ConfigureAwait(false);
                             using IDisposable cleanupAdmission = await DirectLandingAdmission.AcquireAsync(_Database, mission.TenantId, mission.VoyageId, mission.Id).ConfigureAwait(false);
                             if (await DirectLandingAdmission.IsCancelledAsync(_Database, mission).ConfigureAwait(false)) return;
                             await CleanupMissionBranchAsync(
@@ -1017,7 +1012,6 @@ namespace Armada.Server
                     mission.LastUpdateUtc = DateTime.UtcNow;
                     await _Database.Missions.UpdateAsync(mission).ConfigureAwait(false);
                     _Logging.Info(_Header + "mission " + mission.Id + " landed successfully, status set to Complete");
-                    await Armada.Core.Services.MissionAttemptFactRecorder.RecordAsync(_Database, mission, MissionAttemptFactTypeEnum.Landed, "landed", _Logging).ConfigureAwait(false);
                     FireIndexRefreshForVessel(mission.VesselId, "mission " + mission.Id + " landed successfully");
                     await Armada.Core.Services.TerminalLandingContinuationEvents.RecordLandedAsync(_Database, mission, _Logging).ConfigureAwait(false);
 
@@ -1255,6 +1249,8 @@ namespace Armada.Server
                 mission.CompletedUtc = DateTime.UtcNow;
                 mission.LastUpdateUtc = DateTime.UtcNow;
                 await _Database.Missions.UpdateAsync(mission).ConfigureAwait(false);
+                await MissionAttemptFactRecorder.RecordAsync(_Database, mission, MissionAttemptFactTypeEnum.Failed,
+                    "landing_refused", _Logging).ConfigureAwait(false);
             }
 
             try
@@ -1378,6 +1374,8 @@ namespace Armada.Server
                         }
                     }
 
+                    if (vessel != null)
+                        await RecordFreshPullRequestLandingFactAsync(mission, String.IsNullOrWhiteSpace(vessel.LocalPath) ? workingDir : vessel.LocalPath).ConfigureAwait(false);
                     return true;
                 }
             }
@@ -1421,7 +1419,10 @@ namespace Armada.Server
                                 mission.LastUpdateUtc = DateTime.UtcNow;
                                 await _Database.Missions.UpdateAsync(mission).ConfigureAwait(false);
                                 _Logging.Info(_Header + "mission " + missionId + " PR merged, status set to Complete");
-                                await Armada.Core.Services.MissionAttemptFactRecorder.RecordAsync(_Database, mission, MissionAttemptFactTypeEnum.Landed, "pull_request_merged", _Logging).ConfigureAwait(false);
+                                Vessel? landedVessel = String.IsNullOrEmpty(mission.VesselId) ? null
+                                    : await _Database.Vessels.ReadAsync(mission.VesselId).ConfigureAwait(false);
+                                if (landedVessel != null)
+                                    await RecordFreshPullRequestLandingFactAsync(mission, String.IsNullOrWhiteSpace(bareRepoPath) ? workingDirectory : bareRepoPath).ConfigureAwait(false);
                                 FireIndexRefreshForVessel(mission.VesselId, "PR poller completed mission " + missionId);
 
                                 // Emit mission.completed event
@@ -1506,6 +1507,27 @@ namespace Armada.Server
             catch (Exception ex)
             {
                 _Logging.Warn(_Header + "error polling/pulling after merge for mission " + missionId + ": " + ex.Message);
+            }
+        }
+
+        private async Task RecordVerifiedLandingFactAsync(Mission mission, string repositoryPath, string targetBranch, bool verifySourceAncestry = true)
+        {
+            try
+            {
+                string? target = await _Git.GetRevisionCommitShaAsync(repositoryPath, targetBranch).ConfigureAwait(false);
+                if (String.IsNullOrWhiteSpace(target) || String.IsNullOrWhiteSpace(mission.CommitHash)
+                    || (verifySourceAncestry && await _Git.TryIsAncestorAsync(repositoryPath, mission.CommitHash, target).ConfigureAwait(false) != true))
+                {
+                    _Logging.Warn(_Header + "landing fact unavailable for mission " + mission.Id + ": target commit is not verified");
+                    return;
+                }
+                // Local publication proves source ancestry; the PR callers already proved the PR was
+                // merged, which also covers squash merges whose source SHA is not an ancestor.
+                await MissionAttemptFactRecorder.RecordLandedAsync(_Database, mission, target, targetBranch, _Logging).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _Logging.Warn(_Header + "landing fact unavailable for mission " + mission.Id + ": " + ex.Message);
             }
         }
 

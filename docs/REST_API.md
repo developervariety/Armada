@@ -6494,3 +6494,46 @@ one format correction on the same mission and returns to Pending. A second
 malformed launch fails and holds rescue for operator review. The correction
 spends no rescue attempt. Recovery reads the blocking list of a stored failed
 review when it has no scored section. Required Checks remain authoritative.
+
+## Objective preflight drafts
+
+Operator-only `POST /api/v1/objectives/{id}/preflight-draft`, `POST /api/v1/objectives/{id}/preflight-draft/decision` and `POST /api/v1/objectives/preflight-drafts/sweep` store proposals separately from recorded dispatch answers. See [Preflight drafts](PREFLIGHT_DRAFTS.md) for request fields, authorization, stale-input refusal, action counts and audit events. These routes do not start voyages.
+
+### Check raw-command and retry authority
+
+The Check service rejects `commandOverride` unless the authenticated actor is an unscoped global administrator; admin-owned mission/Ask contexts cannot borrow that authority. Non-global retries require server-recorded profile-command provenance for the exact Check binding. Override or unknown provenance uses the existing command-override refusal; no Check or process starts. Older records without provenance require a new profile Check, not a synthetic receipt. This does not activate the proposed Operator role or change current route roles. See [Operator role design](OPERATOR_ROLE_DESIGN.md), its complete operation map, and the [shared NuGet cache disclosure](DELIVERY_OPERATIONS.md#check-privacy-and-shared-package-cache).
+
+### Independent review of a produced stage
+
+`POST /api/v1/missions/{id}/produced-review` previews or explicitly dispatches an independent report-only review through normal objective preflight/admission. It requires the current exact-owner unscoped global administrator, a terminal original voyage, a retained produced review and exact native source object, a separately prepared Research objective, and an existing full-role pipeline ending with revising Worker and Judge. It does not restart or modify the original mission, release a hold, skip a role, pin a captain or grant Verification mode. See [Produced-stage review](PRODUCED_REVIEW.md) for request/receipt fields, source and pipeline binding, named refusals and uncertain-request handling.
+
+
+## Evidence-bound operator actions
+
+These endpoints require an authenticated operator. Mission and Ask credentials cannot approve preflight drafts or request independent or original-base reviews. The server checks record ownership in addition to route authorization.
+
+### Preflight proposals
+
+| Method | Path | Result |
+|---|---|---|
+| POST | `/api/v1/objectives/preflight-drafts/sweep` | Draft eligible objective preflights and report persisted action counts. |
+| POST | `/api/v1/objectives/{id}/preflight-draft` | Store an evidence-bound proposal, separate from recorded answers. |
+| POST | `/api/v1/objectives/{id}/preflight-draft/decision` | Approve or reject the exact draft with a reason. |
+
+Drafting does not approve answers or dispatch work. Approval requires the exact draft identity, unchanged source evidence and complete operator-reviewed answers. Rejection preserves recorded answers. A stale or ineligible request returns 409; an unauthorized caller returns 403; invalid JSON returns 400. See the corresponding OpenAPI request models for the complete fields.
+
+### Independent produced-stage review
+
+`POST /api/v1/missions/{id}/produced-review` previews a separate Research review by default (`dryRun: true`). Supply a request identity, the retained source commit, a separately prepared review objective and an existing full-role pipeline. Applying the request also requires the exact preview fingerprint. The server binds the resolved pipeline before creating any voyage or queued stage. Original reports, statuses, counters and holds do not change.
+
+The route requires the exact-owner global operator. Missing records return 404; invalid requests return 400; ownership refusals return 403; changed inputs or unsupported state return 409. An ambiguous prior intent requires reconciliation, not a duplicate dispatch.
+
+### Original-base definition-of-done evaluation
+
+`POST /api/v1/missions/{id}/rerun-definition-of-done` requires `expectedStartedUtc`, `sourceCommit`, `originalStageBaseCommit` and an operator `reason`. It evaluates real profile commands and declared consumer obligations against immutable first-provision evidence. It accepts only an idle failed mission with the exact retained source and a proven local dock. Missing legacy evidence, a changed or busy dock and unsupported remote checkouts refuse with 409.
+
+Only a global administrator outside mission and Ask contexts can call this route (403 otherwise). Invalid JSON or missing request fields return 400. A successful response is a verification receipt with `NoAutoAcceptance: true`. It does not restart, accept, land or release held work. Ordinary restart behavior is unchanged.
+
+### Running mission signal delivery
+
+A stored signal is not a delivery or read receipt. `pending_next_mcp_tool_turn` applies only to eligible unread, nonblank Mail for a current launch on a configured Armada HTTP MCP runtime. The exact signal must name the current mission, or name its captain after launch preparation. Wrong-type, stale/cross-mission, oversized and unsupported-runtime signals never receive that promise. The next allowed MCP result offers Mail; only explicit launch-scoped `armada_acknowledge_mail` marks unchanged offered rows read. No later tool call means no mid-run offer, and a brief edit remains a next-launch change. Cancel and redispatch through normal admission when immediate steering is required. See [running mission mail](MISSION_TOOL_MAIL.md) for scope, byte bounds and proof limits.

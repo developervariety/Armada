@@ -78,5 +78,7 @@ namespace Armada.Core.Harbor
         /** <summary>DeleteRefIfAt operation.</summary> */ DeleteRefIfAt,
         /** <summary>DeleteRemoteRefIfAt operation.</summary> */ DeleteRemoteRefIfAt,
         /** <summary>Net tracked working-tree diff, including uncommitted changes.</summary> */ DiffWorkingTree,
+        /** <summary>Strictly refresh one origin tracking branch; refusal never falls back to stale refs.</summary> */ RefreshRemoteTrackingBranch,
+        /** <summary>Read provider-backed canonical PR URL, source, base and actual merge commit.</summary> */ ReadPullRequestMergeEvidence,
     }
 }

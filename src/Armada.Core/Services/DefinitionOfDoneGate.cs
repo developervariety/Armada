@@ -142,6 +142,7 @@ namespace Armada.Core.Services
         /// <param name="mission">The mission being completed.</param>
         /// <param name="dock">The captain's dock, used to locate the worktree.</param>
         /// <param name="token">Cancellation token.</param>
+        /// <param name="explicitOriginalBaseVerification">Operator-only gate call: run full commands and diff consumers against the supplied verified original base.</param>
         /// <param name="stageStartCommit">Commit the dock started from, when known. A stage the gate does not
         /// apply to uses it to read only its own change when deciding whether to re-verify consumers.</param>
         /// <returns>A <see cref="DefinitionOfDoneResult"/> describing the gate outcome.</returns>
@@ -165,7 +166,8 @@ namespace Armada.Core.Services
             Mission mission,
             Dock dock,
             CancellationToken token = default,
-            string? stageStartCommit = null)
+            string? stageStartCommit = null,
+            bool explicitOriginalBaseVerification = false)
         {
             if (mission == null) throw new ArgumentNullException(nameof(mission));
             if (dock == null) throw new ArgumentNullException(nameof(dock));
@@ -201,10 +203,10 @@ namespace Armada.Core.Services
                     // A gate that starts on an overloaded host spends its command time limits on the host's
                     // queue, not on the change, so it waits for the host first. A gate that will not run
                     // commands does not wait.
-                    if (ResolveSkipReason(mission) == null)
+                    if (explicitOriginalBaseVerification || ResolveSkipReason(mission) == null)
                         await WaitForHostAdmissionAsync(mission, dock, run.Token).ConfigureAwait(false);
 
-                    result = await EvaluateAttemptAsync(mission, dock, run, stageStartCommit, fullPasses).ConfigureAwait(false);
+                    result = await EvaluateAttemptAsync(mission, dock, run, stageStartCommit, fullPasses, explicitOriginalBaseVerification: explicitOriginalBaseVerification).ConfigureAwait(false);
 
                     // A whole host running several times slower than normal times out commands that pass at
                     // normal load. Such a time limit says little about the change, so the gate waits for load
@@ -236,7 +238,7 @@ namespace Armada.Core.Services
                                 ? await WaitForHostLoadToFallAsync(mission, dock, atTimeout, run.Token).ConfigureAwait(false)
                                 : atTimeout;
                             await RecordHostLoadRerunAsync(mission, result, overloaded, atTimeout, atRerun, token).ConfigureAwait(false);
-                            result = await EvaluateAttemptAsync(mission, dock, run, stageStartCommit, fullPasses, alone: true).ConfigureAwait(false);
+                            result = await EvaluateAttemptAsync(mission, dock, run, stageStartCommit, fullPasses, alone: true, explicitOriginalBaseVerification: explicitOriginalBaseVerification).ConfigureAwait(false);
 
                             // A second time limit that still reads as host load is the host's, not the change's: the
                             // reason says so, and recovery may carry the work through one fresh gate.
@@ -362,7 +364,8 @@ namespace Armada.Core.Services
             DefinitionOfDoneGateRun run,
             string? stageStartCommit,
             List<DefinitionOfDoneCommandPass> fullPasses,
-            bool alone = false)
+            bool alone = false,
+            bool explicitOriginalBaseVerification = false)
         {
             CancellationToken token = run.Token;
             fullPasses.Clear();
@@ -370,7 +373,7 @@ namespace Armada.Core.Services
             _GateSlot.Value = slot;
             try
             {
-                DefinitionOfDoneResult result = await EvaluateCoreAsync(mission, dock, token, stageStartCommit).ConfigureAwait(false);
+                DefinitionOfDoneResult result = await EvaluateCoreAsync(mission, dock, token, stageStartCommit, explicitOriginalBaseVerification).ConfigureAwait(false);
                 if (result.Passed && String.IsNullOrEmpty(result.SkippedReason))
                 {
                     // Publish only complete passing attempts, before a waiting check can acquire the
@@ -482,9 +485,10 @@ namespace Armada.Core.Services
             Mission mission,
             Dock dock,
             CancellationToken token,
-            string? stageStartCommit)
+            string? stageStartCommit,
+            bool explicitOriginalBaseVerification)
         {
-            string? skipReason = ResolveSkipReason(mission);
+            string? skipReason = explicitOriginalBaseVerification ? null : ResolveSkipReason(mission);
             if (skipReason != null)
             {
                 if (!AppliesLaterStageConsumerCheck(mission))
@@ -552,7 +556,7 @@ namespace Armada.Core.Services
             DockLeaseRegistry.Acquire(dock.Id);
             try
             {
-                return await RunGateCommandsAsync(mission, profile, buildCommand, testCommand, worktreePath, token).ConfigureAwait(false);
+                return await RunGateCommandsAsync(mission, profile, buildCommand, testCommand, worktreePath, token, explicitOriginalBaseVerification ? stageStartCommit : null).ConfigureAwait(false);
             }
             finally
             {
@@ -732,7 +736,8 @@ namespace Armada.Core.Services
             string? buildCommand,
             string? testCommand,
             string worktreePath,
-            CancellationToken token)
+            CancellationToken token,
+            string? explicitOriginalBase = null)
         {
             if (Armada.Core.Harbor.HarborCheckoutAddress.IsHarbor(worktreePath)
                 && await HasDeclaredConsumersAsync(mission, token).ConfigureAwait(false))
@@ -812,7 +817,7 @@ namespace Armada.Core.Services
 
             // Keep the last full vessel command's proof only after every required consumer passes.
             // A consumer failure carries its own output; an isolated test retry supplies no full-suite proof.
-            DefinitionOfDoneResult consumers = await VerifyDeclaredConsumersAsync(mission, worktreePath, token).ConfigureAwait(false);
+            DefinitionOfDoneResult consumers = await VerifyDeclaredConsumersAsync(mission, worktreePath, token, explicitOriginalBase).ConfigureAwait(false);
             return Bind(consumers.Passed && String.IsNullOrEmpty(consumers.SkippedReason) && vesselPass != null
                 ? vesselPass
                 : consumers);
@@ -869,7 +874,7 @@ namespace Armada.Core.Services
                 CommitHash = cleanHead,
                 Label = label,
                 Command = command,
-                EnvironmentFingerprint = DefinitionOfDoneCommandPasses.FingerprintEnvironment(WithSiblingPins(profile?.EnvironmentVariables)),
+                EnvironmentFingerprint = DefinitionOfDoneCommandPasses.FingerprintEnvironment(MergeCommandEnvironment(profile, WithSiblingPins(profile?.EnvironmentVariables))),
                 ExecutionBudgetTicks = ActiveExecutionBudget?.Limit.Ticks,
                 CompletedUtc = DateTime.UtcNow
             });
@@ -954,8 +959,10 @@ namespace Armada.Core.Services
         private async Task<DefinitionOfDoneResult> VerifyDeclaredConsumersAsync(
             Mission mission,
             string producerWorktreePath,
-            CancellationToken token)
+            CancellationToken token,
+            string? explicitOriginalBase = null)
         {
+            bool strict = explicitOriginalBase != null;
             if (!_Settings.VerifyDeclaredConsumers) return DefinitionOfDoneResult.Pass();
 
             // No git seam means no way to provision a consumer. Skipping is correct; failing would
@@ -964,15 +971,25 @@ namespace Armada.Core.Services
 
             if (String.IsNullOrWhiteSpace(mission.VesselId)) return DefinitionOfDoneResult.Pass();
 
-            Vessel? producer = await ReadVesselAsync(mission.TenantId, mission.VesselId!, token).ConfigureAwait(false);
-            if (producer == null) return DefinitionOfDoneResult.Pass();
+            Vessel? producer = strict
+                ? (!String.IsNullOrWhiteSpace(mission.TenantId)
+                    ? await _Database.Vessels.ReadAsync(mission.TenantId!, mission.VesselId!, token).ConfigureAwait(false)
+                    : await _Database.Vessels.ReadAsync(mission.VesselId!, token).ConfigureAwait(false))
+                : await ReadVesselAsync(mission.TenantId, mission.VesselId!, token).ConfigureAwait(false);
+            if (producer == null) return strict
+                ? ConsumerVerificationError("consumer-verify", "Explicit verification cannot read the producer vessel", true)
+                : DefinitionOfDoneResult.Pass();
 
-            List<Vessel> allVessels = await EnumerateVesselsAsync(mission.TenantId, token).ConfigureAwait(false);
+            List<Vessel> allVessels = strict
+                ? (!String.IsNullOrWhiteSpace(mission.TenantId)
+                    ? await _Database.Vessels.EnumerateAsync(mission.TenantId!, token).ConfigureAwait(false)
+                    : await _Database.Vessels.EnumerateAsync(token).ConfigureAwait(false))
+                : await EnumerateVesselsAsync(mission.TenantId, token).ConfigureAwait(false);
             IReadOnlyList<ConsumerDeclaration> consumers =
                 ConsumerVesselResolver.Resolve(producer.Id, producer.Name, allVessels);
             if (consumers.Count == 0) return DefinitionOfDoneResult.Pass();
 
-            string? producerRef = !String.IsNullOrWhiteSpace(mission.BranchName)
+            string? producerRef = strict ? mission.CommitHash : !String.IsNullOrWhiteSpace(mission.BranchName)
                 ? mission.BranchName
                 : await _Git.GetHeadCommitHashAsync(producerWorktreePath, token).ConfigureAwait(false);
 
@@ -980,7 +997,7 @@ namespace Armada.Core.Services
             {
                 return ConsumerVerificationError(
                     "consumer-verify",
-                    "Could not determine the producer ref to verify consumers against.");
+                    "Could not determine the producer ref to verify consumers against.", strict);
             }
 
             _Logging.Info(_Header + "verifying " + consumers.Count + " declared consumer(s) of vessel " + producer.Id);
@@ -989,7 +1006,9 @@ namespace Armada.Core.Services
             // once here rather than per consumer: the diff is a property of the producer's branch,
             // not of any one consumer.
             ChangedPathsRead producerChangedPaths =
-                await ReadProducerChangedPathsAsync(producer, producerWorktreePath, token).ConfigureAwait(false);
+                explicitOriginalBase == null
+                    ? await ReadProducerChangedPathsAsync(producer, producerWorktreePath, token).ConfigureAwait(false)
+                    : await _Git.GetChangedFilePathsAgainstBaseAsync(producerWorktreePath, explicitOriginalBase, token).ConfigureAwait(false);
 
             foreach (ConsumerDeclaration edge in consumers)
             {
@@ -999,7 +1018,7 @@ namespace Armada.Core.Services
                     producerRef!,
                     edge,
                     producerChangedPaths,
-                    token).ConfigureAwait(false);
+                    token, strict).ConfigureAwait(false);
                 if (!result.Passed) return result;
             }
 
@@ -1012,8 +1031,11 @@ namespace Armada.Core.Services
             string producerRef,
             ConsumerDeclaration edge,
             ChangedPathsRead producerChangedPaths,
-            CancellationToken token)
+            CancellationToken token,
+            bool strict = false)
         {
+            DefinitionOfDoneResult VerificationError(string errorLabel, string message) =>
+                ConsumerVerificationError(errorLabel, message, strict);
             Vessel consumer = edge.Consumer;
             string label = "consumer-build (" + consumer.Name + ")";
             SiblingRepo? producerSibling = null;
@@ -1022,7 +1044,7 @@ namespace Armada.Core.Services
             string? consumerBuild = consumerProfile?.BuildCommand;
             if (String.IsNullOrWhiteSpace(consumerBuild))
             {
-                return ConsumerVerificationError(
+                return VerificationError(
                     label,
                     "Consumer vessel '" + consumer.Name + "' has no BuildCommand on its workflow profile, so its "
                     + "compilation against this change cannot be verified.");
@@ -1044,7 +1066,7 @@ namespace Armada.Core.Services
                 string? consumerRepo = ResolveVesselRepoPath(consumer);
                 if (consumerRepo == null)
                 {
-                    return ConsumerVerificationError(
+                    return VerificationError(
                         label,
                         "Consumer vessel '" + consumer.Name + "' has no LocalPath, so its repository cannot be located.");
                 }
@@ -1085,7 +1107,7 @@ namespace Armada.Core.Services
                         // would prove nothing, so report rather than run a misleading compile.
                         if (isProducer)
                         {
-                            return ConsumerVerificationError(
+                            return VerificationError(
                                 label,
                                 "Producer vessel '" + siblingVessel.Name + "' has no LocalPath, so it cannot be "
                                 + "provisioned into consumer '" + consumer.Name + "' for verification.");
@@ -1095,8 +1117,11 @@ namespace Armada.Core.Services
                         continue;
                     }
 
-                    await _Git.CreateWorktreeAsync(
-                        siblingRepo, siblingPath, siblingRef, siblingRef, true, token).ConfigureAwait(false);
+                    if (strict && isProducer)
+                        await _Git.CreateDetachedWorktreeAtCommitAsync(siblingRepo, siblingPath, producerRef, token).ConfigureAwait(false);
+                    else
+                        await _Git.CreateWorktreeAsync(
+                            siblingRepo, siblingPath, siblingRef, siblingRef, true, token).ConfigureAwait(false);
                     createdWorktrees.Add(siblingPath);
                     if (!String.IsNullOrWhiteSpace(siblingVessel.WorkingDirectory))
                         provisionedRoots[siblingVessel.WorkingDirectory!] = siblingPath;
@@ -1149,7 +1174,7 @@ namespace Armada.Core.Services
             }
             catch (Exception ex) when (ex is not MissionAutomaticWorkPermissionRequiredException)
             {
-                return ConsumerVerificationError(
+                return VerificationError(
                     label,
                     "Could not prepare consumer '" + consumer.Name + "' for verification: " + ex.Message);
             }
@@ -1364,9 +1389,9 @@ namespace Armada.Core.Services
         /// Report a verification that could not be carried out, as distinct from a consumer that
         /// genuinely failed to compile.
         /// </summary>
-        private DefinitionOfDoneResult ConsumerVerificationError(string label, string message)
+        private DefinitionOfDoneResult ConsumerVerificationError(string label, string message, bool forceFailure = false)
         {
-            if (_Settings.FailOnConsumerVerificationError)
+            if (forceFailure || _Settings.FailOnConsumerVerificationError)
             {
                 _Logging.Warn(_Header + message);
                 return DefinitionOfDoneResult.Fail(label, -1, BuildDiagnosticText(message), DefinitionOfDoneFailureClassEnum.Infra);
@@ -1577,7 +1602,7 @@ namespace Armada.Core.Services
             WorkflowProfile? limitProfile,
             CancellationToken token)
         {
-            if (first.Passed || first.FailureClass != DefinitionOfDoneFailureClassEnum.PostTestStep) return first;
+            if (first.Passed || first.FailureClass != DefinitionOfDoneFailureClassEnum.PostTestStep || ActiveExecutionBudget?.HasFailure == true) return first;
 
             _Logging.Warn(_Header + subject + " tests passed but the command failed after them (exit " + first.ExitCode
                 + "); running it once more");
@@ -2105,6 +2130,9 @@ namespace Armada.Core.Services
                 foreach (KeyValuePair<string, string> variable in overrides)
                     environment[variable.Key] = variable.Value;
             }
+            foreach (string key in environment.Keys.Where(key => String.Equals(key, BuildServerEnvironment.TelemetryOptOutVariable, StringComparison.OrdinalIgnoreCase)).ToList())
+                environment.Remove(key);
+            environment[BuildServerEnvironment.TelemetryOptOutVariable] = "1";
             return environment;
         }
 
@@ -2118,6 +2146,8 @@ namespace Armada.Core.Services
             WorkflowProfile? limitProfile = null)
         {
             environment = WithSiblingPins(environment);
+            if (Armada.Core.Harbor.HarborCheckoutAddress.IsHarbor(workingDir) && limitProfile?.ResourceAdmission != null)
+                return DefinitionOfDoneResult.Fail(label, -1, "profile_admission_harbor_unsupported: server native resource admission cannot fence a remote command", DefinitionOfDoneFailureClassEnum.Infra);
             if (Armada.Core.Harbor.HarborCheckoutAddress.IsHarbor(workingDir))
                 return await RunHarborCommandAsync(label, command, workingDir, token, failedTestLinePattern, environment, limitProfile).ConfigureAwait(false);
             ProcessStartInfo startInfo = new ProcessStartInfo(GetShell()) { WorkingDirectory = workingDir };
@@ -2180,36 +2210,85 @@ namespace Armada.Core.Services
             _Logging.Info(_Header + "running " + label + " command");
 
             BoundedProcessResult result;
+            BoundedProcessResult? nativeResult = null;
+            string? admissionFailure = null;
+            TimeSpan nativeExecution = TimeSpan.Zero;
+            TimeSpan configuredAdmissionWait = TimeSpan.Zero;
+            int nativeAttempt = 0;
+            string? profileAdmissionAttempt = null;
             using (commandLease)
             {
                 await RequireAutomaticVerificationPermissionAsync(token).ConfigureAwait(false);
-                if (budget != null)
-                {
-                    if (!budget.TryGetRemaining(out commandTimeout)) return budget.Failure(label);
-                    request.Timeout = commandTimeout;
-                }
-                Stopwatch commandElapsed = Stopwatch.StartNew();
-                bool deadlineFired = false;
+                ProfileResourceAdmission admission;
+                try { admission = await ProfileResourceAdmission.AcquireAsync(_Database, limitProfile, ProfileAdmissionDirectory, token, slotWait.Elapsed, gateSlot?.MissionId, gateSlot?.OperationId,
+                    Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(command))).ToLowerInvariant()).ConfigureAwait(false); }
+                catch (InvalidOperationException ex) when (ex.Message.StartsWith("profile_admission_", StringComparison.Ordinal))
+                { return DefinitionOfDoneResult.Fail(label, -1, ex.Message, DefinitionOfDoneFailureClassEnum.Infra); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception)
+                { return DefinitionOfDoneResult.Fail(label, -1, "profile_admission_unavailable: no command started because trusted admission could not be established", DefinitionOfDoneFailureClassEnum.Infra); }
                 try
                 {
-                    result = await BoundedProcessRunner.RunAsync(request, token).ConfigureAwait(false);
-                    deadlineFired = result.TimedOut;
-                    sharedHost = HostWideCommandLock.SharedSince(heldLease, shareMark);
+                    await using (admission)
+                    {
+                        configuredAdmissionWait = admission.Wait;
+                        profileAdmissionAttempt = admission.AttemptId;
+                        budget?.RecordAdmission(slotWait.Elapsed, admission.Wait);
+                        await RequireAutomaticVerificationPermissionAsync(admission.Token).ConfigureAwait(false);
+                        if (budget != null)
+                        {
+                            if (!budget.TryGetRemaining(out commandTimeout)) return budget.Failure(label);
+                            request.Timeout = commandTimeout;
+                        }
+                        // Sharing during authenticated admission is not sharing during native execution.
+                        shareMark = HostWideCommandLock.ReadShareMark(heldLease);
+                        nativeAttempt = _ExecutionBudgets.Value?.NextNativeAttempt(limitProfile?.Id ?? "unprofiled") ?? 1;
+                        Stopwatch commandElapsed = Stopwatch.StartNew();
+                        bool deadlineFired = false;
+                        admission.CommandStarting();
+                        try
+                        {
+                            result = await BoundedProcessRunner.RunAsync(request, admission.Token).ConfigureAwait(false);
+                            nativeResult = result;
+                            admission.CommandStopped(ProfileResourceCleanupProven(result));
+                            deadlineFired = result.TimedOut;
+                            sharedHost = HostWideCommandLock.SharedSince(heldLease, shareMark);
+                        }
+                        catch (Exception ex)
+                        {
+                            ArmadaMetrics.RecordValidation(ArmadaMetrics.ValidationDefinitionOfDone, commandElapsed.Elapsed, ArmadaMetrics.OutcomeError);
+                            string message = label + " command could not be started or completed: " + ex.Message;
+                            _Logging.Warn(_Header + label + " command infrastructure failure");
+                            return DefinitionOfDoneResult.Fail(
+                                label,
+                                -1,
+                                BuildDiagnosticText(message),
+                                DefinitionOfDoneFailureClassEnum.Infra);
+                        }
+                        finally
+                        {
+                            commandElapsed.Stop();
+                            nativeExecution = commandElapsed.Elapsed;
+                            budget?.RecordNativeExecution(commandElapsed.Elapsed, deadlineFired);
+                            await admission.RecordAsync(admission.OwnershipLost ? "ownership_lost" : "command_ended", slotWait.Elapsed,
+                                nativeExecution, nativeAttempt, CancellationToken.None).ConfigureAwait(false);
+                        }
+                        if (admission.Declared && !ProfileResourceCleanupProven(result))
+                            admissionFailure = "profile_admission_descendant_cleanup_unproven: physical resources remain quarantined";
+                        if (admission.OwnershipLost)
+                            admissionFailure = (admissionFailure == null ? String.Empty : admissionFailure + "; ")
+                                + "profile_admission_ownership_lost: command stopped under its physical resource fence";
+                    }
                 }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                 catch (Exception ex)
                 {
-                    ArmadaMetrics.RecordValidation(ArmadaMetrics.ValidationDefinitionOfDone, commandElapsed.Elapsed, ArmadaMetrics.OutcomeError);
-                    string message = label + " command could not be started or completed: " + ex.Message;
-                    _Logging.Warn(_Header + label + " command infrastructure failure");
-                    return DefinitionOfDoneResult.Fail(
-                        label,
-                        -1,
-                        BuildDiagnosticText(message),
-                        DefinitionOfDoneFailureClassEnum.Infra);
-                }
-                finally
-                {
-                    budget?.RecordNativeExecution(commandElapsed.Elapsed, deadlineFired);
+                    string reason = ex is InvalidOperationException && ex.Message.StartsWith("profile_admission_", StringComparison.Ordinal)
+                        ? ex.Message : "profile_admission_audit_or_release_failed: trusted admission cleanup could not be verified";
+                    if (nativeResult == null)
+                        return DefinitionOfDoneResult.Fail(label, -1, reason, DefinitionOfDoneFailureClassEnum.Infra);
+                    result = nativeResult;
+                    admissionFailure = (admissionFailure == null ? String.Empty : admissionFailure + "; ") + reason;
                 }
             }
             if (budget?.HasFailure == true && !result.Cancelled)
@@ -2222,10 +2301,26 @@ namespace Armada.Core.Services
             if (result.Cancelled)
             {
                 token.ThrowIfCancellationRequested();
+                if (admissionFailure != null)
+                {
+                    string cancelledOutput = CombineOutput(result.StandardOutput, result.StandardError);
+                    FailedTestNameExtractor.FailedTestNameSet failures = FailedTestNameExtractor.Extract(cancelledOutput, failedTestLinePattern);
+                    DefinitionOfDoneResult cancelled = DefinitionOfDoneResult.Fail(label, -1, BuildDiagnosticText(cancelledOutput),
+                        failures.Names.Count > 0 ? DefinitionOfDoneFailureClassEnum.TestFail : DefinitionOfDoneFailureClassEnum.Infra);
+                    cancelled.FailedTestNames = failures.Names.Count > 0 ? failures.Names : null;
+                    cancelled.FailedTestNamesOverflow = failures.Names.Count > 0;
+                    AttachCommandOutput(cancelled, cancelledOutput, result);
+                    return AttachProfileAdmissionFailure(cancelled, result, label, admissionFailure);
+                }
                 throw new OperationCanceledException(token);
             }
 
             string combined = CombineOutput(result.StandardOutput, result.StandardError);
+            combined += Environment.NewLine + "DoD admission timing native_queue_wait_ms=" + Math.Ceiling(slotWait.Elapsed.TotalMilliseconds)
+                + "; configured_admission_wait_ms=" + Math.Ceiling(configuredAdmissionWait.TotalMilliseconds)
+                + "; command_execution_ms=" + Math.Ceiling(nativeExecution.TotalMilliseconds) + "; command_attempt=" + nativeAttempt
+                + "; profile_admission_attempt=" + (profileAdmissionAttempt ?? "undeclared")
+                + "; opaque_inner_wait_policy=wall_time_no_stdout_authority";
             if (result.TimedOut)
             {
                 // Report the timeout that actually fired, not the configured one, so the message
@@ -2267,7 +2362,7 @@ namespace Armada.Core.Services
                     timeoutResult.FailedTestNamesOverflow = true;
                 }
                 AttachCommandOutput(timeoutResult, timedOutOutput, result);
-                return timeoutResult;
+                return AttachProfileAdmissionFailure(timeoutResult, result, label, admissionFailure);
             }
 
             string anomalies = BoundedProcessRunner.DescribeAnomalies(result);
@@ -2281,7 +2376,7 @@ namespace Armada.Core.Services
             {
                 DefinitionOfDoneResult passed = DefinitionOfDoneResult.Pass();
                 AttachCommandOutput(passed, label + " command output:\n" + combined, result);
-                return passed;
+                return AttachProfileAdmissionFailure(passed, result, label, admissionFailure);
             }
 
             DefinitionOfDoneFailureClassEnum failureClass = _FailureClassifier.Classify(
@@ -2318,7 +2413,7 @@ namespace Armada.Core.Services
                 failResult.FailedTestNamesOverflow = failedTests.Overflow || result.Truncated;
             }
 
-            return failResult;
+            return AttachProfileAdmissionFailure(failResult, result, label, admissionFailure);
         }
 
         private static void AttachCommandOutput(DefinitionOfDoneResult result, string output, BoundedProcessResult processResult)

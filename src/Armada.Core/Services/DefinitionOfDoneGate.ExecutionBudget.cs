@@ -58,6 +58,11 @@ namespace Armada.Core.Services
             private readonly Dictionary<(string Subject, string Family), GateExecutionBudget?> _Budgets
                 = new Dictionary<(string Subject, string Family), GateExecutionBudget?>();
 
+            private readonly Dictionary<string, int> _NativeAttempts = new(StringComparer.Ordinal);
+            /// <summary>Return the next native attempt number without changing the execution budget.</summary>
+            public int NextNativeAttempt(string subject)
+            { _NativeAttempts.TryGetValue(subject, out int current); return _NativeAttempts[subject] = current + 1; }
+
             public bool HasFailure
             {
                 get
@@ -102,6 +107,13 @@ namespace Armada.Core.Services
         private sealed class GateExecutionBudget
         {
             private TimeSpan _Execution;
+            private TimeSpan _NativeQueue;
+            private TimeSpan _AdmissionWait;
+            private int _AttemptCount;
+            /// <summary>Record queue and declared-admission waits separately from command execution.</summary>
+            public void RecordAdmission(TimeSpan nativeQueue, TimeSpan configuredWait)
+            { _NativeQueue += nativeQueue; _AdmissionWait += configuredWait; }
+
             private bool _ExecutionKnown = true;
             private string? _FailureReason;
             private DefinitionOfDoneFailureClassEnum _FailureClass = DefinitionOfDoneFailureClassEnum.Timeout;
@@ -113,7 +125,10 @@ namespace Armada.Core.Services
             public bool TimedOut => HasFailure && _FailureClass == DefinitionOfDoneFailureClassEnum.Timeout;
             public string Timing => "command_execution_ms="
                 + (_ExecutionKnown ? Math.Ceiling(_Execution.TotalMilliseconds).ToString(CultureInfo.InvariantCulture) : "unknown")
-                + "; shared_execution_budget_ms=" + Math.Ceiling(Limit.TotalMilliseconds).ToString(CultureInfo.InvariantCulture);
+                + "; shared_execution_budget_ms=" + Math.Ceiling(Limit.TotalMilliseconds).ToString(CultureInfo.InvariantCulture)
+                + "; native_queue_wait_ms=" + Math.Ceiling(_NativeQueue.TotalMilliseconds).ToString(CultureInfo.InvariantCulture)
+                + "; configured_admission_wait_ms=" + Math.Ceiling(_AdmissionWait.TotalMilliseconds).ToString(CultureInfo.InvariantCulture)
+                + "; command_attempt_count=" + _AttemptCount.ToString(CultureInfo.InvariantCulture);
 
             public bool TryGetRemaining(out TimeSpan remaining)
             {
@@ -138,6 +153,7 @@ namespace Armada.Core.Services
 
             public void RecordNativeExecution(TimeSpan elapsed, bool timedOut)
             {
+                _AttemptCount++;
                 _Execution += elapsed;
                 // The native runner's deadline is the entire remaining budget. A fired
                 // deadline cannot fund another attempt due to timer/stopwatch rounding.
@@ -146,6 +162,7 @@ namespace Armada.Core.Services
 
             public void RecordRemoteExecution(HarborWorkspaceOperationResult result)
             {
+                _AttemptCount++;
                 if (result.DurationMilliseconds is long milliseconds && milliseconds >= 0)
                 {
                     try
@@ -181,12 +198,17 @@ namespace Armada.Core.Services
                 if (!(result.GateCommandOutput ?? String.Empty).Contains(Environment.NewLine + timing, StringComparison.Ordinal))
                     result.GateCommandOutput = (result.GateCommandOutput ?? String.Empty) + Environment.NewLine + timing;
                 if (_FailureReason == null) return result;
+                bool keepExecutionFailure = !result.Passed && (result.FailureClass == DefinitionOfDoneFailureClassEnum.TestFail
+                    || result.FailureClass == DefinitionOfDoneFailureClassEnum.Infra
+                    || result.ExitCode != 0 && result.ExitCode != -1);
                 result.Passed = false;
-                result.ExitCode = -1;
-                result.CommandLabel = label;
-                // Keep a real named test failure when its command also hit the budget.
-                if (result.FailureClass != DefinitionOfDoneFailureClassEnum.TestFail || _FailureClass != DefinitionOfDoneFailureClassEnum.Timeout)
+                // Preserve actual execution/cleanup primary evidence. The spent budget remains a separate timed-out fact.
+                if (!keepExecutionFailure)
+                {
+                    result.ExitCode = -1;
+                    result.CommandLabel = label;
                     result.FailureClass = _FailureClass;
+                }
                 result.TimedOut |= _FailureClass == DefinitionOfDoneFailureClassEnum.Timeout;
                 result.RunnerOutputIncomplete |= result.TimedOut;
                 result.FailedTestNamesOverflow |= result.TimedOut;

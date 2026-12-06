@@ -115,5 +115,8 @@ namespace Armada.Core.Harbor
         /// <summary>Typed Git service result.</summary>
         public HarborGitOperationResult? Git { get; set; }
 
+        /// <summary>Exact isolated candidate prepared by the owner runner, without publication.</summary>
+        public GeneratedArtifactLandingResult? GeneratedArtifacts { get; set; }
+
     }
 }

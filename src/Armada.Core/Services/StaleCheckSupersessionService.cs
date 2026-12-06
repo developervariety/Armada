@@ -368,6 +368,8 @@ namespace Armada.Core.Services
                         Label = stale.Type.ToString() + " (re-armed: work moved to " + Abbreviate(work.CommitHash) + ")"
                     };
                     replacement = await _Database.CheckRuns.CreateAsync(replacement, token).ConfigureAwait(false);
+                    if (replacement.Source == CheckRunSourceEnum.Armada)
+                        await CheckCommandAuthorityRecorder.RecordAsync(_Database, replacement, false, armed: true, token).ConfigureAwait(false);
                     records.Add(replacement);
                 }
 
@@ -483,7 +485,10 @@ namespace Armada.Core.Services
                 BranchName = work.BranchName,
                 CommitHash = work.CommitHash
             };
-            return await _Database.CheckRuns.CreateAsync(armed, token).ConfigureAwait(false);
+            armed = await _Database.CheckRuns.CreateAsync(armed, token).ConfigureAwait(false);
+            if (armed.Source == CheckRunSourceEnum.Armada)
+                await CheckCommandAuthorityRecorder.RecordAsync(_Database, armed, false, armed: true, token).ConfigureAwait(false);
+            return armed;
         }
 
         private async Task<int> SupersedeForLanesAsync(Voyage voyage, IReadOnlyList<VoyageLane> lanes, CancellationToken token)

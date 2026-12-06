@@ -32,7 +32,8 @@ namespace Armada.Runtimes.Tools
         /// Whether to register <see cref="RunCommandTool"/>. Off by default, so a caller has to opt in: the
         /// mission launch path does, the dashboard chat path never does.
         /// </param>
-        public BuiltInToolRegistry(TaskPlan? taskPlan = null, bool includeCommandTool = false)
+        public BuiltInToolRegistry(TaskPlan? taskPlan = null, bool includeCommandTool = false, bool requireCommandLease = false,
+            Func<string, string, int, CancellationToken, Task<IDisposable>>? admitCommandAsync = null)
         {
             RegisterTool(new ReadFileTool(), ToolMutationKind.ReadOnly);
             RegisterTool(new WriteFileTool(), ToolMutationKind.Mutating);
@@ -53,7 +54,7 @@ namespace Armada.Runtimes.Tools
 
             if (includeCommandTool)
             {
-                RegisterTool(new RunCommandTool(), ToolMutationKind.Mutating);
+                RegisterTool(new RunCommandTool { RequireCommandLease = requireCommandLease, AdmitCommandAsync = admitCommandAsync }, ToolMutationKind.Mutating);
             }
         }
 

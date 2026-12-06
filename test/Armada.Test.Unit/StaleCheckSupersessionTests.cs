@@ -206,6 +206,9 @@ namespace Armada.Test.Unit
                     AssertEqual(voyage.Id, fresh.VoyageId, "the replacement is attached to the same voyage");
                     AssertEqual(null, fresh.CommitHash, "the replacement is unstamped; the executor stamps it at the current work when it runs");
                     AssertTrue(CheckRunGateRules.IsUnexecutedIntentMarker(fresh), "the replacement reads as an armed record until it runs");
+                    AssertEqual(1, (await testDb.Driver.Events.EnumerateByEntityAsync("check_run", fresh.Id, 100).ConfigureAwait(false))
+                        .Count(item => item.EventType == "check_run.profile_armed"), "The actual supersession owner writes one scoped pending-origin receipt.");
+
 
                     int second = await svc.SupersedeAsync().ConfigureAwait(false);
                     AssertEqual(0, second, "a second sweep finds nothing: the old record is Canceled and the new one is not a green");

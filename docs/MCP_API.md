@@ -19,6 +19,20 @@ The server's live `tools/list` response is the source of truth for tool
 descriptions and input schemas. The complete tool-family catalog and operator
 workflow are in [armada-ops.md](armada-ops.md).
 
+## Running mission Mail
+
+A supported launch-bound mission can receive stored Mail in the result of its
+next authorized MCP tool call. `pending_next_mcp_tool_turn` means pending
+storage, not delivery, a read receipt, or an immediate interruption. The server
+does not write Mail to CLI stdin or start a model call.
+
+The result offers unread Mail with an opaque receipt. The mission must call
+`armada_acknowledge_mail` after reading it. This tool marks only the unchanged
+messages in that offer for the same authenticated current launch. It does not
+grant operator tools. Ask and unscoped operator credentials cannot acknowledge
+mission Mail. Oversized messages remain unread; they are not cut to fit.
+See [Running mission mail](MISSION_TOOL_MAIL.md) for limits and launch binding.
+
 ## Transport
 
 Use `/mcp` for current clients. `/rpc` remains available for older JSON-RPC
@@ -962,6 +976,18 @@ log unless `includeTestOutput` is true. Each row carries `outputLength`, the
 log's length in characters as the database computes it, so a page of Checks
 never loads their logs. `get_check_run` returns one Check's log.
 
+Mission credentials do not gain `get_check_run` access because a brief names
+that tool. During brief generation, Armada stages owned lane Checks and
+explicitly referenced or objective-linked Checks under
+`_briefing/native-checks/`. It uses the existing native or Harbor workspace
+writer; it does not pass operator credentials or change the tool policy.
+The brief names each staged record and its SHA256. The record filename is
+`<check-id-sha256-first-16>-record.json`; output files are numbered
+`01-<check-id-sha256-first-16>-output.md`, then `02-...`, in reading order.
+These are snapshot copies, not live `get_check_run` responses or proof that
+an earlier role read a Check. See [staged Check evidence](PIPELINES.md#staged-check-records)
+for the read contract and output limits.
+
 `armada_enumerate` refuses an argument it does not declare. The error names
 each unknown argument and lists the accepted ones, so a misspelled filter such
 as `statuses` never returns an unfiltered listing. Use `status` to filter by
@@ -1337,13 +1363,36 @@ one with `POST /api/v1/battery/runs`.
 ### armada_suite_lease
 
 Acquire or release the Armada suite lease before a full-suite run (for example
-`scripts/check.sh`). Args: `action` (`acquire` or `release`) and, for
+`scripts/check.sh`). Args: `action` (`acquire`, `release`, or `recover`) and, for
 `acquire`, optional `waitSeconds` (0-45, default 30; a larger value is treated
 as 45). The lease takes the per-vessel suite slot and then a host command
 slot, the same slots the definition-of-done gate and armed checks use
 (`docs/reference/backend-dod.md`).
-A mission credential acts only for its own mission; a caller with no mission
-credential is refused (`mission_required`).
+A mission credential can acquire or release only its own mission. These two
+actions refuse a caller without mission scope (`mission_required`).
+
+`recover` requires a global operator with no mission or Ask scope. A tenant
+administrator is not sufficient. Supply only the exact reported `quarantineId`;
+there is no force flag, expiry shortcut, or caller-supplied cleanup proof. The
+server derives the mission, owner, source, launch, grant event, and host
+generation from the actual quarantined permit and verifies its supported
+grant evidence before it inspects any process. Another database owner cannot
+recover the permit.
+
+Recovery records its operator request, runs a fresh native containment proof,
+stores that proof, then checks it again before it releases the command pin.
+An unknown parent, any marked descendant, unreadable process, or incomplete
+sweep refuses release. A sweep that signals a child requires another explicit
+request after that child has stopped. Recovery never grants test permission:
+`MayRunFullSuite` is false. It does not revoke an active captain grant or
+change mission state. Exact durable terminal authority is cleared only after
+the same managed loop has stopped and all command pins are gone.
+
+If completion audit or terminal cleanup fails after pin recovery, the server
+retains the exact release and proof identity. Retry the same `quarantineId`
+to complete that audit; the pin is not released twice. The supported proof
+event precedes physical release. Unknown local owner state after a server
+restart remains a named refusal, not evidence that the prior process stopped.
 
 `acquire` waits at most `waitSeconds` for a grant, so it always answers inside
 the 60-second request timeout that common MCP clients apply:
@@ -1910,7 +1959,7 @@ update supplies `preparation`, that nested object is a complete replacement.
 Send every nested value that must remain: `requiredForDispatch`,
 `requiredClaimKinds`, `requiredSiblingInputs`, `executionRequirements`,
 `source`, `target`, `claims`, `preflight`, `stageSkip`, and `gateInputSources`. Omitted preparation
-members reset to their model defaults or `null`. The MCP input schema exposes
+members reset to their model defaults or `null`, except server-managed `preflightDraft`, which is retained. Do not send that field through create/update; it is refused as `preflight_draft_server_owned`. Review drafts through the REST operator routes in [Preflight drafts](PREFLIGHT_DRAFTS.md); a draft never counts as recorded answers. The MCP input schema exposes
 each member, including all preflight-answer and stored stage-skip fields.
 A replacement that moves the `source` or `target` anchor to another full commit of
 the same vessel, or an update that advances `startFromRef` to another resolvable
@@ -2034,3 +2083,13 @@ one format correction on the same mission and returns to Pending. A second
 malformed launch fails and holds rescue for operator review. The correction
 spends no rescue attempt. Recovery reads the blocking list of a stored failed
 review when it has no scored section. Required Checks remain authoritative.
+
+### Check command authority and operator-role design
+
+`run_check` raw command overrides require an authenticated, unscoped global administrator. An administrator-owned mission or Ask token does not supply that authority. `retry_check_run` refuses a non-global operator's override-origin or unknown-origin Check with the same command-override refusal, before a new Check or process. New profile Checks carry a server-origin receipt bound to Check ID, tenant/user, vessel, workflow profile, source, type and command; changing that binding invalidates retry authority. Legacy records without the receipt are not backfilled or inferred from command equality. Start a new profile Check instead. Receipt deletion or unreadable/duplicate provenance fails closed. Ordinary current-profile retry with valid profile provenance remains supported.
+
+The [Operator role design](OPERATOR_ROLE_DESIGN.md) and [complete operation map](OPERATOR_CAPABILITY_MAP.json) propose a narrow non-admin Check role. The role is not activated. Default admin flags and credentials remain unchanged pending explicit owner migration approval. Shared NuGet cache use is disclosed in [delivery operations](DELIVERY_OPERATIONS.md#check-privacy-and-shared-package-cache).
+
+### Produced-stage re-review is a separate operator action
+
+Ordinary mission restart still accepts only its existing eligible terminal states; do not cancel or rewrite WorkProduced to fit it. Independent re-review uses the REST-only [produced-stage review](PRODUCED_REVIEW.md) action. No MCP tool or captain/Ask permission is added. The new read-only chain receives safe captured original reports/instructions with exact source and original byte digests; the new Judge also receives the new upstream stage reports through the normal dependency path. Original owner holds and original failed or incomplete evidence remain unchanged.

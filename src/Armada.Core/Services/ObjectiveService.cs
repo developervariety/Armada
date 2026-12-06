@@ -19,7 +19,7 @@ namespace Armada.Core.Services
     /// <summary>
     /// Event-backed objective records that capture scoped work before and alongside execution.
     /// </summary>
-    public class ObjectiveService
+    public partial class ObjectiveService
     {
         /// <summary>
         /// Event type of an objective deletion tombstone. The tombstone stops snapshot backfill from
@@ -732,6 +732,7 @@ namespace Armada.Core.Services
         {
             if (auth == null) throw new ArgumentNullException(nameof(auth));
             if (request == null) throw new ArgumentNullException(nameof(request));
+            if (request.Preparation?.PreflightDraft != null) throw new InvalidOperationException("preflight_draft_server_owned");
             await EnsureBackfilledAsync(token).ConfigureAwait(false);
             await PipelineReferenceRule.EnsureNotInactiveAsync(
                 _Database, request.SuggestedPipelineId, null, PipelineReferenceRule.ObjectiveSource, token).ConfigureAwait(false);
@@ -819,6 +820,11 @@ namespace Armada.Core.Services
             Objective objective = await ReadAsync(auth, id, token).ConfigureAwait(false)
                 ?? throw new ObjectiveNotFoundException();
 
+            objective = await ReadObjectiveRowAsync(auth, objective.Id, token, applyLifecycle: false).ConfigureAwait(false)
+                ?? throw new ObjectiveNotFoundException();
+            Objective expectedWrite = CopyDraftObjective(objective);
+            if (request.Preparation?.PreflightDraft != null) throw new InvalidOperationException("preflight_draft_server_owned");
+            ObjectivePreflightDraft? retainedDraft = objective.Preparation?.PreflightDraft;
             ObjectivePreparationAnchor? priorSourceAnchor = CopyAnchor(objective.Preparation?.Source);
             ObjectivePreparationAnchor? priorTargetAnchor = CopyAnchor(objective.Preparation?.Target);
             StageSkipRequest? priorStageSkip = CopyStageSkip(objective.Preparation?.StageSkip);
@@ -874,6 +880,7 @@ namespace Armada.Core.Services
             objective.LastUpdateUtc = DateTime.UtcNow;
 
             SanitizeObjective(objective);
+            objective.Preparation!.PreflightDraft = retainedDraft;
             ApplyStageSkipConfirmation(auth, objective.Preparation!, request.ConfirmStageSkip, priorStageSkip);
             if (request.Preparation != null || request.StartFromRef != null || request.VesselIds != null)
             {
@@ -930,7 +937,24 @@ namespace Armada.Core.Services
                 if (priorStatus != ObjectiveStatusEnum.Completed)
                     await ValidateCampaignCompletionAsync(auth, objective, token).ConfigureAwait(false);
                 ApplyLifecycleTimestamps(objective, priorStatus);
-                await PersistObjectiveAsync(auth, objective, token).ConfigureAwait(false);
+                ObjectiveLifecycleRules.ApplyTerminalBacklogState(objective);
+                bool repairedReadiness = ObjectiveLifecycleRules.ApplyDispatchReadiness(objective);
+                if (!await _Database.Objectives.TryUpdateAsync(objective, expectedWrite, token).ConfigureAwait(false))
+                    throw new InvalidOperationException("objective_inputs_changed: reload before updating");
+                await WriteSnapshotAsync(auth, objective, token).ConfigureAwait(false);
+                await ClearTombstoneAsync(objective.Id, token).ConfigureAwait(false);
+                if (repairedReadiness)
+                    await _Database.Events.CreateAsync(new ArmadaEvent
+                    {
+                        TenantId = objective.TenantId, UserId = objective.UserId,
+                        EventType = "objective.readiness_repaired", EntityType = "objective", EntityId = objective.Id,
+                        Message = "ReadyForDispatch changed to Triaged: objective_preflight_incomplete.",
+                        Payload = JsonSerializer.Serialize(new
+                        {
+                            Reason = "objective_preflight_incomplete",
+                            BlockingQuestions = ObjectivePreflightEvaluator.BlockingQuestions(objective.Preparation?.Preflight)
+                        }, _JsonOptions)
+                    }, token).ConfigureAwait(false);
                 if (request.Preparation != null || request.StartFromRef != null || request.VesselIds != null)
                     await PreparationClaimObservationRecorder.RecordChangesAsync(_Database, priorClaims, objective, _Logging, token).ConfigureAwait(false);
             }
@@ -1517,7 +1541,7 @@ namespace Armada.Core.Services
             return await _Database.Objectives.ReadAsync(id, token).ConfigureAwait(false) != null;
         }
 
-        private async Task<Objective?> ReadObjectiveRowAsync(AuthContext auth, string id, CancellationToken token)
+        private async Task<Objective?> ReadObjectiveRowAsync(AuthContext auth, string id, CancellationToken token, bool applyLifecycle = true)
         {
             Objective? objective;
             if (auth.IsAdmin)
@@ -1527,7 +1551,7 @@ namespace Armada.Core.Services
             else
                 objective = await _Database.Objectives.ReadAsync(auth.TenantId!, auth.UserId!, id, token).ConfigureAwait(false);
 
-            if (objective != null)
+            if (objective != null && applyLifecycle)
                 ObjectiveLifecycleRules.ApplyTerminalBacklogState(objective);
             return objective;
         }

@@ -876,6 +876,7 @@ namespace Armada.Test.Database
                     ExpectedArtifacts = new List<string> { "artifacts/app.zip" },
                     GateInputPaths = new List<string> { "docs/data-dictionary.md", "schema/**/*.sql" },
                     GateCommandTimeoutSeconds = 2400,
+                    ResourceAdmission = null,
                     Environments = new List<WorkflowEnvironmentProfile>
                     {
                         new WorkflowEnvironmentProfile

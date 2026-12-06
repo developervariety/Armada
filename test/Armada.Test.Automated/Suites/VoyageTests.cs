@@ -6,6 +6,8 @@ namespace Armada.Test.Automated.Suites
     using System.Net;
     using System.Net.Http;
     using System.Text;
+    using System.Text.Json;
+    using System.Threading;
     using System.Threading.Tasks;
     using Armada.Core.Enums;
     using Armada.Core.Models;
@@ -49,6 +51,54 @@ namespace Armada.Test.Automated.Suites
 
         protected override async Task RunTestsAsync()
         {
+            await RunTest("Fixture cleanup waits for a transient claim after a successful stop before deleting", async () =>
+            {
+                FixtureCaptainHttpHandler handler = new FixtureCaptainHttpHandler("transient");
+                using (HttpClient client = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") })
+                    await ServerCaptainFixtures.DeleteFixtureCaptainAsync(client, "cpt_fixture_cleanup").ConfigureAwait(false);
+                AssertTrue(handler.Deleted, "The actual fixture helper deletes only after the observed busy claim settles.");
+                AssertEqual(2, handler.StopCalls, "The fixture uses one initial stop and one bounded settled retry.");
+                AssertEqual(2, handler.DeleteCalls);
+                AssertTrue(handler.Observed.SequenceEqual(new[] { CaptainStateEnum.Working, CaptainStateEnum.Idle }),
+                    "A successful stop is not treated as proof against a later background claim.");
+                AssertEqual(CaptainStateEnum.Idle, handler.LastObserved);
+            }).ConfigureAwait(false);
+
+            foreach (CaptainStateEnum busy in new[] { CaptainStateEnum.Working, CaptainStateEnum.Planning, CaptainStateEnum.Refining })
+            await RunTest("Fixture cleanup names a bounded persistent " + busy + " claim without forcing it idle", async () =>
+            {
+                FixtureCaptainHttpHandler handler = new FixtureCaptainHttpHandler("persistent", busy);
+                string failure = String.Empty;
+                using (HttpClient client = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") })
+                {
+                    try { await ServerCaptainFixtures.DeleteFixtureCaptainAsync(client, "cpt_fixture_cleanup", TimeSpan.Zero).ConfigureAwait(false); }
+                    catch (InvalidOperationException ex) { failure = ex.Message; }
+                }
+                AssertContains("fixture_captain_still_busy", failure);
+                AssertContains(busy.ToString(), failure);
+                AssertEqual(1, handler.StopCalls);
+                AssertEqual(1, handler.DeleteCalls, "No repeated delete can hide a busy-state failure.");
+                AssertFalse(handler.Deleted, "A refused fixture remains available as failure evidence.");
+                AssertEqual(busy, handler.LastObserved);
+            }).ConfigureAwait(false);
+
+            await RunTest("Fixture cleanup preserves a refused stop and a second post-settle delete conflict", async () =>
+            {
+                foreach (string mode in new[] { "stop-refused", "second-conflict" })
+                {
+                    FixtureCaptainHttpHandler handler = new FixtureCaptainHttpHandler(mode);
+                    string failure = String.Empty;
+                    using (HttpClient client = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") })
+                    {
+                        try { await ServerCaptainFixtures.DeleteFixtureCaptainAsync(client, "cpt_fixture_cleanup").ConfigureAwait(false); }
+                        catch (InvalidOperationException ex) { failure = ex.Message; }
+                    }
+                    AssertContains(mode == "stop-refused" ? "Could not stop the fixture captain" : "fixture_captain_delete_conflict_after_settle", failure);
+                    AssertEqual(mode == "stop-refused" ? 0 : 2, handler.DeleteCalls, "A refusal is reported, never suppressed or retried without a bound.");
+                    AssertFalse(handler.Deleted);
+                }
+            }).ConfigureAwait(false);
+
             await RunTest("MissionSummary_CountsAllMissionsAcrossVesselPages", async () =>
             {
                 PrerequisiteResult prereqs = await CreatePrerequisitesAsync();
@@ -243,6 +293,51 @@ namespace Armada.Test.Automated.Suites
             Voyage voyage = await JsonHelper.DeserializeAsync<Voyage>(resp);
             _CreatedVoyageIds.Add(voyage.Id);
             return voyage;
+        }
+
+        // Scripted HTTP state is the dependency of this fixture protocol, not a forced production captain.
+        // A transient claim arrives after stop and before delete, then its owner independently rolls it back.
+        private sealed class FixtureCaptainHttpHandler : HttpMessageHandler
+        {
+            private readonly string _Mode;
+            private readonly CaptainStateEnum _BusyState;
+            internal int StopCalls { get; private set; }
+            internal int DeleteCalls { get; private set; }
+            internal bool Deleted { get; private set; }
+            internal CaptainStateEnum LastObserved { get; private set; } = CaptainStateEnum.Idle;
+            internal List<CaptainStateEnum> Observed { get; } = new List<CaptainStateEnum>();
+
+            internal FixtureCaptainHttpHandler(string mode, CaptainStateEnum busy = CaptainStateEnum.Working)
+            { _Mode = mode; _BusyState = busy; }
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            {
+                if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/stop", StringComparison.Ordinal))
+                {
+                    StopCalls++;
+                    return Task.FromResult(Response(_Mode == "stop-refused" ? HttpStatusCode.Conflict : HttpStatusCode.OK,
+                        _Mode == "stop-refused" ? "process stop was not confirmed" : "{\"Status\":\"stopped\"}"));
+                }
+                if (request.Method == HttpMethod.Delete)
+                {
+                    DeleteCalls++;
+                    if (DeleteCalls == 1 || _Mode == "second-conflict")
+                        return Task.FromResult(Response(HttpStatusCode.Conflict, "Cannot delete captain while state is Working, Planning, or Refining. Stop the captain first."));
+                    Deleted = true;
+                    return Task.FromResult(Response(HttpStatusCode.NoContent, String.Empty));
+                }
+                if (request.Method == HttpMethod.Get)
+                {
+                    LastObserved = _Mode == "persistent" || (_Mode == "transient" && Observed.Count == 0) ? _BusyState : CaptainStateEnum.Idle;
+                    Observed.Add(LastObserved);
+                    return Task.FromResult(Response(HttpStatusCode.OK,
+                        JsonSerializer.Serialize(new Captain("fixture-only") { State = LastObserved })));
+                }
+                throw new InvalidOperationException("Unexpected fixture cleanup request: " + request.Method);
+            }
+
+            private static HttpResponseMessage Response(HttpStatusCode code, string text)
+                => new HttpResponseMessage(code) { Content = new StringContent(text, Encoding.UTF8, "application/json") };
         }
 
         private async Task<PrerequisiteResult> CreatePrerequisitesAsync()

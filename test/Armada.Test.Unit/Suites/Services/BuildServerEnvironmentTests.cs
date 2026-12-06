@@ -18,7 +18,7 @@ namespace Armada.Test.Unit.Suites.Services
     /// and the shared compiler server, so a build leaves no worker node or build server running in the admiral
     /// after it ends.
     /// </summary>
-    public class BuildServerEnvironmentTests : TestSuite
+    public partial class BuildServerEnvironmentTests : TestSuite
     {
         /// <summary>Suite name.</summary>
         public override string Name => "Build Server Environment";
@@ -26,6 +26,7 @@ namespace Armada.Test.Unit.Suites.Services
         /// <summary>Run all build server environment tests.</summary>
         protected override async Task RunTestsAsync()
         {
+            await RunGateControllerTelemetryTestAsync().ConfigureAwait(false);
             await RunTest("Every vessel build or test command launcher runs its command with MSBuild node reuse and the build servers off and .NET CLI telemetry opted out", async () =>
             {
                 if (OperatingSystem.IsWindows()) return;
@@ -34,6 +35,8 @@ namespace Armada.Test.Unit.Suites.Services
                 {
                     new LauncherCase("check run", null, "1/0/false/1", RunCheckAsync),
                     new LauncherCase("check run with a profile value", "0", "0/0/false/1", RunCheckAsync),
+                    new LauncherCase("check run profile cannot enable telemetry", "telemetry=0", "1/0/false/1", RunCheckAsync),
+                    new LauncherCase("definition-of-done profile cannot enable telemetry", "telemetry=0", "1/0/false/1", RunDefinitionOfDoneAsync),
                     new LauncherCase("definition-of-done gate", null, "1/0/false/1", RunDefinitionOfDoneAsync),
                     new LauncherCase("merge queue test", null, "1/0/false/1", RunMergeQueueAsync),
                     new LauncherCase("workspace exec", null, "1/0/false/1", RunWorkspaceExecAsync)
@@ -112,7 +115,12 @@ namespace Armada.Test.Unit.Suites.Services
                 vessel = await testDb.Driver.Vessels.CreateAsync(vessel).ConfigureAwait(false);
 
                 Dictionary<string, string> profileVariables = new Dictionary<string, string>();
-                if (profileNodeReuse != null) profileVariables[BuildServerEnvironment.DisableNodeReuseVariable] = profileNodeReuse;
+                if (profileNodeReuse == "telemetry=0")
+                {
+                    profileVariables[TelemetryOptOutVariable] = "0";
+                    profileVariables[TelemetryOptOutVariable.ToLowerInvariant()] = "0";
+                }
+                else if (profileNodeReuse != null) profileVariables[BuildServerEnvironment.DisableNodeReuseVariable] = profileNodeReuse;
 
                 await testDb.Driver.WorkflowProfiles.CreateAsync(new WorkflowProfile
                 {
@@ -129,7 +137,7 @@ namespace Armada.Test.Unit.Suites.Services
                 WorkflowProfileService profiles = new WorkflowProfileService(testDb.Driver, logging);
                 VesselReadinessService readiness = new VesselReadinessService(testDb.Driver, profiles, logging);
                 CheckRunService checkRuns = new CheckRunService(testDb.Driver, profiles, readiness, logging);
-                AuthContext auth = AuthContext.Authenticated(vessel.TenantId ?? "default", "usr_build_env", true, true, "UnitTest");
+                AuthContext auth = AuthContext.Authenticated(vessel.TenantId ?? Armada.Core.Constants.DefaultTenantId, Armada.Core.Constants.DefaultUserId, true, true, "UnitTest");
 
                 await checkRuns.RunAsync(auth, new CheckRunRequest
                 {
@@ -168,6 +176,9 @@ namespace Armada.Test.Unit.Suites.Services
                     VesselId = vesselId,
                     BuildCommand = command,
                     UnitTestCommand = "echo ok",
+                    EnvironmentVariables = profileNodeReuse == "telemetry=0"
+                        ? new Dictionary<string, string> { [TelemetryOptOutVariable] = "0", [TelemetryOptOutVariable.ToLowerInvariant()] = "0" }
+                        : new Dictionary<string, string>(),
                     IsDefault = true,
                     Active = true
                 }).ConfigureAwait(false);

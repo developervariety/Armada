@@ -625,6 +625,9 @@ namespace Test.Shared.Suites.Services
                     File.WriteAllText(Path.Combine(distDirectory, "assets", "app.js"), "dist-asset");
                     if (nodeAvailable)
                     {
+                        string nodePath = Path.Combine(tools, "node");
+                        File.WriteAllText(nodePath, "#!/bin/sh\nexit 99\n");
+                        File.SetUnixFileMode(nodePath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
                         string npmPath = Path.Combine(tools, "npm");
                         File.WriteAllText(npmPath,
                             "#!/bin/bash\n" +

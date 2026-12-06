@@ -83,6 +83,115 @@ namespace Armada.Test.Unit.Suites.Services
 
         protected override async Task RunTestsAsync()
         {
+            foreach (string scenario in new[] { "working", "bare-only", "refresh-failed", "unmerged", "missing-evidence", "wrong-source", "wrong-url", "unrelated-merge", "wrong-target", "default-changed", "target-edited", "target-ahead" })
+            await RunTest("PR landing fact binds provider source merge and actual target: " + scenario, async () =>
+            {
+                string root = Path.Combine(Path.GetTempPath(), "armada_pr_fact_" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(root);
+                try
+                {
+                    string upstream = Path.Combine(root, "upstream");
+                    string branch = "feature/pr-fact";
+                    string initial = await InitNoOpRepoAsync(upstream, branch).ConfigureAwait(false);
+                    await RunGitAsync(upstream, "checkout", branch).ConfigureAwait(false);
+                    await File.WriteAllTextAsync(Path.Combine(upstream, "pr-work.txt"), "authored source").ConfigureAwait(false);
+                    await RunGitAsync(upstream, "add", "pr-work.txt").ConfigureAwait(false);
+                    await RunGitAsync(upstream, "commit", "-m", "Authored PR source").ConfigureAwait(false);
+                    string captured = (await RunGitAsync(upstream, "rev-parse", "HEAD").ConfigureAwait(false)).Trim();
+                    await RunGitAsync(upstream, "checkout", "main").ConfigureAwait(false);
+                    string bare = Path.Combine(root, "repository.git");
+                    string working = Path.Combine(root, "working");
+                    await RunGitAsync(root, "clone", "--bare", upstream, bare).ConfigureAwait(false);
+                    await RunGitAsync(root, "clone", bare, working).ConfigureAwait(false);
+                    await File.WriteAllTextAsync(Path.Combine(upstream, "pr-work.txt"), "authored source").ConfigureAwait(false);
+                    await RunGitAsync(upstream, "add", "pr-work.txt").ConfigureAwait(false);
+                    await RunGitAsync(upstream, "commit", "-m", "Published squash-like PR target").ConfigureAwait(false);
+                    string published = (await RunGitAsync(upstream, "rev-parse", "HEAD").ConfigureAwait(false)).Trim();
+                    AssertTrue(published != initial && published != captured);
+                    string actualBase = scenario == "target-edited" || scenario == "wrong-target" ? "release" : "main";
+                    if (scenario == "target-edited")
+                    {
+                        await RunGitAsync(upstream, "branch", "release", published).ConfigureAwait(false);
+                        await RunGitAsync(upstream, "reset", "--hard", initial).ConfigureAwait(false);
+                    }
+                    if (scenario == "wrong-target")
+                        await RunGitAsync(upstream, "branch", "release", initial).ConfigureAwait(false);
+                    if (scenario == "target-ahead")
+                    {
+                        await File.WriteAllTextAsync(Path.Combine(upstream, "later.txt"), "later work").ConfigureAwait(false);
+                        await RunGitAsync(upstream, "add", "later.txt").ConfigureAwait(false);
+                        await RunGitAsync(upstream, "commit", "-m", "Later unrelated target change").ConfigureAwait(false);
+                    }
+                    if (scenario == "default-changed")
+                        await RunGitAsync(upstream, "branch", "different-default", initial).ConfigureAwait(false);
+                    if (scenario == "refresh-failed")
+                        await RunGitAsync(bare, "remote", "set-url", "origin", Path.Combine(root, "missing-origin")).ConfigureAwait(false);
+                    string url = "https://github.com/example/repository/pull/1";
+                    Dictionary<string, object?> providerFields = new Dictionary<string, object?>
+                    {
+                        ["url"] = scenario == "wrong-url" ? "https://github.com/example/repository/pull/2" : url,
+                        ["state"] = scenario == "unmerged" ? "OPEN" : "MERGED", ["baseRefName"] = actualBase,
+                        ["headRefOid"] = scenario == "wrong-source" ? initial : captured,
+                        ["mergeCommit"] = new Dictionary<string, string> { ["oid"] = scenario == "unrelated-merge" ? captured : published }
+                    };
+                    string providerJson = scenario == "missing-evidence" ? "{\"state\":\"MERGED\"}" : System.Text.Json.JsonSerializer.Serialize(providerFields);
+                    using (TestDatabase database = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        LoggingModule logging = CreateLogging();
+                        ArmadaSettings settings = CreateSettings();
+                        LandingTestEntitiesResult entities = await CreateTestEntitiesAsync(database.Driver, LandingModeEnum.PullRequest).ConfigureAwait(false);
+                        entities.Vessel.RepoUrl = upstream;
+                        entities.Vessel.LocalPath = bare;
+                        entities.Vessel.WorkingDirectory = scenario == "bare-only" ? null : working;
+                        await database.Driver.Vessels.UpdateAsync(entities.Vessel).ConfigureAwait(false);
+                        Mission mission = entities.Mission;
+                        mission.Status = MissionStatusEnum.PullRequestOpen;
+                        mission.PrUrl = url;
+                        mission.BranchName = branch;
+                        mission.CommitHash = captured;
+                        await database.Driver.Missions.UpdateAsync(mission).ConfigureAwait(false);
+                        if (scenario == "default-changed")
+                        {
+                            entities.Vessel.DefaultBranch = "different-default";
+                            await database.Driver.Vessels.UpdateAsync(entities.Vessel).ConfigureAwait(false);
+                        }
+                        int detailReads = 0;
+                        GitService git = new GitService(logging, (platform, context) => new GhPullRequestService("fixture-gh", context,
+                            (directory, executable, arguments, cancellation) =>
+                            {
+                                if (arguments.Contains("--jq")) return Task.FromResult(scenario == "unmerged" ? "OPEN" : "MERGED");
+                                detailReads++;
+                                return Task.FromResult(providerJson);
+                            }));
+                        DockService docks = new DockService(logging, database.Driver, settings, git);
+                        LandingService landing = new LandingService(logging, database.Driver, settings, git);
+                        MissionLandingHandler handler = new MissionLandingHandler(logging, database.Driver, settings, git,
+                            new StubMergeQueueService(), landing, new AutoLandEvaluator(), new ConventionChecker(),
+                            new CriticalTriggerEvaluator(), new MessageTemplateService(logging), null, docks,
+                            new NoOpRemoteTriggerService(), null);
+                        DateTime before = DateTime.UtcNow;
+                        await handler.HandleReconcilePullRequestAsync(mission).ConfigureAwait(false);
+                        ProductionFactPage<MissionAttemptFact> page = await database.Driver.MissionAttemptFacts.EnumerateByMissionAsync(
+                            mission.TenantId ?? Constants.DefaultTenantId, mission.Id).ConfigureAwait(false);
+                        List<MissionAttemptFact> facts = page.Items.Where(fact => fact.FactType == MissionAttemptFactTypeEnum.Landed).ToList();
+                        bool refused = new[] { "refresh-failed", "unmerged", "missing-evidence", "wrong-source", "wrong-url", "unrelated-merge", "wrong-target" }.Contains(scenario);
+                        if (refused)
+                            AssertEqual(0, facts.Count, "A boolean or unrelated source/base/merge cannot manufacture an immutable publication receipt.");
+                        else
+                        {
+                            AssertEqual(1, facts.Count);
+                            AssertEqual(published, facts[0].LandedCommitHash, "Record the actual merge/squash commit, never an arbitrary later head.");
+                            AssertEqual(actualBase, facts[0].TargetBranch, "Record the provider's actual base, not a changed configured default.");
+                            AssertEqual(captured, (await database.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!.CommitHash);
+                            AssertTrue(facts[0].CreatedUtc >= before && facts[0].CreatedUtc <= DateTime.UtcNow);
+                            AssertEqual(initial, (await RunGitAsync(bare, "rev-parse", "main").ConfigureAwait(false)).Trim(), "The stale local branch is not publication evidence.");
+                        }
+                        if (scenario != "unmerged") AssertEqual(1, detailReads, "The provider's typed metadata is actually read, independently of its status boolean.");
+                    }
+                }
+                finally { try { Directory.Delete(root, true); } catch { } }
+            }).ConfigureAwait(false);
+
             foreach (string state in new[] { "policy", "pending", "held", "source changed", "approved" })
             await RunTest("Generated-artifact PR publication refuses " + state + " before a branch push", async () =>
             {
@@ -228,6 +337,104 @@ namespace Armada.Test.Unit.Suites.Services
                     }
                 }).ConfigureAwait(false);
             }
+
+            foreach (string path in new[] { "local", "retry", "rescue", "refused" })
+            await RunTest("Real Git landing records one verified fact for " + path, async () =>
+            {
+                string rootDir = Path.Combine(Path.GetTempPath(), "armada_landing_fact_" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(rootDir);
+                try
+                {
+                    string source = Path.Combine(rootDir, "source");
+                    string branch = "armada/fact-source";
+                    string initial = await InitNoOpRepoAsync(source, branch).ConfigureAwait(false);
+                    await RunGitAsync(source, "checkout", branch).ConfigureAwait(false);
+                    await File.WriteAllTextAsync(Path.Combine(source, "work.txt"), "delivered work\n").ConfigureAwait(false);
+                    await RunGitAsync(source, "add", "work.txt").ConfigureAwait(false);
+                    await RunGitAsync(source, "commit", "-m", "Deliver selected work").ConfigureAwait(false);
+                    string captured = (await RunGitAsync(source, "rev-parse", "HEAD").ConfigureAwait(false)).Trim();
+                    string bare = Path.Combine(rootDir, "bare.git");
+                    string working = Path.Combine(rootDir, "working");
+                    await RunGitAsync(rootDir, "clone", "--bare", source, bare).ConfigureAwait(false);
+                    await RunGitAsync(rootDir, "--git-dir=" + bare, "symbolic-ref", "HEAD", "refs/heads/main").ConfigureAwait(false);
+                    await RunGitAsync(rootDir, "clone", bare, working).ConfigureAwait(false);
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        LoggingModule logging = CreateLogging();
+                        ArmadaSettings settings = CreateSettings();
+                        settings.DocksDirectory = Path.Combine(rootDir, "docks");
+                        GitService git = new GitService(logging);
+                        LandingTestEntitiesResult entities = await CreateTestEntitiesAsync(testDb.Driver,
+                            LandingModeEnum.LocalMerge, BranchCleanupPolicyEnum.None).ConfigureAwait(false);
+                        entities.Vessel.LocalPath = bare;
+                        entities.Vessel.WorkingDirectory = working;
+                        entities.Vessel.RepoUrl = source;
+                        if (path == "refused") entities.Vessel.ProtectedPaths = new List<string> { "work.txt" };
+                        await testDb.Driver.Vessels.UpdateAsync(entities.Vessel).ConfigureAwait(false);
+                        Voyage voyage = await testDb.Driver.Voyages.CreateAsync(new Voyage("Fact landing")
+                            { Status = VoyageStatusEnum.InProgress }).ConfigureAwait(false);
+                        entities.Dock.WorktreePath = source;
+                        entities.Dock.BranchName = branch;
+                        await testDb.Driver.Docks.UpdateAsync(entities.Dock).ConfigureAwait(false);
+                        Mission mission = entities.Mission;
+                        mission.Status = path == "retry" ? MissionStatusEnum.LandingFailed : MissionStatusEnum.WorkProduced;
+                        mission.Persona = "Worker";
+                        mission.TenantId = Constants.DefaultTenantId;
+                        mission.UserId = Constants.DefaultUserId;
+                        mission.VoyageId = voyage.Id;
+                        mission.BranchName = branch;
+                        mission.CommitHash = captured;
+                        mission.DiffSnapshot = await RunGitAsync(source, "diff", "main.." + branch).ConfigureAwait(false);
+                        if (path == "rescue")
+                        {
+                            Mission parent = await testDb.Driver.Missions.CreateAsync(new Mission("Failed original")
+                                { VesselId = mission.VesselId, Status = MissionStatusEnum.Failed }).ConfigureAwait(false);
+                            mission.ParentMissionId = parent.Id;
+                            mission.Description = RescueMissionMarker.Marker + "\nDeliver the selected revision.";
+                        }
+                        await testDb.Driver.Missions.UpdateAsync(mission).ConfigureAwait(false);
+                        DockService docks = new DockService(logging, testDb.Driver, settings, git);
+                        LandingService landing = new LandingService(logging, testDb.Driver, settings, git);
+                        MissionLandingHandler handler = new MissionLandingHandler(logging, testDb.Driver, settings, git,
+                            new StubMergeQueueService(), landing, new AutoLandEvaluator(), new ConventionChecker(),
+                            new CriticalTriggerEvaluator(), new MessageTemplateService(logging), null, docks,
+                            new NoOpRemoteTriggerService(), null);
+                        landing.OnPerformLanding = handler.HandleMissionCompleteAsync;
+                        DateTime before = DateTime.UtcNow;
+                        if (path == "retry") AssertTrue(await landing.RetryLandingAsync(mission.Id).ConfigureAwait(false));
+                        else await handler.HandleMissionCompleteAsync(mission, entities.Dock).ConfigureAwait(false);
+                        ProductionFactPage<MissionAttemptFact> page = await testDb.Driver.MissionAttemptFacts.EnumerateByMissionAsync(
+                            mission.TenantId ?? Constants.DefaultTenantId, mission.Id).ConfigureAwait(false);
+                        List<MissionAttemptFact> landed = page.Items.Where(item => item.FactType == MissionAttemptFactTypeEnum.Landed).ToList();
+                        string target = (await RunGitAsync(rootDir, "--git-dir=" + bare, "rev-parse", "main").ConfigureAwait(false)).Trim();
+                        if (path == "refused")
+                        {
+                            AssertEqual(0, landed.Count, "A refusal never claims a landing.");
+                            AssertEqual(initial, target, "A refusal leaves the actual target untouched.");
+                            AssertTrue(page.Items.Any(item => item.FactType == MissionAttemptFactTypeEnum.Failed
+                                && item.ReasonCode == "landing_refused"), "The refusal records a named failure fact.");
+                        }
+                        else
+                        {
+                            AssertEqual(1, landed.Count, "Every real landing path records exactly one receipt.");
+                            AssertEqual(captured, target, "This fast-forward fixture lands exactly the captured source.");
+                            AssertEqual(target, landed[0].LandedCommitHash, "The fact names the real Git target, not a guessed source.");
+                            AssertEqual("main", landed[0].TargetBranch);
+                            AssertEqual(voyage.Id, landed[0].VoyageId);
+                            AssertEqual(entities.Vessel.Id, landed[0].VesselId);
+                            AssertEqual(path == "rescue", landed[0].IsRescue);
+                            AssertTrue(landed[0].CreatedUtc >= before && landed[0].CreatedUtc <= DateTime.UtcNow, "The receipt uses server time.");
+                            AssertEqual(DateTimeKind.Utc, landed[0].CreatedUtc.Kind);
+                            Mission current = (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!;
+                            await handler.HandleMissionCompleteAsync(current, entities.Dock).ConfigureAwait(false);
+                            ProductionFactPage<MissionAttemptFact> repeated = await testDb.Driver.MissionAttemptFacts.EnumerateByMissionAsync(
+                                mission.TenantId ?? Constants.DefaultTenantId, mission.Id).ConfigureAwait(false);
+                            AssertEqual(1, repeated.Items.Count(item => item.FactType == MissionAttemptFactTypeEnum.Landed), "Repeating the same commit cannot duplicate its fact.");
+                        }
+                    }
+                }
+                finally { if (Directory.Exists(rootDir)) Directory.Delete(rootDir, true); }
+            }).ConfigureAwait(false);
 
             // === Local Merge Happy Path ===
 
@@ -454,6 +661,8 @@ namespace Armada.Test.Unit.Suites.Services
                     List<MissionAttemptFact> failedFacts = facts.Items.Where(item => item.MissionId == mission.Id
                         && item.FactType == MissionAttemptFactTypeEnum.Failed).ToList();
                     AssertEqual(1, failedFacts.Count, "The landing handler records the terminal failure once");
+                    AssertFalse(facts.Items.Any(item => item.MissionId == mission.Id && item.FactType == MissionAttemptFactTypeEnum.Landed),
+                        "A failed integration merge records no Landed fact.");
                     AssertEqual("landing_merge_failed", failedFacts[0].ReasonCode,
                         "A merge exception emits its typed landing cause without using failure prose");
                     AssertTrue(git.MergeBranchCalls.Contains(entities.Dock.BranchName + " -> " + integrationWorktree), "Merge should be attempted in the integration worktree");
@@ -1017,6 +1226,8 @@ namespace Armada.Test.Unit.Suites.Services
                         List<MissionAttemptFact> failedFacts = facts.Items.Where(item => item.MissionId == mission.Id
                             && item.FactType == MissionAttemptFactTypeEnum.Failed).ToList();
                         AssertEqual(1, failedFacts.Count, "The landing handler records the terminal failure once");
+                    AssertFalse(facts.Items.Any(item => item.MissionId == mission.Id && item.FactType == MissionAttemptFactTypeEnum.Landed),
+                        "A failed integration merge records no Landed fact.");
                         MissionAttemptFact? failedFact = failedFacts.FirstOrDefault();
                         AssertNotNull(failedFact, "The no-commit landing failure emits an attempt fact");
                         AssertEqual("rescue_produced_no_commits", failedFact!.ReasonCode,
@@ -2388,6 +2599,8 @@ namespace Armada.Test.Unit.Suites.Services
             public override Task<bool> HasActiveMergeEntryForMissionAsync(string missionId, CancellationToken token = default)
                 => Task.FromResult(_ActiveEntryExists);
         }
+
+
 
     }
 }

@@ -114,6 +114,133 @@ namespace Armada.Core.Database.Postgresql.Implementations
         }
 
         /// <inheritdoc />
+        public async Task<bool> TryUpdateAsync(Objective objective, Objective expected, CancellationToken token = default)
+        {
+            if (objective == null) throw new ArgumentNullException(nameof(objective));
+            if (expected == null) throw new ArgumentNullException(nameof(expected));
+            if (expected.StoredConcurrencyValues == null) throw new InvalidOperationException("objective_expected_stored_snapshot_required");
+
+            using (NpgsqlConnection conn = _Driver.CreateConnection())
+            {
+                await conn.OpenAsync(token).ConfigureAwait(false);
+                using (NpgsqlCommand cmd = conn.CreateCommand())
+                {
+                    cmd.CommandText = @"UPDATE objectives SET
+                        tenant_id = @tenant_id,
+                        user_id = @user_id,
+                        title = @title,
+                        description = @description,
+                        status = @status,
+                        kind = @kind,
+                        category = @category,
+                        priority = @priority,
+                        rank = @rank,
+                        auto_dispatch_enabled = @auto_dispatch_enabled,
+                        start_from_ref = @start_from_ref,
+                        backlog_state = @backlog_state,
+                        effort = @effort,
+                        owner = @owner,
+                        target_version = @target_version,
+                        due_utc = @due_utc,
+                        parent_objective_id = @parent_objective_id,
+                        blocked_by_objective_ids_json = @blocked_by_objective_ids_json,
+                        refinement_summary = @refinement_summary,
+                        preparation_json = @preparation_json,
+                        suggested_pipeline_id = @suggested_pipeline_id,
+                        suggested_playbooks_json = @suggested_playbooks_json,
+                        tags_json = @tags_json,
+                        acceptance_criteria_json = @acceptance_criteria_json,
+                        non_goals_json = @non_goals_json,
+                        rollout_constraints_json = @rollout_constraints_json,
+                        evidence_links_json = @evidence_links_json,
+                        fleet_ids_json = @fleet_ids_json,
+                        vessel_ids_json = @vessel_ids_json,
+                        planning_session_ids_json = @planning_session_ids_json,
+                        refinement_session_ids_json = @refinement_session_ids_json,
+                        voyage_ids_json = @voyage_ids_json,
+                        mission_ids_json = @mission_ids_json,
+                        check_run_ids_json = @check_run_ids_json,
+                        release_ids_json = @release_ids_json,
+                        deployment_ids_json = @deployment_ids_json,
+                        incident_ids_json = @incident_ids_json,
+                        source_provider = @source_provider,
+                        source_type = @source_type,
+                        source_id = @source_id,
+                        source_url = @source_url,
+                        source_updated_utc = @source_updated_utc,
+                        created_utc = @created_utc,
+                        last_update_utc = @last_update_utc,
+                        completed_utc = @completed_utc
+                        WHERE id = @id
+                            AND (tenant_id = @expected_tenant_id OR (tenant_id IS NULL AND @expected_tenant_id IS NULL))
+                            AND (user_id = @expected_user_id OR (user_id IS NULL AND @expected_user_id IS NULL))
+                            AND (title = @expected_title OR (title IS NULL AND @expected_title IS NULL))
+                            AND (description = @expected_description OR (description IS NULL AND @expected_description IS NULL))
+                            AND (status = @expected_status OR (status IS NULL AND @expected_status IS NULL))
+                            AND (kind = @expected_kind OR (kind IS NULL AND @expected_kind IS NULL))
+                            AND (category = @expected_category OR (category IS NULL AND @expected_category IS NULL))
+                            AND (priority = @expected_priority OR (priority IS NULL AND @expected_priority IS NULL))
+                            AND (rank = @expected_rank OR (rank IS NULL AND @expected_rank IS NULL))
+                            AND (auto_dispatch_enabled = @expected_auto_dispatch_enabled OR (auto_dispatch_enabled IS NULL AND @expected_auto_dispatch_enabled IS NULL))
+                            AND (start_from_ref = @expected_start_from_ref OR (start_from_ref IS NULL AND @expected_start_from_ref IS NULL))
+                            AND (backlog_state = @expected_backlog_state OR (backlog_state IS NULL AND @expected_backlog_state IS NULL))
+                            AND (effort = @expected_effort OR (effort IS NULL AND @expected_effort IS NULL))
+                            AND (owner = @expected_owner OR (owner IS NULL AND @expected_owner IS NULL))
+                            AND (target_version = @expected_target_version OR (target_version IS NULL AND @expected_target_version IS NULL))
+                            AND (due_utc = @expected_due_utc OR (due_utc IS NULL AND @expected_due_utc IS NULL))
+                            AND (parent_objective_id = @expected_parent_objective_id OR (parent_objective_id IS NULL AND @expected_parent_objective_id IS NULL))
+                            AND (blocked_by_objective_ids_json = @expected_blocked_by_objective_ids_json OR (blocked_by_objective_ids_json IS NULL AND @expected_blocked_by_objective_ids_json IS NULL))
+                            AND (refinement_summary = @expected_refinement_summary OR (refinement_summary IS NULL AND @expected_refinement_summary IS NULL))
+                            AND (preparation_json = @expected_preparation_json OR (preparation_json IS NULL AND @expected_preparation_json IS NULL))
+                            AND (suggested_pipeline_id = @expected_suggested_pipeline_id OR (suggested_pipeline_id IS NULL AND @expected_suggested_pipeline_id IS NULL))
+                            AND (suggested_playbooks_json = @expected_suggested_playbooks_json OR (suggested_playbooks_json IS NULL AND @expected_suggested_playbooks_json IS NULL))
+                            AND (tags_json = @expected_tags_json OR (tags_json IS NULL AND @expected_tags_json IS NULL))
+                            AND (acceptance_criteria_json = @expected_acceptance_criteria_json OR (acceptance_criteria_json IS NULL AND @expected_acceptance_criteria_json IS NULL))
+                            AND (non_goals_json = @expected_non_goals_json OR (non_goals_json IS NULL AND @expected_non_goals_json IS NULL))
+                            AND (rollout_constraints_json = @expected_rollout_constraints_json OR (rollout_constraints_json IS NULL AND @expected_rollout_constraints_json IS NULL))
+                            AND (evidence_links_json = @expected_evidence_links_json OR (evidence_links_json IS NULL AND @expected_evidence_links_json IS NULL))
+                            AND (fleet_ids_json = @expected_fleet_ids_json OR (fleet_ids_json IS NULL AND @expected_fleet_ids_json IS NULL))
+                            AND (vessel_ids_json = @expected_vessel_ids_json OR (vessel_ids_json IS NULL AND @expected_vessel_ids_json IS NULL))
+                            AND (planning_session_ids_json = @expected_planning_session_ids_json OR (planning_session_ids_json IS NULL AND @expected_planning_session_ids_json IS NULL))
+                            AND (refinement_session_ids_json = @expected_refinement_session_ids_json OR (refinement_session_ids_json IS NULL AND @expected_refinement_session_ids_json IS NULL))
+                            AND (voyage_ids_json = @expected_voyage_ids_json OR (voyage_ids_json IS NULL AND @expected_voyage_ids_json IS NULL))
+                            AND (mission_ids_json = @expected_mission_ids_json OR (mission_ids_json IS NULL AND @expected_mission_ids_json IS NULL))
+                            AND (check_run_ids_json = @expected_check_run_ids_json OR (check_run_ids_json IS NULL AND @expected_check_run_ids_json IS NULL))
+                            AND (release_ids_json = @expected_release_ids_json OR (release_ids_json IS NULL AND @expected_release_ids_json IS NULL))
+                            AND (deployment_ids_json = @expected_deployment_ids_json OR (deployment_ids_json IS NULL AND @expected_deployment_ids_json IS NULL))
+                            AND (incident_ids_json = @expected_incident_ids_json OR (incident_ids_json IS NULL AND @expected_incident_ids_json IS NULL))
+                            AND (source_provider = @expected_source_provider OR (source_provider IS NULL AND @expected_source_provider IS NULL))
+                            AND (source_type = @expected_source_type OR (source_type IS NULL AND @expected_source_type IS NULL))
+                            AND (source_id = @expected_source_id OR (source_id IS NULL AND @expected_source_id IS NULL))
+                            AND (source_url = @expected_source_url OR (source_url IS NULL AND @expected_source_url IS NULL))
+                            AND (source_updated_utc = @expected_source_updated_utc OR (source_updated_utc IS NULL AND @expected_source_updated_utc IS NULL))
+                            AND (created_utc = @expected_created_utc OR (created_utc IS NULL AND @expected_created_utc IS NULL))
+                            AND (last_update_utc = @expected_last_update_utc OR (last_update_utc IS NULL AND @expected_last_update_utc IS NULL))
+                            AND (completed_utc = @expected_completed_utc OR (completed_utc IS NULL AND @expected_completed_utc IS NULL));";
+                    BindObjective(cmd, objective);
+                    using (NpgsqlCommand expectedCommand = conn.CreateCommand())
+                    {
+                        BindObjective(expectedCommand, expected);
+                        foreach (System.Data.Common.DbParameter parameter in expectedCommand.Parameters)
+                        {
+                            System.Data.Common.DbParameter copy = cmd.CreateParameter();
+                            copy.ParameterName = "@expected_" + parameter.ParameterName.TrimStart('@');
+                            string column = parameter.ParameterName.TrimStart('@');
+                            if (!expected.StoredConcurrencyValues.TryGetValue(column, out object? stored))
+                                throw new InvalidOperationException("objective_expected_stored_column_missing: " + column);
+                            copy.Value = stored;
+                            copy.DbType = parameter.DbType;
+                            cmd.Parameters.Add(copy);
+                        }
+                    }
+
+                    return await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false) == 1;
+                }
+            }
+
+        }
+
+        /// <inheritdoc />
         public async Task<Objective?> ReadAsync(string id, CancellationToken token = default)
         {
             if (String.IsNullOrWhiteSpace(id)) throw new ArgumentNullException(nameof(id));

@@ -25,7 +25,11 @@ namespace Armada.Core.Database
             string id = row.Text("id");
             try
             {
-                return ReadRow(row, id);
+                Objective objective = ReadRow(row, id);
+                Dictionary<string, object> stored = new Dictionary<string, object>(System.StringComparer.Ordinal);
+                for (int index = 0; index < record.FieldCount; index++) stored[record.GetName(index)] = record.GetValue(index);
+                objective.StoredConcurrencyValues = stored;
+                return objective;
             }
             catch (StoredRowException ex)
             {

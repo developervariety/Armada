@@ -1108,3 +1108,12 @@ Administrator routes (same permission as a settings write):
 The example seeds are generic software-engineering checks, meant only to show the shape of a
 custom decision. A deployment defines its own decisions in the dashboard or imports them as
 configuration; domain-specific decisions are never shipped in this source.
+
+
+## Offline classifier qualification
+
+Retained call volume is not a verified training cohort. The configured minimum cannot be less than 50 independently verified, distinct samples per decision. An input hash, a model answer or a final voyage status alone does not verify a stage-answer label.
+
+The offline qualification helper requires frozen, group-disjoint splits and independent label provenance. It compares paired model predictions on identical question, redactor and state identities. Its report separates correctness, abstentions, coverage, error categories, calibration and latency. Missing or incompatible evidence refuses qualification rather than creating labels or lowering the minimum.
+
+Qualification does not train a model, enable a provider, change a gate threshold or approve routing. Per-decision admission and the global kill switch continue to apply. Training inputs remain within the configured private retention boundary.

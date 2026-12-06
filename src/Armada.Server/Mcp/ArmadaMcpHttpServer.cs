@@ -1,6 +1,7 @@
 namespace Armada.Server.Mcp
 {
     using System.Globalization;
+    using Armada.Core.Database;
     using System.Security.Cryptography;
     using System.Text;
     using System.Text.Json;
@@ -79,6 +80,10 @@ namespace Armada.Server.Mcp
         /// that the outcome is incomplete.
         /// </summary>
         public bool RequireToolCallAudit { get; set; } = false;
+
+        /// <summary>Optional mission mailbox owner. Only current launch-bound mission credentials receive offers.</summary>
+        public DatabaseDriver? MissionMailDatabase { get; set; }
+
 
         /// <summary>
         /// Create an MCP HTTP server.
@@ -314,7 +319,7 @@ namespace Armada.Server.Mcp
                     !toolFailed,
                     toolFailed ? toolError : null,
                     cancellationToken).ConfigureAwait(false);
-                return toolResult;
+                return await AppendMissionMailAsync(toolResult, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -331,7 +336,7 @@ namespace Armada.Server.Mcp
                     false,
                     toolError ?? limit.Message,
                     cancellationToken).ConfigureAwait(false);
-                return toolResult;
+                return await AppendMissionMailAsync(toolResult, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -344,6 +349,34 @@ namespace Armada.Server.Mcp
                     cancellationToken).ConfigureAwait(false);
                 throw new McpProtocolException(ex.Message, McpErrorCode.InternalError);
             }
+        }
+
+        private async Task<CallToolResult> AppendMissionMailAsync(CallToolResult result, CancellationToken token)
+        {
+            if (MissionMailDatabase == null) return result;
+            string? text = null;
+            try
+            {
+                MissionMailOffer? offer = await MissionToolMailbox.For(MissionMailDatabase)
+                    .OfferAsync(McpCallerContext.Require(), token).ConfigureAwait(false);
+                if (offer != null)
+                    text = "[ARMADA OPERATOR MAIL: OFFERED, NOT ACKNOWLEDGED] Read these messages before continuing. "
+                        + "After reading, call armada_acknowledge_mail with receiptToken. Storage or this offer is not a read receipt. "
+                        + JsonSerializer.Serialize(offer, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception)
+            {
+                // Mail failure must not turn a successful mutating tool into an apparent failure and cause a replay.
+                text = "[mail_delivery_unavailable] The tool result remains valid. No mail was acknowledged by this offer; immediate steering is not guaranteed.";
+            }
+            if (text != null)
+            {
+                List<ContentBlock> content = result.Content == null ? new List<ContentBlock>() : result.Content.ToList();
+                content.Add(new TextContentBlock { Text = text });
+                result.Content = content;
+            }
+            return result;
         }
 
         private async Task<AuthContext?> AuthenticateAsync(HttpContext context)

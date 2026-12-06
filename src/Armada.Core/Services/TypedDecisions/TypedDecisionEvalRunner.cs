@@ -15,7 +15,7 @@ namespace Armada.Core.Services
     /// answers agree between the variants within a tolerance. A case the provider does not answer is
     /// reported unavailable, never passed or failed. Never throws for a provider fault.
     /// </summary>
-    public static class TypedDecisionEvalRunner
+    public static partial class TypedDecisionEvalRunner
     {
         #region Public-Members
 

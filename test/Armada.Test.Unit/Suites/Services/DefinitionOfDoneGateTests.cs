@@ -9,6 +9,7 @@ namespace Armada.Test.Unit.Suites.Services
     using Armada.Core.Enums;
     using Armada.Core.Models;
     using Armada.Core.Services;
+    using Armada.Core.Services.Interfaces;
     using Armada.Core.Settings;
     using Armada.Test.Common;
     using System.Text.Json;
@@ -26,6 +27,7 @@ namespace Armada.Test.Unit.Suites.Services
         /// <inheritdoc />
         protected override async Task RunTestsAsync()
         {
+            await RunDeclaredProfileAdmissionTestsAsync().ConfigureAwait(false);
             await RunTest("Consumer verification links a sibling's extraction artifacts and removing the link leaves the source tree", async () =>
             {
                 string root = Path.Combine(Path.GetTempPath(), "armada-dod-artifacts-" + Guid.NewGuid().ToString("N"));
@@ -184,7 +186,7 @@ namespace Armada.Test.Unit.Suites.Services
                 try
                 {
                     DefinitionOfDoneSettings settings = new DefinitionOfDoneSettings { Enabled = true, RunRestoreBeforeBuild = false };
-                    Dictionary<string, string> environment = new Dictionary<string, string> { ["ARMADA_GATE_TEST_MODE"] = "profile-value", ["CONTEXT"] = "one\nNEXT=two" };
+                    Dictionary<string, string> environment = new Dictionary<string, string> { ["ARMADA_GATE_TEST_MODE"] = "profile-value", ["CONTEXT"] = "one\nNEXT=two", [BuildServerEnvironment.TelemetryOptOutVariable] = "1" };
                     string build = OperatingSystem.IsWindows()
                         ? "echo %ARMADA_GATE_TEST_MODE%>build-mode.txt"
                         : "printf '%s' \"$ARMADA_GATE_TEST_MODE\" > build-mode.txt";
@@ -206,12 +208,16 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertNotNull(buildPass, "the build command is recorded at the worktree HEAD");
                     AssertNotNull(testPass, "the unit-test command is recorded at the worktree HEAD");
                     AssertNull(DefinitionOfDoneCommandPasses.Find("vsl_pass_rec", head, test,
-                        new Dictionary<string, string> { ["ARMADA_GATE_TEST_MODE"] = "profile-value", ["CONTEXT"] = "one", ["NEXT"] = "two" }),
+                        new Dictionary<string, string> { ["ARMADA_GATE_TEST_MODE"] = "profile-value", ["CONTEXT"] = "one", ["NEXT"] = "two", [BuildServerEnvironment.TelemetryOptOutVariable] = "1" }),
                         "a newline in one value cannot impersonate a second variable");
+                    Dictionary<string, string> wrongPrivacy = new Dictionary<string, string>(environment)
+                    { [BuildServerEnvironment.TelemetryOptOutVariable] = "0" };
+                    AssertNull(DefinitionOfDoneCommandPasses.Find("vsl_pass_rec", head, test, wrongPrivacy),
+                        "A telemetry0 environment cannot adopt a real telemetry1 gate receipt.");
                     AssertEqual(passing.Id, testPass!.MissionId, "the pass names the gate's mission");
                     AssertEqual("unit-test", testPass.Label);
-                    AssertNull(DefinitionOfDoneCommandPasses.Find("vsl_pass_rec", new string('b', 40), test, null), "a pass is bound to its commit");
-                    AssertNull(DefinitionOfDoneCommandPasses.Find("vsl_pass_rec", head, test, new Dictionary<string, string> { ["MODE"] = "ci" }),
+                    AssertNull(DefinitionOfDoneCommandPasses.Find("vsl_pass_rec", new string('b', 40), test, environment), "a pass is bound to its commit");
+                    AssertNull(DefinitionOfDoneCommandPasses.Find("vsl_pass_rec", head, test, new Dictionary<string, string> { ["MODE"] = "ci", [BuildServerEnvironment.TelemetryOptOutVariable] = "1" }),
                         "a pass is bound to the environment the command ran with");
 
                     await EnsureVesselWithProfileAsync(testDb, "ten_fail_rec", "vsl_fail_rec", failWorktree, build, FailCommand(), null, "Fail Record Vessel").ConfigureAwait(false);
@@ -220,7 +226,7 @@ namespace Armada.Test.Unit.Suites.Services
                     DefinitionOfDoneResult failed = await failGate.EvaluateAsync(
                         CreateWorkerMission("ten_fail_rec", "vsl_fail_rec"), new Dock { WorktreePath = failWorktree }).ConfigureAwait(false);
                     AssertFalse(failed.Passed, "the gate fails on its unit tests");
-                    AssertNull(DefinitionOfDoneCommandPasses.Find("vsl_fail_rec", head, build, null), "a failed gate records nothing, not even the build it passed");
+                    AssertNull(DefinitionOfDoneCommandPasses.Find("vsl_fail_rec", head, build, DefaultGateCommandEnvironment()), "a failed gate records nothing, not even the build it passed");
 
                     await EnsureVesselWithProfileAsync(testDb, "ten_dirty_rec", "vsl_dirty_rec", dirtyWorktree, build, test, null, "Dirty Record Vessel").ConfigureAwait(false);
                     DefinitionOfDoneGate dirtyGate = new DefinitionOfDoneGate(settings, testDb.Driver, logging, null,
@@ -228,7 +234,7 @@ namespace Armada.Test.Unit.Suites.Services
                     DefinitionOfDoneResult dirty = await dirtyGate.EvaluateAsync(
                         CreateWorkerMission("ten_dirty_rec", "vsl_dirty_rec"), new Dock { WorktreePath = dirtyWorktree }).ConfigureAwait(false);
                     AssertTrue(dirty.Passed, "the gate passes");
-                    AssertNull(DefinitionOfDoneCommandPasses.Find("vsl_dirty_rec", head, test, null), "an uncommitted change means the HEAD does not describe what ran");
+                    AssertNull(DefinitionOfDoneCommandPasses.Find("vsl_dirty_rec", head, test, DefaultGateCommandEnvironment()), "an uncommitted change means the HEAD does not describe what ran");
 
                     // A real full gate at an explicit budget still saves the matching automatic
                     // Check. The command fails on a second invocation, so fallback execution is red.
@@ -263,10 +269,10 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertTrue(budgetGateResult.Passed, "The actual full command passes with its declared 600-second budget.");
                     long budgetTicks = TimeSpan.FromSeconds(600).Ticks;
                     DefinitionOfDoneCommandPass? budgetProof = DefinitionOfDoneCommandPasses.Find(
-                        budgetVessel.Id, head, budgetCommand, null, budgetTicks);
+                        budgetVessel.Id, head, budgetCommand, DefaultGateCommandEnvironment(), budgetTicks);
                     AssertNotNull(budgetProof, "The actual gate publishes a pass tagged with its execution budget.");
                     AssertEqual(budgetTicks, budgetProof!.ExecutionBudgetTicks ?? -1);
-                    AssertNull(DefinitionOfDoneCommandPasses.Find(budgetVessel.Id, head, budgetCommand, null),
+                    AssertNull(DefinitionOfDoneCommandPasses.Find(budgetVessel.Id, head, budgetCommand, DefaultGateCommandEnvironment()),
                         "A declared-budget pass does not impersonate the undeclared contract.");
                     WorkflowProfileService profiles = new WorkflowProfileService(testDb.Driver, logging);
                     CheckRunService checks = new CheckRunService(testDb.Driver, profiles,
@@ -318,7 +324,7 @@ namespace Armada.Test.Unit.Suites.Services
                     {
                         admissionReadings++;
                         if (admissionReadings == 2)
-                            passAtProbeAdmission = DefinitionOfDoneCommandPasses.Find("vsl_gate_fair", head, testCommand, null);
+                            passAtProbeAdmission = DefinitionOfDoneCommandPasses.Find("vsl_gate_fair", head, testCommand, DefaultGateCommandEnvironment());
                         return 1024;
                     });
                     HostWideCommandLock.SetMemoryFloorMb(1);
@@ -347,7 +353,7 @@ namespace Armada.Test.Unit.Suites.Services
                     {
                         testsRanFirst = File.Exists(Path.Combine(worktreePath, "tests-ran.txt"));
                         AssertNotNull(passAtProbeAdmission, "the gate published its full pass before granting the queued command's slot");
-                        AssertNotNull(DefinitionOfDoneCommandPasses.Find("vsl_gate_fair", head, testCommand, null), "the released slot exposes the gate pass immediately");
+                        AssertNotNull(DefinitionOfDoneCommandPasses.Find("vsl_gate_fair", head, testCommand, DefaultGateCommandEnvironment()), "the released slot exposes the gate pass immediately");
                     }
 
                     DefinitionOfDoneResult result = await gateRun.ConfigureAwait(false);
@@ -712,7 +718,7 @@ namespace Armada.Test.Unit.Suites.Services
                     JsonElement dirtyJson = RecordJson(dirty);
                     AssertTrue(Uncommitted(dirtyJson) == true && MeasuredCommit(dirtyJson) == null,
                         "a dirty pass is labelled as not bound to its commit; record JSON: " + dirtyJson.GetRawText());
-                    AssertNull(DefinitionOfDoneCommandPasses.Find("vsl_dirty_bind", head, test, null), "a dirty pass is not reusable by a Check at the commit");
+                    AssertNull(DefinitionOfDoneCommandPasses.Find("vsl_dirty_bind", head, test, DefaultGateCommandEnvironment()), "a dirty pass is not reusable by a Check at the commit");
 
                     File.WriteAllText(smoke, "PASS 2 smoke contracts\n");
                     DefinitionOfDoneResult clean = await gate.EvaluateAsync(CreateWorkerMission("ten_dirty_bind", "vsl_dirty_bind"), new Dock { WorktreePath = repo }).ConfigureAwait(false);
@@ -720,7 +726,7 @@ namespace Armada.Test.Unit.Suites.Services
                     JsonElement cleanJson = RecordJson(clean);
                     AssertTrue(Uncommitted(cleanJson) == false && String.Equals(MeasuredCommit(cleanJson), head, StringComparison.OrdinalIgnoreCase),
                         "a clean pass names the commit it measured (" + head + "); record JSON: " + cleanJson.GetRawText());
-                    AssertNotNull(DefinitionOfDoneCommandPasses.Find("vsl_dirty_bind", head, test, null), "a clean exact-commit pass stays reusable");
+                    AssertNotNull(DefinitionOfDoneCommandPasses.Find("vsl_dirty_bind", head, test, DefaultGateCommandEnvironment()), "a clean exact-commit pass stays reusable");
 
                     // A folder that is not a repository cannot prove a clean tree, so it names no measured commit.
                     File.WriteAllText(Path.Combine(unreadableWorktree, "smoke.txt"), "PASS 2 smoke contracts\n");
@@ -3292,7 +3298,8 @@ namespace Armada.Test.Unit.Suites.Services
                 DatabaseDriver database,
                 LoggingModule logging,
                 TimeSpan timeout,
-                HostLoadMonitor? hostLoad = null) : base(settings, database, logging, null, null, null, hostLoad ?? new HostLoadMonitor(() => null))
+                HostLoadMonitor? hostLoad = null,
+                IGitService? gitService = null) : base(settings, database, logging, null, gitService, null, hostLoad ?? new HostLoadMonitor(() => null))
             {
                 _Timeout = timeout;
             }
@@ -3305,5 +3312,9 @@ namespace Armada.Test.Unit.Suites.Services
         }
 
         #endregion
+        private static IReadOnlyDictionary<string, string> DefaultGateCommandEnvironment()
+        {
+            return new Dictionary<string, string> { [BuildServerEnvironment.TelemetryOptOutVariable] = "1" };
+        }
     }
 }

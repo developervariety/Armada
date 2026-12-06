@@ -2,6 +2,9 @@ namespace Armada.Core.Services
 {
     using System;
     using System.Diagnostics;
+    using System.Text.Json;
+    using System.Text.Json.Serialization;
+    using Armada.Core.Models;
     using System.Threading;
     using System.Threading.Tasks;
     using Armada.Core.Services.Interfaces;
@@ -58,6 +61,46 @@ namespace Armada.Core.Services
             string[] args = new[] { "pr", "view", prUrl, "--json", "state", "--jq", ".state" };
             string stdout = await InvokeAsync(args, token).ConfigureAwait(false);
             return stdout.Trim().Equals("MERGED", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <inheritdoc />
+        public async Task<PullRequestMergeEvidence?> ReadMergeEvidenceAsync(string prUrl, CancellationToken token = default)
+        {
+            if (String.IsNullOrWhiteSpace(prUrl)) throw new ArgumentException("PR URL is required.", nameof(prUrl));
+            string stdout = await InvokeAsync(new[] { "pr", "view", prUrl, "--json", "url,state,baseRefName,headRefOid,mergeCommit" }, token).ConfigureAwait(false);
+            try
+            {
+                GhMergeDetail? detail = JsonSerializer.Deserialize<GhMergeDetail>(stdout);
+                if (detail == null) return null;
+                PullRequestMergeEvidence evidence = new PullRequestMergeEvidence
+                {
+                    Url = detail.Url ?? String.Empty, IsMerged = String.Equals(detail.State, "MERGED", StringComparison.OrdinalIgnoreCase),
+                    TargetBranch = detail.BaseRefName ?? String.Empty, SourceHeadCommitHash = detail.HeadRefOid ?? String.Empty,
+                    MergeCommitHash = detail.MergeCommit?.Oid ?? String.Empty
+                };
+                return evidence.Matches(prUrl, evidence.SourceHeadCommitHash) ? evidence : null;
+            }
+            catch (JsonException) { return null; }
+        }
+
+        private sealed class GhMergeDetail
+        {
+            /// <summary>Provider canonical URL.</summary>
+            [JsonPropertyName("url")] public string? Url { get; set; }
+            /// <summary>Provider request state.</summary>
+            [JsonPropertyName("state")] public string? State { get; set; }
+            /// <summary>Actual merge base branch.</summary>
+            [JsonPropertyName("baseRefName")] public string? BaseRefName { get; set; }
+            /// <summary>Exact merged source head.</summary>
+            [JsonPropertyName("headRefOid")] public string? HeadRefOid { get; set; }
+            /// <summary>Actual merge or squash commit.</summary>
+            [JsonPropertyName("mergeCommit")] public GhMergeCommit? MergeCommit { get; set; }
+        }
+
+        private sealed class GhMergeCommit
+        {
+            /// <summary>Provider commit object id.</summary>
+            [JsonPropertyName("oid")] public string? Oid { get; set; }
         }
 
         private static void ValidateBranchBaseTitle(string branch, string baseBranch, string title)

@@ -1672,6 +1672,7 @@ namespace Armada.Core.Services
 
             // A process the admiral superseded (a stalled captain it stopped to recover or defer) exited because
             // it was stopped. The admiral already decided the mission's next state, so the exit is not its outcome.
+            Action releaseExitedGrant = CaptainSuiteLeaseRegistry.CaptureRelease(missionId);
             bool superseded = _IntentionalStops.TryTake(processId, captainId, missionId, IntentionalStopKindEnum.Superseded);
 
             // A process a captain stop stopped (an operator stop or recall, a cancel, a stall-recovery exhaustion, a
@@ -1681,7 +1682,8 @@ namespace Armada.Core.Services
 
             // An exited process can no longer run or release a suite, so its lease ends with it. A superseded
             // process is the exception: the admiral already moved the mission on, and its next run may hold the lease.
-            if (!superseded) CaptainSuiteLeaseRegistry.ReleaseForMission(missionId);
+            // The exact managed loop stop can clear its old grant even after a reroute changed the row.
+            await CaptainSuiteCommandLease.CleanupStoppedProcessAsync(_Database, missionId, processId, token).ConfigureAwait(false);
 
             // System-scoped: process exit handler receives only IDs with no tenant context;
             // tenant is unknown until the entity is read.
@@ -1708,6 +1710,9 @@ namespace Armada.Core.Services
                 RuntimeExitDiagnostics.Try(() => _Logging.Warn(_Header + "mission " + missionId + " not found during process exit handling"));
                 return;
             }
+
+            if (!superseded && mission.ProcessId == processId && captain.ProcessId == processId)
+                releaseExitedGrant();
 
             // Only the captain's current process speaks for the mission. A superseded process, or any process
             // that is no longer the captain's recorded process, exited after the mission moved on without it.
@@ -2384,6 +2389,8 @@ namespace Armada.Core.Services
                         }
                         else
                         {
+                            await StopSupersededProcessAsync(captain, processId.Value, "after recovery exhaustion", token).ConfigureAwait(false);
+
                             // Mark the active mission as Failed
                             if (mission != null &&
                                 mission.Status != MissionStatusEnum.Complete &&
@@ -2410,16 +2417,6 @@ namespace Armada.Core.Services
                                 // keep the voyage counting as an active lane. Cancel them through the one dependent
                                 // walker, exactly as every other voyage-preserving failure path does.
                                 await CancelDirectDependentsAsync(mission, mission.FailureReason ?? "Captain stalled, recovery exhausted", token).ConfigureAwait(false);
-                            }
-
-                            // Kill the stalled process
-                            if (_Captains.OnStopAgent != null)
-                            {
-                                try { await _Captains.OnStopAgent.Invoke(captain).ConfigureAwait(false); }
-                                catch (Exception stopEx)
-                                {
-                                    _Logging.Warn(_Header + "could not stop stalled captain " + captain.Id + " after recovery exhaustion: " + stopEx.Message);
-                                }
                             }
 
                             // Save the dock's uncommitted work before the dock can be reclaimed, and name the
@@ -2545,18 +2542,27 @@ namespace Armada.Core.Services
         /// </summary>
         private async Task StopSupersededProcessAsync(Captain captain, int processId, string context, CancellationToken token)
         {
-            if (!String.IsNullOrEmpty(captain.CurrentMissionId))
-                _IntentionalStops.TryRegister(processId, captain.Id, captain.CurrentMissionId, IntentionalStopKindEnum.Superseded);
-
-            if (_Captains.OnStopAgent == null) return;
+            token.ThrowIfCancellationRequested();
+            if (_Captains.OnStopAgent == null)
+                throw new InvalidOperationException("captain_stop_refused: runtime_stop_handler_unavailable");
+            string? missionId = captain.CurrentMissionId;
+            Action release = String.IsNullOrEmpty(missionId) ? () => { } : CaptainSuiteLeaseRegistry.CaptureRelease(missionId);
+            bool registered = !String.IsNullOrEmpty(missionId)
+                && _IntentionalStops.TryRegister(processId, captain.Id, missionId, IntentionalStopKindEnum.Superseded);
             try
             {
                 await _Captains.OnStopAgent.Invoke(captain).ConfigureAwait(false);
             }
             catch (Exception stopEx)
             {
+                if (registered)
+                    _IntentionalStops.TryTake(processId, captain.Id, missionId!, IntentionalStopKindEnum.Superseded);
                 _Logging.Warn(_Header + "could not stop stalled captain " + captain.Id + " " + context + ": " + stopEx.Message);
+                throw;
             }
+            release();
+            if (!String.IsNullOrEmpty(missionId))
+                await CaptainSuiteCommandLease.CleanupStoppedProcessAsync(_Database, missionId, processId, token).ConfigureAwait(false);
         }
 
         /// <summary>

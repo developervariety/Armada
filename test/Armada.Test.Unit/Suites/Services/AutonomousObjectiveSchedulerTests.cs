@@ -3,6 +3,7 @@ namespace Armada.Test.Unit.Suites.Services
     using System;
     using System.Collections.Generic;
     using System.IO;
+    using System.Linq;
     using System.Threading;
     using System.Text.Json;
     using System.Threading.Tasks;
@@ -31,6 +32,58 @@ namespace Armada.Test.Unit.Suites.Services
         /// <inheritdoc />
         protected override async Task RunTestsAsync()
         {
+            await RunTest("An HTTP preflight draft is skipped until an operator approves the pinned answers", async () =>
+            {
+                using (SurfaceParityHarness h = await SurfaceParityHarness.StartAsync().ConfigureAwait(false))
+                {
+                    Vessel vessel = await h.Driver.Vessels.CreateAsync(new Vessel("draft-scheduler", "https://example.test/draft.git")
+                    { TenantId = Constants.DefaultTenantId }).ConfigureAwait(false);
+                    Objective row = await h.Driver.Objectives.CreateAsync(new Objective
+                    {
+                        TenantId = Constants.DefaultTenantId, UserId = Constants.DefaultUserId,
+                        Title = "Drafted preflight scheduler boundary", Status = ObjectiveStatusEnum.Planned,
+                        AutoDispatchEnabled = true, VesselIds = new List<string> { vessel.Id }
+                    }).ConfigureAwait(false);
+                    string path = "/api/v1/objectives/" + row.Id + "/preflight-draft";
+                    SurfaceReply drafted = await h.RestAsync(System.Net.Http.HttpMethod.Post, path, new { }).ConfigureAwait(false);
+                    AssertEqual(200, drafted.Status, drafted.ToString());
+                    SchedulerDraftWire proposal = JsonSerializer.Deserialize<SchedulerDraftWire>(drafted.Body,
+                        new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+                    RecordingAdmiralService admiral = new RecordingAdmiralService(h.Driver);
+                    RecordingObjectiveDispatchPreview preview = new RecordingObjectiveDispatchPreview();
+                    using (AutonomousObjectiveScheduler scheduler = CreateScheduler(h.Driver, admiral, EnabledSchedulerSettings(),
+                        objectiveDispatchPreview: preview, refillDebounceDelay: TimeSpan.Zero))
+                    {
+                        await scheduler.SweepAsync().ConfigureAwait(false);
+                        AssertEqual(0, admiral.DispatchVoyageCallCount);
+                        AssertEqual(0, preview.CallCount, "Recorded-answer refusal occurs before preview.");
+                        AssertContains("dispatch_preflight=1", scheduler.LastSkipReason ?? String.Empty);
+                        AssertEqual("objective_preflight_incomplete", scheduler.LastSweepSkippedObjectives.Single().Detail);
+                        List<ObjectivePreflightAnswer> answers = new List<ObjectivePreflightAnswer>();
+                        for (int number = 1; number <= ObjectivePreflight.QuestionCount; number++)
+                            answers.Add(new ObjectivePreflightAnswer
+                            {
+                                Number = number, Answer = number == ObjectivePreflight.OwnerQuestionNumber ? ObjectivePreflightAnswerEnum.No : ObjectivePreflightAnswerEnum.Yes,
+                                Note = "Operator evidence for question " + number
+                            });
+                        SurfaceReply approved = await h.RestAsync(System.Net.Http.HttpMethod.Post, path + "/decision",
+                            new { draftId = proposal.Id, approve = true, reason = "Reviewed source, target and claims", questions = answers }).ConfigureAwait(false);
+                        AssertEqual(200, approved.Status, approved.ToString());
+                        DateTime? previousSweep = scheduler.LastSweepCompletedUtc;
+                        Objective approvedRow = await h.Driver.Objectives.ReadAsync(row.Id).ConfigureAwait(false)
+                            ?? throw new InvalidOperationException("Approved objective disappeared.");
+                        AssertTrue(ObjectivePreflightEvaluator.IsComplete(approvedRow.Preparation.Preflight));
+                        scheduler.NotifyObjectiveChanged(approvedRow);
+                        await WaitForEventTriggeredSweepCountAsync(scheduler, 1).ConfigureAwait(false);
+                        await WaitForSweepCompletedAfterAsync(scheduler, previousSweep).ConfigureAwait(false);
+                        AssertEqual(1, admiral.DispatchVoyageCallCount,
+                            "Approved-row notification must admit one voyage. Skip=" + scheduler.LastSkipReason
+                            + "; summary=" + scheduler.LastResultSummary + "; error=" + scheduler.LastSweepError);
+                        AssertEqual(1, preview.CallCount, "The approved row reaches normal configured preview.");
+                    }
+                }
+            }).ConfigureAwait(false);
+
             await RunTest("SweepAsync_SharedPreviewReportsCompleteDependencyBlock", async () =>
             {
                 using TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false);
@@ -3762,6 +3815,12 @@ namespace Armada.Test.Unit.Suites.Services
                 });
             }
             return preparation;
+        }
+
+        private sealed class SchedulerDraftWire
+        {
+            /// <summary>Exact proposal identity returned by the actual HTTP route.</summary>
+            public string Id { get; set; } = String.Empty;
         }
 
         private static AutonomousObjectiveScheduler CreateScheduler(

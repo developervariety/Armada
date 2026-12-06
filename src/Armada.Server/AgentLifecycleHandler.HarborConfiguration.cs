@@ -13,12 +13,17 @@ namespace Armada.Server
         private async Task ApplyOwnedRuntimeConfigurationAsync(HarborProcessLaunch launch, Captain captain,
             Mission mission, Dock dock, CancellationToken token = default)
         {
-            if (!_Settings.SeedDockRuntimeMcpConfig) return;
+            if (!_Settings.SeedDockRuntimeMcpConfig)
+            {
+                MissionToolMailbox.For(_Database).BindLaunch(mission, captain, dock.Id, McpCredentialReference.MissionUnresolvedOwner, enabled: false);
+                return;
+            }
             if (String.IsNullOrWhiteSpace(_Settings.Harbor.CaptainMcpBaseUrl))
                 throw new HarborLaunchException("harbor_captain_mcp_endpoint_missing");
             HarborCheckoutService owner = _HarborCheckouts ?? throw new HarborLaunchException("harbor_workspace_unavailable");
             HarborCheckoutBinding binding = dock.HostCheckout ?? throw new HarborLaunchException("harbor_checkout_binding_missing");
             McpCredentialReference credential = await ResolveMissionMcpCredentialAsync(mission, token).ConfigureAwait(false);
+            MissionToolMailbox.For(_Database).BindLaunch(mission, captain, dock.Id, credential);
             string relativeDirectory = ".armada/runtime/" + captain.Id;
             string hostDirectory = launch.WorkingDirectory.TrimEnd('/', '\\') + "/" + relativeDirectory;
             CaptainLaunchIsolationPlan plan = CaptainLaunchIsolationPlanner.PlanForHarbor(captain.Runtime,

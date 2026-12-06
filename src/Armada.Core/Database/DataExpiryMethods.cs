@@ -43,6 +43,9 @@ namespace Armada.Core.Database
         // summary reports.
         private static readonly IReadOnlyList<KeyValuePair<string, string>> _KeptEventClasses = new[]
         {
+            new KeyValuePair<string, string>("durable_execution_fences", "COALESCE(event_type, '') IN ('workflow_profile.admission_root', 'mission.original_stage_base', 'captain.managed_launch_committed', 'captain.suite_command_grant', 'captain.suite_command_recovery_proof')"),
+            new KeyValuePair<string, string>("check_command_authority", "COALESCE(event_type, '') IN ('check_run.command_authority', 'check_run.profile_armed')"),
+            new KeyValuePair<string, string>("produced_review_receipts", "COALESCE(event_type, '') IN ('mission.produced_review.intent', 'mission.produced_review.committed')"),
             new KeyValuePair<string, string>("dispatch_attempts", "COALESCE(entity_type, '') = @attempt_entity_type AND created_utc >= @attempt_cutoff"),
             new KeyValuePair<string, string>("incident_latest", LatestSnapshot("@snapshot_event_type", "@incident_entity_type")),
             new KeyValuePair<string, string>("runbook_latest", LatestSnapshot("@runbook_snapshot_event_type", "@runbook_entity_type")),

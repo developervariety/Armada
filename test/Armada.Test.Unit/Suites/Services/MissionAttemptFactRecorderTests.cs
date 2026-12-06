@@ -20,6 +20,37 @@ namespace Armada.Test.Unit.Suites.Services
         /// <inheritdoc />
         protected override async Task RunTestsAsync()
         {
+            await RunTest("Concurrent landing receipts are immutable per owned source and target", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Mission mission = await testDb.Driver.Missions.CreateAsync(new Mission("Verified source")
+                    { TenantId = Constants.DefaultTenantId, UserId = Constants.DefaultUserId, CommitHash = new string('a', 40) }).ConfigureAwait(false);
+                    DateTime before = DateTime.UtcNow;
+                    Task<MissionAttemptFact?>[] calls = Enumerable.Range(0, 12).Select(_ =>
+                        MissionAttemptFactRecorder.RecordLandedAsync(testDb.Driver, mission, new string('b', 40), "release/Selected")).ToArray();
+                    MissionAttemptFact?[] results = await Task.WhenAll(calls).ConfigureAwait(false);
+                    AssertTrue(results.All(item => item != null), "Concurrent inserts return the same durable receipt.");
+                    AssertEqual(1, results.Select(item => item!.Id).Distinct().Count(), "The database primary key prevents cross-caller duplication.");
+                    MissionAttemptFact first = results[0]!;
+                    MissionAttemptFact? repeated = await MissionAttemptFactRecorder.RecordLandedAsync(testDb.Driver,
+                        mission, new string('c', 40), "release/Selected").ConfigureAwait(false);
+                    AssertEqual(first.Id, repeated!.Id);
+                    AssertEqual(new string('b', 40), repeated.LandedCommitHash, "A later target tip cannot rewrite the original landing receipt.");
+                    AssertEqual(first.CreatedUtc, repeated.CreatedUtc, "A retry does not invent a later landing time.");
+                    AssertTrue(first.CreatedUtc >= before && first.CreatedUtc <= DateTime.UtcNow);
+                    AssertEqual(DateTimeKind.Utc, first.CreatedUtc.Kind);
+                    mission.CommitHash = new string('d', 40);
+                    await MissionAttemptFactRecorder.RecordLandedAsync(testDb.Driver, mission, new string('e', 40), "release/Selected").ConfigureAwait(false);
+                    ProductionFactPage<MissionAttemptFact> page = await testDb.Driver.MissionAttemptFacts.EnumerateByMissionAsync(
+                        Constants.DefaultTenantId, mission.Id).ConfigureAwait(false);
+                    AssertEqual(2, page.Items.Count, "A genuinely new source commit remains a distinct landing.");
+                    mission.CommitHash = null;
+                    AssertNull(await MissionAttemptFactRecorder.RecordLandedAsync(testDb.Driver, mission,
+                        new string('f', 40), "main").ConfigureAwait(false), "No captured source means no fabricated landing receipt.");
+                }
+            }).ConfigureAwait(false);
+
             await RunTest("RescueLineageResolvesToOriginalMission", async () =>
             {
                 using TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false);

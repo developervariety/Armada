@@ -94,26 +94,33 @@ namespace Armada.Test.Automated
         /// captain to leave the busy states, then stops and deletes it once more; a captain that stays busy
         /// fails by name.
         /// </summary>
-        public static async Task DeleteFixtureCaptainAsync(HttpClient authClient, string captainId)
+        /// <param name="authClient">Authenticated fixture client.</param>
+        /// <param name="captainId">Exact fixture captain.</param>
+        /// <param name="busyWaitBound">Optional shorter bound, never above the default ten seconds.</param>
+        public static async Task DeleteFixtureCaptainAsync(HttpClient authClient, string captainId, TimeSpan? busyWaitBound = null)
         {
             if (authClient == null) throw new ArgumentNullException(nameof(authClient));
             if (String.IsNullOrWhiteSpace(captainId)) throw new ArgumentException("A captain ID is required.", nameof(captainId));
+            TimeSpan bound = busyWaitBound ?? _BusyWaitBound;
+            if (bound < TimeSpan.Zero || bound > _BusyWaitBound)
+                throw new ArgumentOutOfRangeException(nameof(busyWaitBound), "Fixture cleanup may shorten, but never extend, its bounded wait.");
             await StopFixtureCaptainAsync(authClient, captainId).ConfigureAwait(false);
             string? conflict = await TryDeleteFixtureCaptainAsync(authClient, captainId).ConfigureAwait(false);
             if (conflict == null) return;
 
-            CaptainStateEnum settled = await WaitUntilNotBusyAsync(authClient, captainId, _BusyWaitBound).ConfigureAwait(false);
+            CaptainStateEnum settled = await WaitUntilNotBusyAsync(authClient, captainId, bound).ConfigureAwait(false);
             if (IsBusy(settled))
             {
                 throw new InvalidOperationException("fixture_captain_still_busy: captain " + captainId + " was still " + settled
-                    + " " + _BusyWaitBound.TotalSeconds + " s after its delete was refused: " + conflict);
+                    + " " + bound.TotalSeconds + " s after its delete was refused: " + conflict);
             }
 
             Console.WriteLine("  fixture captain " + captainId + " was busy at delete; it reached " + settled + ", deleting again");
             await StopFixtureCaptainAsync(authClient, captainId).ConfigureAwait(false);
             string? second = await TryDeleteFixtureCaptainAsync(authClient, captainId).ConfigureAwait(false);
             if (second != null)
-                throw new InvalidOperationException("Could not remove the fixture captain after voyage cleanup: " + second);
+                throw new InvalidOperationException("fixture_captain_delete_conflict_after_settle: captain " + captainId
+                    + " was last read as " + settled + ", but the one bounded stop/delete retry was refused: " + second);
         }
 
         #endregion

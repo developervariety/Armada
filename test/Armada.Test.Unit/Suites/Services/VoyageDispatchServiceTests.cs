@@ -27,7 +27,7 @@ namespace Armada.Test.Unit.Suites.Services
     /// <summary>
     /// Tests for the shared voyage dispatch service used by REST and MCP dispatch paths.
     /// </summary>
-    public class VoyageDispatchServiceTests : TestSuite
+    public partial class VoyageDispatchServiceTests : TestSuite
     {
         /// <summary>Suite name.</summary>
         public override string Name => "Voyage Dispatch Service";
@@ -35,6 +35,7 @@ namespace Armada.Test.Unit.Suites.Services
         /// <summary>Run all tests.</summary>
         protected override async Task RunTestsAsync()
         {
+            await RunProducedReviewWireTestsAsync().ConfigureAwait(false);
             await RunTest("ValidatePreconditions_UsesSharedObjectiveDispatchPreview", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))

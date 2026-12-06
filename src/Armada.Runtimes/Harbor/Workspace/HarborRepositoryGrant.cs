@@ -34,6 +34,9 @@ namespace Armada.Runtimes.Harbor
         /// <summary>Administrator-configured verification command text keyed by a stable command name.</summary>
         public Dictionary<string, string> VerificationCommands { get; set; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
+        /// <summary>Host-only regeneration command grants. Empty by default; verification commands do not authorize regeneration.</summary>
+        public Dictionary<string, string> RegenerationCommands { get; set; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
         /// <summary>Validate identifiers and existing non-linked repository roots.</summary>
         public void Validate()
         {
@@ -52,6 +55,12 @@ namespace Armada.Runtimes.Harbor
                     || String.IsNullOrWhiteSpace(command.Value) || command.Value.Length > 8192)
                     throw new ArgumentException("Verification command grants must have bounded names and command text.", nameof(VerificationCommands));
             }
+
+            if (RegenerationCommands == null) throw new ArgumentNullException(nameof(RegenerationCommands));
+            foreach (KeyValuePair<string, string> command in RegenerationCommands)
+                if (!Armada.Core.Harbor.HarborGeneratedArtifactRequest.ValidCommandKey(command.Key)
+                    || String.IsNullOrWhiteSpace(command.Value) || command.Value.Length > 8192)
+                    throw new ArgumentException("Regeneration command grants require bounded explicit keys and command text.", nameof(RegenerationCommands));
 
             RequireExistingDirectory(RepositoryPath, nameof(RepositoryPath));
             RequireExistingDirectory(CheckoutRoot, nameof(CheckoutRoot));

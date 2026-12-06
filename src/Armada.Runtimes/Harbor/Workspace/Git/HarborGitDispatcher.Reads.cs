@@ -86,6 +86,12 @@ namespace Armada.Runtimes.Harbor.Workspace.Git
                 case HarborGitOperationEnum.ReadChangedPathsAgainstBase:
                     return await PathsAsync(git.ReadChangedPathsAgainstBaseAsync(selectedPath,
                         String.IsNullOrWhiteSpace(request.BaseBranch) ? "main" : RequiredRevision(request.BaseBranch), token)).ConfigureAwait(false);
+                case HarborGitOperationEnum.ReadPullRequestMergeEvidence:
+                    return new HarborGitOperationResult
+                    {
+                        PullRequestMergeEvidence = await git.ReadPullRequestMergeEvidenceAsync(selectedPath,
+                            RequiredHttpUrl(request.PullRequestUrl), token).ConfigureAwait(false)
+                    };
                 case HarborGitOperationEnum.IsPrMerged:
                     return await FlagAsync(git.IsPrMergedAsync(selectedPath, RequiredHttpUrl(request.PullRequestUrl), token)).ConfigureAwait(false);
                 case HarborGitOperationEnum.IsPathTracked:

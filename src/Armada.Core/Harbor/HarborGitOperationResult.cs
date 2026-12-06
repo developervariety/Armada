@@ -7,6 +7,9 @@ namespace Armada.Core.Harbor
     /// <summary>Typed results of fixed fork Git service operations.</summary>
     public sealed class HarborGitOperationResult
     {
+        /// <summary>Complete provider merge identity, or null when unavailable.</summary>
+        public PullRequestMergeEvidence? PullRequestMergeEvidence { get; set; }
+
         /// <summary>String result.</summary>
         public string? Text { get; set; }
 

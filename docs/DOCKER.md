@@ -731,6 +731,24 @@ in the image. `src/Armada.Server/Dockerfile` installs:
 | `python` | Run Python scripts as `python` (it is `python3`) | `python-is-python3` |
 | `slopwatch` | Check a .NET change for slop patterns; the .NET captain skill runs it | .NET tool `Slopwatch.Cmd` in `/opt/slopwatch`, pinned by the `SLOPWATCH_VERSION` build argument and linked as `/usr/local/bin/slopwatch` |
 | `sha256sum` | Hash an artifact | `coreutils` (in the base image) |
+| `dotnet ef` | Run EF Core migrations and scaffolding | `dotnet-ef` in `/opt/dotnet-ef`, pinned by `DOTNET_EF_VERSION` (default `10.0.12`) |
+| `sqlcipher` | Test encrypted SQLite backup and restore | `sqlcipher` |
+| `age`, `age-keygen` | Encrypt and decrypt backup fixtures | `age` |
+| `shellcheck` | Lint deployment scripts | `shellcheck` |
+
+The `dock-tools` stage installs the encrypted-backup and lint tools before the
+runtime layers. The runtime and non-root runtime inherit that stage. Tools are
+readable and executable by the runtime UID; a post-start installation is not
+required. Select a matching EF Core CLI with `--build-arg DOTNET_EF_VERSION=...`.
+The pinned default is the published [dotnet-ef 10.0.12 package](https://www.nuget.org/packages/dotnet-ef/10.0.12).
+
+A vessel declares executable requirements through each linked objective's
+`Preparation.ExecutionRequirements.Executables`. Use the executable name
+`dotnet-ef` for the `dotnet ef` command, and declare `sqlcipher`, `age`,
+`age-keygen` and `shellcheck` when its checks need them. Dispatch reports every
+missing executable before launching a captain. Declare macOS and licensed
+Apple toolchain requirements separately; the Linux image does not provide Xcode
+or an iOS SDK, and Linux Swift is not evidence that an iOS check can run.
 
 An image built without them takes a rebuild (see "Rebuilding a local image with
 rollback retention"). Verify with

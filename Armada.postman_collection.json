@@ -357,6 +357,36 @@
 			"key": "sourceCommit",
 			"value": "",
 			"type": "string"
+		},
+		{
+			"key": "preflightDraftId",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "producedReviewRequestId",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "reviewObjectiveId",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "missionStartedUtc",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "originalStageBaseCommit",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "pipelineId",
+			"value": "",
+			"type": "string"
 		}
 	],
 	"item": [
@@ -5447,6 +5477,76 @@
 						},
 						"description": "Denies a mission waiting at a review gate. The mission either returns to Pending for rework or fails the pipeline, depending on its review policy. Requires a tenant administrator."
 					}
+				},
+				{
+					"name": "Preview Independent Produced Stage Review",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/missions/{{missionId}}/produced-review",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"missions",
+								"{{missionId}}",
+								"produced-review"
+							]
+						},
+						"description": "Preview a separate full-role Research review. Apply requires dryRun=false and the exact returned fingerprint. Original reports, state, counters and holds do not change; operator only.",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"dryRun\": true,\n  \"requestId\": \"{{producedReviewRequestId}}\",\n  \"sourceCommit\": \"{{sourceCommit}}\",\n  \"reviewObjectiveId\": \"{{reviewObjectiveId}}\",\n  \"pipelineId\": \"{{pipelineId}}\",\n  \"expectedFingerprint\": null\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						}
+					}
+				},
+				{
+					"name": "Rerun Original Base Definition of Done",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/missions/{{missionId}}/rerun-definition-of-done",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"missions",
+								"{{missionId}}",
+								"rerun-definition-of-done"
+							]
+						},
+						"description": "Run verification only for an idle failed mission with immutable original-base evidence and a retained local dock. This does not restart, accept or land work. Global non-mission, non-Ask administrator required.",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"expectedStartedUtc\": \"{{missionStartedUtc}}\",\n  \"sourceCommit\": \"{{sourceCommit}}\",\n  \"originalStageBaseCommit\": \"{{originalStageBaseCommit}}\",\n  \"reason\": \"Verify the retained source after an environment repair\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						}
+					}
 				}
 			]
 		},
@@ -10101,6 +10201,84 @@
 							]
 						},
 						"description": "Creates a refinement session for an objective using an explicitly selected captain. Requires a tenant administrator."
+					}
+				},
+				{
+					"name": "Sweep Objective Preflight Drafts",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/objectives/preflight-drafts/sweep",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"objectives",
+								"preflight-drafts",
+								"sweep"
+							]
+						},
+						"description": "Create evidence-bound proposals for eligible objectives. Operator only. This does not approve answers or dispatch work."
+					}
+				},
+				{
+					"name": "Draft an Objective Preflight",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/objectives/{{objectiveId}}/preflight-draft",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"objectives",
+								"{{objectiveId}}",
+								"preflight-draft"
+							]
+						},
+						"description": "Store a proposal separately from recorded preflight answers. Unresolved answers stay unanswered."
+					}
+				},
+				{
+					"name": "Decide an Objective Preflight Draft",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/objectives/{{objectiveId}}/preflight-draft/decision",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"objectives",
+								"{{objectiveId}}",
+								"preflight-draft",
+								"decision"
+							]
+						},
+						"description": "Approve or reject the exact stored draft. Approval requires reviewed complete answers and unchanged evidence. This safe example rejects; mission and Ask credentials cannot act.",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"draftId\": \"{{preflightDraftId}}\",\n  \"approve\": false,\n  \"reason\": \"Operator rejected unresolved questions\",\n  \"questions\": []\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						}
 					}
 				}
 			]

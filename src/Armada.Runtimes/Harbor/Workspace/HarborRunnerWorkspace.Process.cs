@@ -69,6 +69,7 @@ namespace Armada.Runtimes.Harbor
             start.StandardErrorEncoding = new UTF8Encoding(false);
             ScrubProcessEnvironment(start, true);
             foreach (KeyValuePair<string, string> entry in extraEnvironment) start.Environment[entry.Key] = entry.Value;
+            BuildServerEnvironment.Apply(start);
             return await RunProcessAsync(start, timeout, outputLimit, token).ConfigureAwait(false);
         }
     }

@@ -63,6 +63,19 @@ namespace Armada.Core.Services
                 mandatoryContractLength += criteria.Sum(value => (long)"- ".Length + value.Length + (long)separatorLength);
             }
 
+            // Scope prose can contain authorization limits beyond the excerpt. Reserve its read contract
+            // with the mandatory header, not inside the section that is about to be shortened.
+            string scope = EscapeControlMarkers(objective.Description?.Trim() ?? String.Empty);
+            if (scope.Length > 0 && (scope.Length > _MaxScopeChars
+                || mandatoryContractLength + reservedSuffixChars + "## Scope".Length + (long)separatorLength * 2 + scope.Length > maxChars))
+            {
+                string readContract = MissionPromptBuilder.ReadContractPrefix + " Before action, read the complete objective " + BoundItem(objective.Id)
+                    + " with armada_get_objective. This scope is shortened; omitted text can limit writes and verification."
+                    + " Preserve its source, version and authorization limits in every downstream handoff. If the full objective cannot be read, stop; the excerpt grants no extra authority.";
+                AppendAtomic(requiredHeader, readContract, Int32.MaxValue, true);
+                mandatoryContractLength += readContract.Length + separatorLength;
+            }
+
             int effectiveLimit = (int)Math.Min(Int32.MaxValue,
                 Math.Max((long)maxChars, mandatoryContractLength + reservedSuffixChars));
             int coreLimit = Math.Max(0, effectiveLimit - reservedSuffixChars);

@@ -12,6 +12,9 @@ namespace Armada.Core.Database.Interfaces
         /// </summary>
         Task<Signal> CreateAsync(Signal signal, CancellationToken token = default);
 
+        /// <summary>Mark one offered unread Mail read only while its exact recipient, mission, payload and row identity still match.</summary>
+        Task<bool> TryMarkMailReadAsync(Signal expected, CancellationToken token = default);
+
         /// <summary>
         /// Read a signal by identifier.
         /// </summary>

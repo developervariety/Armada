@@ -31,6 +31,8 @@ namespace Armada.Server.Harbor
                 return Refuse(request, "workspace_runner_disconnected");
             TimeSpan timeout = request.Operation == HarborWorkspaceOperationEnum.RunVerification
                 ? TimeSpan.FromSeconds(request.Verification!.TimeoutSeconds + VerificationResponseGraceSeconds)
+                : request.Operation == HarborWorkspaceOperationEnum.PrepareGeneratedArtifacts
+                    ? TimeSpan.FromSeconds(request.TimeoutSeconds + VerificationResponseGraceSeconds)
                 : TimeSpan.FromSeconds(Math.Clamp(request.TimeoutSeconds, 1, MaximumRequestTimeoutSeconds));
             if (timeout > MaximumOperationTimeout) timeout = MaximumOperationTimeout;
             HarborPendingRegistration<HarborWorkspaceOperationResult> registration = await _Registry.RegisterPendingAsync<HarborWorkspaceOperationResult>(session, token).ConfigureAwait(false);

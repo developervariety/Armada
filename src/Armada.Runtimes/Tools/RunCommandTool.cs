@@ -55,6 +55,13 @@ namespace Armada.Runtimes.Tools
         /// <summary>Largest timeout a caller may request, in seconds. A full vessel suite can need most of it.</summary>
         public const int MaximumTimeoutSeconds = 3600;
 
+        /// <summary>When enabled by trusted launch code, no shell process starts without an admission pin.</summary>
+        public bool RequireCommandLease { get; set; }
+
+        /// <summary>Trusted server-side admission. A permit pins the actual host slot until process completion.</summary>
+        public Func<string, string, int, CancellationToken, Task<IDisposable>>? AdmitCommandAsync { get; set; }
+
+
         /// <summary>Timeout applied when the caller names none, in seconds.</summary>
         public const int DefaultTimeoutSeconds = 120;
 
@@ -134,63 +141,93 @@ namespace Armada.Runtimes.Tools
 
             int timeoutSeconds = Math.Clamp(request.TimeoutSeconds ?? DefaultTimeoutSeconds, 1, MaximumTimeoutSeconds);
             int outputLimit = Math.Clamp(ToolSafetyLimits.MaxProcessOutputBytes, 1024, 16 * 1024 * 1024);
-
-            BoundedProcessRequest run = new BoundedProcessRequest(BuildStartInfo(request.Command!, runDirectory), TimeSpan.FromSeconds(timeoutSeconds))
+            IDisposable? admission = null;
+            if (RequireCommandLease)
             {
-                OutputLimitBytes = outputLimit,
-                CombineOutput = true,
-                OwnProcessGroup = true,
-                // The command ends when the shell has exited AND its output is closed: a child that still holds the
-                // output pipe is still part of the command.
-                WaitForOutputClose = true
-            };
-            BoundedProcessResult processResult = await BoundedProcessRunner.RunAsync(run, cancellationToken).ConfigureAwait(false);
-            if (processResult.Cancelled)
+                if (AdmitCommandAsync == null)
+                    return Failure(toolCallId, "suite_lease_guard_unavailable", "The trusted command admission boundary is unavailable.");
+                try
+                {
+                    admission = await AdmitCommandAsync(request.Command!, runDirectory, timeoutSeconds, cancellationToken).ConfigureAwait(false);
+                    if (admission == null)
+                        return Failure(toolCallId, "suite_lease_not_granted", "No active command admission pin was returned.");
+                }
+                catch (InvalidOperationException ex) when (ex.Message.StartsWith("suite_lease_", StringComparison.Ordinal))
+                { return Failure(toolCallId, ex.Message, "Command refused before process start: " + ex.Message); }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                catch (Exception)
+                { return Failure(toolCallId, "suite_lease_guard_unavailable", "Trusted command admission could not be verified; no process started."); }
+            }
+            using (ManagedCommandAdmission commandScope = new ManagedCommandAdmission(admission))
+            {
+                ProcessStartInfo startInfo = BuildStartInfo(request.Command!, runDirectory);
+                if (admission is ITrustedCommandEnvironment trustedEnvironment)
+                {
+                    foreach (KeyValuePair<string, string> variable in trustedEnvironment.Environment)
+                        startInfo.Environment[variable.Key] = variable.Value;
+                }
+                // The workspace profile cannot opt a captain child back into CLI telemetry.
+                startInfo.Environment[BuildServerEnvironment.TelemetryOptOutVariable] = "1";
+                BoundedProcessRequest run = new BoundedProcessRequest(startInfo, TimeSpan.FromSeconds(timeoutSeconds))
+                {
+                    OutputLimitBytes = outputLimit,
+                    CombineOutput = true,
+                    OwnProcessGroup = true,
+                    // The command ends when the shell has exited AND its output is closed: a child that still holds the
+                    // output pipe is still part of the command.
+                    WaitForOutputClose = true
+                };
+                commandScope.Starting(startInfo);
+                BoundedProcessResult processResult = await BoundedProcessRunner.RunAsync(run, cancellationToken).ConfigureAwait(false);
+                bool cleanupProven = commandScope.Complete(processResult);
+                if (processResult.Cancelled)
                 return ToolExecution.Cancelled(toolCallId, cancellationToken);
 
-            bool timedOut = processResult.TimedOut;
-            int? exitCode = timedOut ? null : processResult.ExitCode;
-            string error = timedOut ? "timed_out" : (exitCode == 0 ? String.Empty : "nonzero_exit");
-            string rendered = processResult.StandardOutput;
-            ToolOutputPruneResult prune = ToolOutputRetention.Prune(request.Command, rendered);
-            string kept = prune.Output;
-            string? archive = null;
-            long omitted = processResult.StandardOutputOmittedBytes;
-            if (prune.Pruned)
-            {
-                archive = TryArchive(workingDirectory, toolCallId, rendered);
-                if (archive == null)
+                bool timedOut = processResult.TimedOut;
+                int? exitCode = timedOut ? null : processResult.ExitCode;
+                string error = !cleanupProven ? "suite_lease_descendant_cleanup_unproven:" + commandScope.Id
+                    : timedOut ? "timed_out" : (exitCode == 0 ? String.Empty : "nonzero_exit");
+                string rendered = processResult.StandardOutput;
+                ToolOutputPruneResult prune = ToolOutputRetention.Prune(request.Command, rendered);
+                string kept = prune.Output;
+                string? archive = null;
+                long omitted = processResult.StandardOutputOmittedBytes;
+                if (prune.Pruned)
                 {
-                    // A prune whose archive cannot be written leaves the original: the captain can
-                    // still read every line, and a hole it cannot recover is worse than a large log.
-                    kept = rendered;
-                    prune = ToolOutputPruneResult.Unchanged(rendered, "archive_failed");
+                    archive = TryArchive(workingDirectory, toolCallId, rendered);
+                    if (archive == null)
+                    {
+                        // A prune whose archive cannot be written leaves the original: the captain can
+                        // still read every line, and a hole it cannot recover is worse than a large log.
+                        kept = rendered;
+                        prune = ToolOutputPruneResult.Unchanged(rendered, "archive_failed");
+                    }
+                    else
+                    {
+                        omitted += Encoding.UTF8.GetByteCount(rendered) - Encoding.UTF8.GetByteCount(kept);
+                    }
                 }
-                else
+
+                RunCommandResult result = new RunCommandResult
                 {
-                    omitted += Encoding.UTF8.GetByteCount(rendered) - Encoding.UTF8.GetByteCount(kept);
-                }
+                    ExitCode = exitCode,
+                    TimedOut = timedOut,
+                    DurationMs = (long)processResult.Duration.TotalMilliseconds,
+                    Truncated = processResult.StandardOutputTruncated || prune.Pruned,
+                    Pruned = prune.Pruned,
+                    OmittedBytes = omitted,
+                    OutputArchive = archive,
+                    Output = kept,
+                    Error = String.IsNullOrEmpty(error) ? null : error
+                };
+
+                return new ToolResult
+                {
+                    ToolCallId = toolCallId,
+                    Success = String.IsNullOrEmpty(error),
+                    Content = JsonSerializer.Serialize(result)
+                };
             }
-
-            RunCommandResult result = new RunCommandResult
-            {
-                ExitCode = exitCode,
-                TimedOut = timedOut,
-                DurationMs = (long)processResult.Duration.TotalMilliseconds,
-                Truncated = processResult.StandardOutputTruncated || prune.Pruned,
-                Pruned = prune.Pruned,
-                OmittedBytes = omitted,
-                OutputArchive = archive,
-                Output = kept,
-                Error = String.IsNullOrEmpty(error) ? null : error
-            };
-
-            return new ToolResult
-            {
-                ToolCallId = toolCallId,
-                Success = String.IsNullOrEmpty(error),
-                Content = JsonSerializer.Serialize(result)
-            };
         }
 
         /// <summary>

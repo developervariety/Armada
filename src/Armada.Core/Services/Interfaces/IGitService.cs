@@ -814,6 +814,14 @@ namespace Armada.Core.Services.Interfaces
         /// <returns>True if the PR has been merged.</returns>
         Task<bool> IsPrMergedAsync(string workingDirectory, string prUrl, CancellationToken token = default);
 
+        /// <summary>Read provider-backed PR merge identity without deriving evidence from a merged boolean.</summary>
+        /// <param name="workingDirectory">Owned repository context for the provider CLI.</param>
+        /// <param name="prUrl">Canonical request URL.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>Complete provider evidence, or null when unsupported or unavailable.</returns>
+        Task<PullRequestMergeEvidence?> ReadPullRequestMergeEvidenceAsync(string workingDirectory, string prUrl, CancellationToken token = default)
+            => Task.FromResult<PullRequestMergeEvidence?>(null);
+
         /// <summary>
         /// Whether a repo-relative path is tracked by git (committed to the index). Used to decide
         /// where the generated mission instructions may live: a tracked root instruction file such

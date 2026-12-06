@@ -33,6 +33,9 @@ namespace Armada.Runtimes.Harbor
                 throw Failure("workspace_request_too_large", "The workspace text input exceeds its size limit.");
             if (!String.IsNullOrEmpty(request.BytesBase64) && request.BytesBase64.Length > ((MaximumRequestTextBytes + 2) / 3) * 4)
                 throw Failure("workspace_request_too_large", "The workspace byte input exceeds its size limit.");
+            if ((request.Operation == HarborWorkspaceOperationEnum.PrepareGeneratedArtifacts) != (request.GeneratedArtifacts != null)
+                || (request.GeneratedArtifacts != null && !request.GeneratedArtifacts.IsValid()))
+                throw Failure("generated_request_invalid", "The regeneration payload does not match its bounded typed operation.");
             if ((request.Operation == HarborWorkspaceOperationEnum.ReadVerificationOutput) != (request.VerificationOutput != null))
                 throw Failure("workspace_request_invalid", "Verification output fields do not match the requested operation.");
         }

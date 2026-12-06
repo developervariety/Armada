@@ -41,6 +41,81 @@ namespace Test.Shared.Suites.Services
         {
             List<TestCaseDescriptor> cases = new List<TestCaseDescriptor>();
 
+            cases.Add(CaseAsync("managed_launch_commit_uses_exact_provider_roundtrip_identity", "Managed launch commits the actual provider timestamp and process identity", TestTags.Positive, async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    await EnsureTenantAndUserAsync(testDb, "ten_managed_roundtrip", "usr_managed_roundtrip").ConfigureAwait(false);
+                    Vessel vessel = await testDb.Driver.Vessels.CreateAsync(new Vessel("Managed roundtrip", "https://example.invalid/roundtrip.git")
+                    { TenantId = "ten_managed_roundtrip", UserId = "usr_managed_roundtrip" }).ConfigureAwait(false);
+                    Captain captain = await testDb.Driver.Captains.CreateAsync(new Captain("Managed roundtrip", AgentRuntimeEnum.ClaudeCode)
+                    { TenantId = vessel.TenantId, UserId = vessel.UserId, State = CaptainStateEnum.Working }).ConfigureAwait(false);
+                    Dock dock = await testDb.Driver.Docks.CreateAsync(new Dock(vessel.Id) { TenantId = vessel.TenantId, UserId = vessel.UserId,
+                        CaptainId = captain.Id, WorktreePath = "/fixture/managed-roundtrip" }).ConfigureAwait(false);
+                    Mission mission = await testDb.Driver.Missions.CreateAsync(new Mission("Managed roundtrip")
+                    { TenantId = vessel.TenantId, UserId = vessel.UserId, VesselId = vessel.Id, CaptainId = captain.Id,
+                        DockId = dock.Id, Status = MissionStatusEnum.Assigned }).ConfigureAwait(false);
+                    captain.CurrentMissionId = mission.Id; captain.CurrentDockId = dock.Id;
+                    await testDb.Driver.Captains.UpdateAsync(captain).ConfigureAwait(false);
+                    Type? owner = typeof(MissionService).Assembly.GetType("Armada.Core.Services.CaptainSuiteCommandLaunch");
+                    AssertNotNull(owner, "A managed assignment must have a committed launch owner.");
+                    object prepared = owner!.GetMethod("Prepare")!.Invoke(null, new object[] { testDb.Driver, mission, captain, dock })!;
+                    Task<Mission> waiting = (Task<Mission>)prepared.GetType().GetMethod("WaitAsync")!.Invoke(prepared, new object[] { CancellationToken.None })!;
+                    AssertFalse(waiting.IsCompleted, "A prepared identity is not assignment authority.");
+                    int processId = Armada.Core.ProcessSupervisor.AllocateSyntheticProcessId();
+                    mission.StartedUtc = new DateTime(638000000000000007, DateTimeKind.Utc);
+                    mission.ProcessId = processId; mission.ProcessStartedUtc = new DateTime(638000000000000019, DateTimeKind.Utc);
+                    mission.Status = MissionStatusEnum.InProgress;
+                    await testDb.Driver.Missions.UpdateAsync(mission).ConfigureAwait(false);
+                    captain.ProcessId = processId; captain.ProcessStartedUtc = mission.ProcessStartedUtc;
+                    await testDb.Driver.Captains.UpdateAsync(captain).ConfigureAwait(false);
+                    Mission stored = (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!;
+                    await ((Task)owner.GetMethod("CommitAsync")!.Invoke(null, new object[] { testDb.Driver, mission.Id, processId, CancellationToken.None })!).ConfigureAwait(false);
+                    Mission committed = await waiting.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                    AssertEqual(stored.StartedUtc, committed.StartedUtc, "No in-memory 100 ns timestamp is used as provider authority.");
+                    AssertEqual(stored.ProcessStartedUtc, committed.ProcessStartedUtc); AssertEqual(stored.ProcessId, committed.ProcessId);
+                    string identity = (string)prepared.GetType().GetProperty("Id")!.GetValue(prepared)!;
+                    ArmadaEvent? receipt = await testDb.Driver.Events.ReadAsync(identity).ConfigureAwait(false);
+                    AssertNotNull(receipt); AssertEqual("captain.managed_launch_committed", receipt!.EventType);
+                    AssertEqual(identity, (string?)owner.GetMethod("GetCommittedId")!.Invoke(null, new object[] { testDb.Driver, stored }));
+                    stored.ProcessId = processId - 1;
+                    AssertTrue(owner.GetMethod("GetCommittedId")!.Invoke(null, new object[] { testDb.Driver, stored }) == null,
+                        "A changed process cannot inherit the committed launch identity.");
+                }
+            }));
+
+            cases.Add(CaseAsync("declared_resource_admission_roundtrips_and_normalizes_all_provider_rows", "Declared admission persists through shared provider owner", TestTags.Positive, async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    await EnsureTenantAndUserAsync(testDb, "ten_admission_storage", "usr_admission_storage").ConfigureAwait(false);
+                    WorkflowProfile profile = new WorkflowProfile { Name = "Native resource admission", TenantId = "ten_admission_storage", UserId = "usr_admission_storage",
+                        BuildCommand = "printf build", ResourceAdmission = new ProfileResourceAdmissionDeclaration
+                        { ResourceKeys = new List<string> { "resource-b", "resource-a" }, WaitTimeoutSeconds = 17 } };
+                    await testDb.Driver.WorkflowProfiles.CreateAsync(profile).ConfigureAwait(false);
+                    WorkflowProfile? stored = await testDb.Driver.WorkflowProfiles.ReadAsync(profile.Id).ConfigureAwait(false);
+                    AssertNotNull(stored!.ResourceAdmission, "Declaration survives provider persistence");
+                    AssertEqual("resource-a", stored.ResourceAdmission!.ResourceKeys[0]);
+                    AssertEqual(17, stored.ResourceAdmission.WaitTimeoutSeconds);
+                    stored.ResourceAdmission.WaitTimeoutSeconds = 23;
+                    await testDb.Driver.WorkflowProfiles.UpdateAsync(stored).ConfigureAwait(false);
+                    AssertEqual(23, (await testDb.Driver.WorkflowProfiles.ReadAsync(profile.Id).ConfigureAwait(false))!.ResourceAdmission!.WaitTimeoutSeconds);
+                    WorkflowProfileService service = new WorkflowProfileService(testDb.Driver, CreateLogging());
+                    AuthContext owner = AuthContext.Authenticated("ten_admission_storage", "usr_admission_storage", true, true, "UnitTest");
+                    RecordWriteResult<WorkflowProfile> legacyEditor = await service.ReplaceAsync(owner, profile.Id,
+                    new WorkflowProfile { Name = profile.Name, BuildCommand = "printf build" }).ConfigureAwait(false);
+                    AssertTrue(legacyEditor.Succeeded, legacyEditor.Message ?? "Older editor write succeeds");
+                    AssertNotNull((await testDb.Driver.WorkflowProfiles.ReadAsync(profile.Id).ConfigureAwait(false))!.ResourceAdmission,
+                    "An older editor omitting this new field cannot silently clear the lock contract");
+                    RecordWriteResult<WorkflowProfile> cleared = await service.ReplaceAsync(owner, profile.Id,
+                    new WorkflowProfile { Name = profile.Name, BuildCommand = "printf build", ResourceAdmission = null }).ConfigureAwait(false);
+                    AssertTrue(cleared.Succeeded);
+                    AssertTrue((await testDb.Driver.WorkflowProfiles.ReadAsync(profile.Id).ConfigureAwait(false))!.ResourceAdmission == null,
+                    "Explicit null removes the declaration through the supported operator owner");
+                }
+            }));
+
+
             cases.Add(CaseAsync("validate_async_rejects_workflow_profile_with_no_commands", "ValidateAsync rejects workflow profile with no commands", TestTags.Negative, async () =>
             {
                 using TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false);
@@ -1019,7 +1094,21 @@ namespace Test.Shared.Suites.Services
                             AssertTrue((run.DurationMs ?? 0) >= row.MinimumDurationMs,
                                 "The final run duration must include its isolated retry, not only the first failed command.");
                             CheckRun? stored = await testDb.Driver.CheckRuns.ReadAsync(run.Id).ConfigureAwait(false);
-                            AssertEqual(run.CompletedUtc, stored?.CompletedUtc, "The stored completion is after the retry.");
+                            CheckRun completionControl = await testDb.Driver.CheckRuns.CreateAsync(new CheckRun
+                            {
+                                TenantId = run.TenantId, UserId = run.UserId, VesselId = run.VesselId,
+                                Type = run.Type, Source = run.Source, Status = run.Status,
+                                Label = "Exact provider completion roundtrip control",
+                                StartedUtc = run.StartedUtc, CompletedUtc = run.CompletedUtc, DurationMs = run.DurationMs
+                            }).ConfigureAwait(false);
+                            CheckRun? persistedControl = await testDb.Driver.CheckRuns.ReadAsync(completionControl.Id).ConfigureAwait(false);
+                            AssertTrue(persistedControl?.CompletedUtc != null && stored?.CompletedUtc != null,
+                                "Both real provider rows retain completion timestamps.");
+                            AssertEqual(persistedControl!.CompletedUtc, stored!.CompletedUtc,
+                                "The stored completion equals the actual provider roundtrip of the final retry completion, not a guessed precision tolerance.");
+                            AssertTrue(stored.StartedUtc.HasValue
+                                && (stored.CompletedUtc!.Value - stored.StartedUtc.Value).TotalMilliseconds >= row.MinimumDurationMs,
+                                "The persisted completion remains after the isolated retry work.");
                             AssertEqual(run.DurationMs, stored?.DurationMs, "The stored duration includes the retry.");
                         }
                         if (row.Expected == CheckRunStatusEnum.Passed)

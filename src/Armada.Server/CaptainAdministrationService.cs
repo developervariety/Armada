@@ -180,6 +180,8 @@ namespace Armada.Server
             {
                 try
                 {
+                    if (captain.ProcessId.HasValue && StopProcess != null)
+                        await StopProcess(captain).ConfigureAwait(false);
                     await RecallForOperatorStopAsync(captain, context, token).ConfigureAwait(false);
                     result.CaptainsStopped++;
                 }

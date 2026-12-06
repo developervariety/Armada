@@ -1509,11 +1509,13 @@ namespace Armada.Core.Services
                     mission.LastUpdateUtc = DateTime.UtcNow;
                     if (!await WriteAssignmentAsync(mission, MissionStatusEnum.Assigned, token).ConfigureAwait(false))
                     {
+                        CaptainSuiteCommandLaunch.Fail(_Database, mission.Id);
                         // The mission was cancelled or otherwise changed while the agent launched: stop that agent rather than
                         // leave it working on a mission nobody wants.
                         await _Captains.RecallAsync(captain.Id, token: token).ConfigureAwait(false);
                         return false;
                     }
+                    await CaptainSuiteCommandLaunch.CommitAsync(_Database, mission.Id, processId, token).ConfigureAwait(false);
                     _Logging.Info(_Header + "mission " + mission.Id + " assignment state -> " + mission.AssignmentState);
                     await MissionAttemptFactRecorder.RecordAsync(_Database, mission, MissionAttemptFactTypeEnum.AttemptStarted, null, _Logging, token).ConfigureAwait(false);
 
@@ -1521,6 +1523,7 @@ namespace Armada.Core.Services
                 }
                 catch (Exception ex)
                 {
+                    CaptainSuiteCommandLaunch.Fail(_Database, mission.Id);
                     bool promptBudgetExceeded = ex is InvalidOperationException
                         && ex.Message.StartsWith("prompt_budget_exceeded:", StringComparison.Ordinal);
                     bool capacityWait = ex is HarborLaunchException harborFailure
@@ -4214,7 +4217,12 @@ namespace Armada.Core.Services
                 Mission? afterLanding = await _Database.Missions.ReadAsync(mission.Id, token).ConfigureAwait(false);
                 if (afterLanding != null)
                 {
-                    if (afterLanding.Status == MissionStatusEnum.Pending && GeneratedArtifactReviewRule.IsAwaitingApproval(afterLanding)) return;
+                    if (afterLanding.Status == MissionStatusEnum.Pending && GeneratedArtifactReviewRule.IsAwaitingApproval(afterLanding))
+                    {
+                        CaptainSuiteLeaseRegistry.CaptureRelease(mission.Id)();
+                        await CaptainSuiteCommandLease.EndMissionAsync(_Database, mission.Id, token).ConfigureAwait(false);
+                        return;
+                    }
                     await ReapTerminalMissionBranchAsync(afterLanding, token).ConfigureAwait(false);
                 }
             }
@@ -4248,6 +4256,7 @@ namespace Armada.Core.Services
             await _Database.Signals.CreateAsync(signal, token).ConfigureAwait(false);
 
             CaptainSuiteLeaseRegistry.ReleaseForMission(mission.Id);
+            await CaptainSuiteCommandLease.EndMissionAsync(_Database, mission.Id, token).ConfigureAwait(false);
 
             // Release the captain to idle only AFTER the handoff and dock reclaim are done,
             // and only if the captain is still assigned to this mission. Orphan recovery can
@@ -4703,7 +4712,7 @@ namespace Armada.Core.Services
                 content += "\n";
             }
 
-            content += ledger.Track("mission.required_checks", await BuildRequiredChecksBriefAsync(mission, vessel, token).ConfigureAwait(false));
+            content += ledger.Track("mission.required_checks", await BuildRequiredChecksBriefAsync(mission, vessel, token, worktreePath).ConfigureAwait(false));
             content += "\n";
 
             // An Architect writes each mission's file list, so it is told which files the required checks read;
@@ -13270,6 +13279,10 @@ namespace Armada.Core.Services
 
             try
             {
+                try { await RecordOriginalStageBaseAsync(mission, commit!.Trim(), token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception ex)
+                { _Logging.Warn(_Header + "original stage base unavailable for operator rerun: " + ex.GetType().Name); }
                 await MissionStageStartCommitResolver.WriteStageStartRecordAsync(_Settings.LogDirectory, mission.Id, commit!.Trim(), token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)

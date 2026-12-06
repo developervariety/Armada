@@ -90,6 +90,22 @@ namespace Armada.Runtimes
         /// </summary>
         public bool CommandToolEnabled { get; set; } = false;
 
+        /// <summary>Opt-in trusted command admission; unsupported launch routes must refuse this requirement.</summary>
+        public bool RequireCommandLease { get; set; }
+
+        /// <summary>Trusted assignment-commit barrier, awaited before model calls and MCP/tool setup.</summary>
+        public Func<CancellationToken, Task>? BeforeRunAsync { get; set; }
+
+        /// <summary>Trusted notification after this loop, its tools and its synthetic registration have ended.</summary>
+        public Action? AfterRun { get; set; }
+
+        /// <summary>Await exact stopped-launch resource cleanup before publishing the exit callback.</summary>
+        public Func<Task>? AfterRunAsync { get; set; }
+
+        /// <summary>Server-supplied host-slot admission, never model output or tool arguments.</summary>
+        public Func<string, string, int, CancellationToken, Task<IDisposable>>? AdmitCommandAsync { get; set; }
+
+
         #endregion
 
         #region Private-Members
@@ -110,7 +126,13 @@ namespace Armada.Runtimes
         /// The pairing stays; only the body shrinks.</summary>
         internal const int TruncatedHeadChars = 300;
 
-        private static readonly ConcurrentDictionary<int, CancellationTokenSource> _Running = new ConcurrentDictionary<int, CancellationTokenSource>();
+        private sealed class TrackedRun
+        {
+            internal CancellationTokenSource Cancellation = null!;
+            internal readonly TaskCompletionSource<bool> Stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        private static readonly ConcurrentDictionary<int, TrackedRun> _Running = new();
 
         private readonly ModelEndpoint _Endpoint;
         private readonly LoggingModule _Logging;
@@ -175,10 +197,10 @@ namespace Armada.Runtimes
         /// <returns>True when a tracked run received the cancellation request.</returns>
         public static bool CancelTracked(int processId)
         {
-            if (!_Running.TryGetValue(processId, out CancellationTokenSource? cts)) return false;
+            if (!_Running.TryGetValue(processId, out TrackedRun? run)) return false;
             try
             {
-                cts.Cancel();
+                run.Cancellation.Cancel();
                 return true;
             }
             catch (ObjectDisposedException)
@@ -205,7 +227,8 @@ namespace Armada.Runtimes
 
             int processId = ProcessSupervisor.AllocateSyntheticProcessId();
             CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(token);
-            _Running[processId] = cts;
+            TrackedRun run = new() { Cancellation = cts };
+            _Running[processId] = run;
 
             try
             {
@@ -215,9 +238,10 @@ namespace Armada.Runtimes
             }
             catch
             {
-                _Running.TryRemove(processId, out CancellationTokenSource? removed);
+                _Running.TryRemove(new KeyValuePair<int, TrackedRun>(processId, run));
                 ProcessSupervisor.UnregisterSyntheticProcess(processId);
-                try { removed?.Dispose(); } catch { }
+                run.Stopped.TrySetResult(true);
+                try { cts.Dispose(); } catch { }
                 CloseLog();
                 throw;
             }
@@ -225,7 +249,12 @@ namespace Armada.Runtimes
             // Run the loop in the background so StartAsync returns the pid promptly, mirroring a process launch.
             CallerMcpToolAccess? mcpAccess = McpToolAccess;
             bool commandToolEnabled = CommandToolEnabled;
-            _ = Task.Run(() => RunLoopAsync(processId, workingDirectory, prompt, model, finalMessageFilePath, mcpAccess, commandToolEnabled, cts));
+            bool requireCommandLease = RequireCommandLease;
+            Func<string, string, int, CancellationToken, Task<IDisposable>>? admitCommandAsync = AdmitCommandAsync;
+            Func<CancellationToken, Task>? beforeRunAsync = BeforeRunAsync;
+            Action? afterRun = AfterRun;
+            Func<Task>? afterRunAsync = AfterRunAsync;
+            _ = Task.Run(() => RunLoopAsync(processId, workingDirectory, prompt, model, finalMessageFilePath, mcpAccess, commandToolEnabled, requireCommandLease, admitCommandAsync, beforeRunAsync, afterRun, afterRunAsync, cts));
 
             return Task.FromResult(processId);
         }
@@ -264,25 +293,18 @@ namespace Armada.Runtimes
         }
 
         /// <inheritdoc />
-        public Task<AgentStopResult> StopAsync(int processId, CancellationToken token = default)
-        {
-            if (!_Running.TryGetValue(processId, out CancellationTokenSource? cts))
-                return Task.FromResult(AgentStopResult.NotRunning());
+        public Task<AgentStopResult> StopAsync(int processId, CancellationToken token = default) => StopTrackedAsync(processId, token);
 
-            try
-            {
-                cts.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-                // The loop finished and disposed its source between the lookup and the cancel.
-                return Task.FromResult(AgentStopResult.NotRunning());
-            }
-            catch (AggregateException)
-            {
-                // A cancellation callback threw after the cancellation was requested; the loop is still stopping.
-            }
-            return Task.FromResult(AgentStopResult.Stopped());
+        /// <summary>Cancel and await the same tracked run regardless of which runtime instance requests stop.</summary>
+        public static async Task<AgentStopResult> StopTrackedAsync(int processId, CancellationToken token = default)
+        {
+            if (!_Running.TryGetValue(processId, out TrackedRun? run)) return AgentStopResult.NotRunning();
+            try { run.Cancellation.Cancel(); }
+            catch (ObjectDisposedException) { }
+            catch (AggregateException) { }
+            try { await run.Stopped.Task.WaitAsync(TimeSpan.FromSeconds(5), token).ConfigureAwait(false); }
+            catch (TimeoutException) { return AgentStopResult.Refused("managed_loop_stop_unconfirmed", "Cancellation was requested, but the managed loop has not stopped."); }
+            return AgentStopResult.Stopped();
         }
 
         /// <inheritdoc />
@@ -303,6 +325,11 @@ namespace Armada.Runtimes
             string? finalMessageFilePath,
             CallerMcpToolAccess? mcpAccess,
             bool commandToolEnabled,
+            bool requireCommandLease,
+            Func<string, string, int, CancellationToken, Task<IDisposable>>? admitCommandAsync,
+            Func<CancellationToken, Task>? beforeRunAsync,
+            Action? afterRun,
+            Func<Task>? afterRunAsync,
             CancellationTokenSource cts)
         {
             int exitCode = 0;
@@ -312,13 +339,14 @@ namespace Armada.Runtimes
 
             try
             {
+                if (beforeRunAsync != null) await beforeRunAsync(token).ConfigureAwait(false);
                 using CompletionClientBase client = _ClientFactory(_Endpoint, _Logging);
                 string? effectiveModel = String.IsNullOrWhiteSpace(model) ? _Endpoint.Model : model;
                 if (!String.IsNullOrWhiteSpace(effectiveModel)) client.Model = effectiveModel;
                 if (_LaunchOptions.MaxTokens.HasValue) client.MaxTokens = _LaunchOptions.MaxTokens.Value;
 
                 TaskPlan taskPlan = new TaskPlan();
-                BuiltInToolRegistry registry = new BuiltInToolRegistry(taskPlan, commandToolEnabled);
+                BuiltInToolRegistry registry = new BuiltInToolRegistry(taskPlan, commandToolEnabled, requireCommandLease, admitCommandAsync);
                 List<PolyToolDefinition> tools = BuildToolDefinitions(registry);
                 FilterOfferedTools(registry, tools);
 
@@ -480,10 +508,14 @@ namespace Armada.Runtimes
                 CloseLog();
                 try { _TransportClient?.Dispose(); } catch { }
                 _TransportClient = null;
-                _Running.TryRemove(processId, out CancellationTokenSource? _);
                 ProcessSupervisor.UnregisterSyntheticProcess(processId);
                 try { cts.Dispose(); } catch { }
+                try { afterRun?.Invoke(); } catch { }
+                if (_Running.TryGetValue(processId, out TrackedRun? stoppedRun)) stoppedRun.Stopped.TrySetResult(true);
+                try { if (afterRunAsync != null) await afterRunAsync().ConfigureAwait(false); }
+                catch (Exception ex) { _Logging.Warn("managed_stopped_lease_cleanup_pending: " + ex.GetType().Name); }
                 RaiseProcessExited(processId, exitCode);
+                if (stoppedRun != null) _Running.TryRemove(new KeyValuePair<int, TrackedRun>(processId, stoppedRun));
             }
         }
 

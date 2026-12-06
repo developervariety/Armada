@@ -25,6 +25,48 @@ namespace Armada.Test.Runtimes.Suites
         /// <inheritdoc />
         protected override async Task RunTestsAsync()
         {
+            await RunTest("Trusted lease refusal prevents the shell process, including focused/custom commands", async () =>
+            {
+                string workspace = NewWorkspace();
+                try
+                {
+                    foreach (string reason in new[] { "suite_lease_not_granted", "suite_lease_queued", "suite_lease_released", "suite_lease_wrong_owner_or_source", "suite_lease_missing_or_expired" })
+                    {
+                        RunCommandTool tool = new RunCommandTool();
+                        // Existing-type wire reflection lets this exact behavioral test compile on pre-feature source.
+                        typeof(RunCommandTool).GetProperty("RequireCommandLease")?.SetValue(tool, true);
+                        Func<string, string, int, CancellationToken, Task<IDisposable>> refuse = (_, _, _, _) =>
+                        Task.FromException<IDisposable>(new InvalidOperationException(reason));
+                        typeof(RunCommandTool).GetProperty("AdmitCommandAsync")?.SetValue(tool, refuse);
+                        ToolResult result = await tool.ExecuteAsync("lease-refused", JsonSerializer.Serialize(new
+                        { command = "echo started > process-started.txt", timeout_seconds = 10 }), workspace, CancellationToken.None).ConfigureAwait(false);
+                        AssertFalse(File.Exists(Path.Combine(workspace, "process-started.txt")), "No shell may start before trusted lease admission: " + reason);
+                        AssertFalse(result.Success);
+                        AssertContains(reason, result.Content, "The structured refusal must name its actual lease state.");
+                    }
+                }
+                finally { Directory.Delete(workspace, true); }
+            });
+
+            await RunTest("Trusted command pin lives until the real process exit and preserves nonzero exit", async () =>
+            {
+                string workspace = NewWorkspace();
+                try
+                {
+                    RunCommandTool tool = new RunCommandTool();
+                    CommandTestPin pin = new CommandTestPin();
+                    typeof(RunCommandTool).GetProperty("RequireCommandLease")?.SetValue(tool, true);
+                    Func<string, string, int, CancellationToken, Task<IDisposable>> allow = (_, _, _, _) => Task.FromResult<IDisposable>(pin);
+                    typeof(RunCommandTool).GetProperty("AdmitCommandAsync")?.SetValue(tool, allow);
+                    ToolResult result = await tool.ExecuteAsync("lease-valid", JsonSerializer.Serialize(new
+                    { command = "echo admitted; exit 7", timeout_seconds = 10 }), workspace, CancellationToken.None).ConfigureAwait(false);
+                    RunResult body = JsonSerializer.Deserialize<RunResult>(result.Content)!;
+                    AssertEqual(7, body.ExitCode ?? -1, "The real child exit is not converted to success.");
+                    AssertTrue(pin.Disposed, "The host-slot pin is disposed after the bounded process completes.");
+                }
+                finally { Directory.Delete(workspace, true); }
+            });
+
             await RunTest("A command runs in the workspace and returns its exit code and output", async () =>
             {
                 string workspace = NewWorkspace();
@@ -324,6 +366,12 @@ namespace Armada.Test.Runtimes.Suites
                 AssertEqual(ToolMutationKind.Mutating, missionRegistry.GetMutationKind("run_command"), "it is declared mutating");
                 return Task.CompletedTask;
             });
+        }
+
+        private sealed class CommandTestPin : IDisposable
+        {
+            public bool Disposed { get; private set; }
+            public void Dispose() { Disposed = true; }
         }
 
         private static string NewWorkspace()

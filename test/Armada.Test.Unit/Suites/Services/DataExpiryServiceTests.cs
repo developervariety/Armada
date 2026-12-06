@@ -16,6 +16,31 @@ namespace Armada.Test.Unit.Suites.Services
 
         protected override async Task RunTestsAsync()
         {
+            await RunTest("Durable execution and review authority survives generic event expiry", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    DateTime expired = DateTime.UtcNow.AddDays(-60);
+                    ArmadaEvent intent = await testDb.Driver.Events.CreateAsync(new ArmadaEvent
+                    { EventType = "mission.produced_review.intent", EntityType = "mission", EntityId = "msn_retained", CreatedUtc = expired }).ConfigureAwait(false);
+                    ArmadaEvent receipt = await testDb.Driver.Events.CreateAsync(new ArmadaEvent
+                    { EventType = "mission.produced_review.committed", EntityType = "mission", EntityId = "msn_retained", CreatedUtc = expired }).ConfigureAwait(false);
+                    List<ArmadaEvent> executionFences = new List<ArmadaEvent>();
+                    foreach (string eventType in new[] { "workflow_profile.admission_root", "mission.original_stage_base", "captain.managed_launch_committed", "captain.suite_command_grant", "captain.suite_command_recovery_proof", "check_run.command_authority", "check_run.profile_armed" })
+                        executionFences.Add(await testDb.Driver.Events.CreateAsync(new ArmadaEvent
+                        { EventType = eventType, CreatedUtc = expired }).ConfigureAwait(false));
+                    ArmadaEvent ordinary = await testDb.Driver.Events.CreateAsync(new ArmadaEvent
+                    { EventType = "ordinary.expired", CreatedUtc = expired }).ConfigureAwait(false);
+                    LoggingModule logging = new LoggingModule(); logging.Settings.EnableConsole = false;
+                    await new DataExpiryService(logging, testDb.Driver, 30, 0).PurgeExpiredDataAsync().ConfigureAwait(false);
+                    AssertNotNull(await testDb.Driver.Events.ReadAsync(intent.Id).ConfigureAwait(false));
+                    AssertNotNull(await testDb.Driver.Events.ReadAsync(receipt.Id).ConfigureAwait(false));
+                    foreach (ArmadaEvent fence in executionFences)
+                        AssertNotNull(await testDb.Driver.Events.ReadAsync(fence.Id).ConfigureAwait(false), fence.EventType + " remains authority after generic event expiry.");
+                    AssertNull(await testDb.Driver.Events.ReadAsync(ordinary.Id).ConfigureAwait(false));
+                }
+            }).ConfigureAwait(false);
+
             await RunTest("PurgeExpiredDataAsync RemovesProductionFactsOlderThanTheirRetention", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())

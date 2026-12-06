@@ -26,7 +26,9 @@ namespace Armada.Core.Services
             if (HarborSettings == null || !HarborSettings.Enabled || HarborCheckouts == null)
                 return DefinitionOfDoneResult.Fail(label, -1, "harbor_owned_gate_unavailable: the checkout service is not enabled.", DefinitionOfDoneFailureClassEnum.Infra);
             Dictionary<string, string> environment = MergeCommandEnvironment(profile, overrides);
-            if (environment.Count > 0)
+            if (HasUnsupportedHarborGateEnvironment(profile?.EnvironmentVariables)
+                || HasUnsupportedHarborGateEnvironment(overrides)
+                || HasUnsupportedHarborGateEnvironment(environment))
                 return DefinitionOfDoneResult.Fail(label, -1, "harbor_owned_gate_profile_environment_unsupported", DefinitionOfDoneFailureClassEnum.Infra);
             Dock? dock = await _Database.Docks.ReadAsync(parsed.DockId, token).ConfigureAwait(false);
             GateSlot? slot = _GateSlot.Value;
@@ -133,6 +135,10 @@ namespace Armada.Core.Services
                 && milliseconds <= TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerMillisecond
                 ? TimeSpan.FromTicks(milliseconds * TimeSpan.TicksPerMillisecond)
                 : null;
+        }
+        private static bool HasUnsupportedHarborGateEnvironment(IReadOnlyDictionary<string, string>? environment)
+        {
+            return !HarborCommandEnvironmentPolicy.IsSupported(environment);
         }
     }
 }

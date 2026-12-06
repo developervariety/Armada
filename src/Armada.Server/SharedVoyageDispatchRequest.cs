@@ -10,6 +10,9 @@ namespace Armada.Server
     /// </summary>
     public sealed class SharedVoyageDispatchRequest
     {
+        /// <summary>Trusted server-only pipeline snapshot binding for alias stage creation; never bound from HTTP/MCP input.</summary>
+        internal string? ExpectedPipelineFingerprint { get; set; }
+
         /// <summary>Server-resolved source used to bind dispatch provenance.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         public string? ResolvedSourceCommit { get; set; }

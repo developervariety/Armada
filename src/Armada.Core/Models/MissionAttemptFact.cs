@@ -50,6 +50,12 @@ namespace Armada.Core.Models
         /// </summary>
         public string? ReasonCode { get; set; } = null;
 
+        /// <summary>Verified resulting target commit for a new Landed fact; null for historical or other facts.</summary>
+        public string? LandedCommitHash { get; set; } = null;
+
+        /// <summary>Target branch verified by the successful landing; null for historical or other facts.</summary>
+        public string? TargetBranch { get; set; } = null;
+
         /// <summary>UTC time the fact was recorded.</summary>
         public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
     }

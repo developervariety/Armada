@@ -225,6 +225,45 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertTrue(channel.AllVerificationKeysMatch, "the host receives the fixed Check unit-test key and exact command hash");
                     AssertFalse(File.Exists(localMarker), "repeated Harbor checks still do not run the local command");
 
+                    profile.EnvironmentVariables = new Dictionary<string, string>
+                    {
+                        [BuildServerEnvironment.TelemetryOptOutVariable] = "1"
+                    };
+                    await testDb.Driver.WorkflowProfiles.UpdateAsync(profile).ConfigureAwait(false);
+                    CheckRun protectedEnvironment = await checkRuns.RunAsync(auth, new CheckRunRequest
+                    {
+                        VesselId = vessel.Id, Type = CheckRunTypeEnum.UnitTest
+                    }).ConfigureAwait(false);
+                    AssertEqual(CheckRunStatusEnum.Passed, protectedEnvironment.Status, protectedEnvironment.Output);
+                    int acceptedVerificationCount = channel.VerificationCount;
+                    foreach (KeyValuePair<string, string> unsupported in new Dictionary<string, string>
+                    {
+                        [BuildServerEnvironment.TelemetryOptOutVariable] = "0",
+                        ["ARMADA_UNSUPPORTED_PROFILE_ENV"] = "probe"
+                    })
+                    {
+                        profile.EnvironmentVariables = new Dictionary<string, string> { [unsupported.Key] = unsupported.Value };
+                        await testDb.Driver.WorkflowProfiles.UpdateAsync(profile).ConfigureAwait(false);
+                        InvalidOperationException? refusedEnvironment = null;
+                        try
+                        {
+                            await checkRuns.RunAsync(auth, new CheckRunRequest
+                            {
+                                VesselId = vessel.Id, Type = CheckRunTypeEnum.UnitTest
+                            }).ConfigureAwait(false);
+                        }
+                        catch (InvalidOperationException ex)
+                        {
+                            refusedEnvironment = ex;
+                        }
+                        AssertTrue(refusedEnvironment != null, "unsupported profile variables must be refused before a Check run is created");
+                        AssertEqual("This workflow profile requires per-run environment values that the Harbor command contract does not send.",
+                            refusedEnvironment?.Message, "the real preflight refusal must identify unsupported environment delivery");
+                        AssertEqual(acceptedVerificationCount, channel.VerificationCount, "unsupported variables cannot reach the host command");
+                        AssertFalse(File.Exists(localMarker), "unsupported variables cannot cause local fallback");
+                    }
+                    profile.EnvironmentVariables = new Dictionary<string, string>();
+
                     profile.GateCommandTimeoutSeconds = 30;
                     profile.IsolatedTestRerunCommand = "echo isolated";
                     profile.ExpectedArtifacts = new List<string>();

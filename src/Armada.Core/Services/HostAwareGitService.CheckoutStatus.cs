@@ -11,6 +11,15 @@ namespace Armada.Core.Services
     public sealed partial class HostAwareGitService
     {
         /// <inheritdoc />
+        public Task<PullRequestMergeEvidence?> ReadPullRequestMergeEvidenceAsync(string workingDirectory, string prUrl, CancellationToken token = default)
+        {
+            if (!IsRemote(workingDirectory)) return _Local.ReadPullRequestMergeEvidenceAsync(workingDirectory, prUrl, token);
+            HarborGitOperationRequest request = NewRequest(HarborGitOperationEnum.ReadPullRequestMergeEvidence, workingDirectory);
+            request.PullRequestUrl = prUrl;
+            return SendValueAsync(workingDirectory, request, token, result => result.PullRequestMergeEvidence);
+        }
+
+        /// <inheritdoc />
         public Task<bool> IsPrMergedAsync(string workingDirectory, string prUrl, CancellationToken token = default)
         {
             if (!IsRemote(workingDirectory)) return _Local.IsPrMergedAsync(workingDirectory, prUrl, token);

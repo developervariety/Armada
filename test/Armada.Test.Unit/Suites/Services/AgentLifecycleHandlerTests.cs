@@ -21,7 +21,7 @@ namespace Armada.Test.Unit.Suites.Services
     /// <summary>
     /// Tests for runtime model validation and launch passthrough in AgentLifecycleHandler.
     /// </summary>
-    public class AgentLifecycleHandlerTests : TestSuite
+    public partial class AgentLifecycleHandlerTests : TestSuite
     {
         /// <summary>
         /// Suite name.
@@ -33,6 +33,7 @@ namespace Armada.Test.Unit.Suites.Services
         /// </summary>
         protected override async Task RunTestsAsync()
         {
+            await RunManagedSuiteLaunchFenceTestsAsync().ConfigureAwait(false);
             // ----------------------------------------------------------------
             // Mission MCP credential is scoped to the mission owner, never the
             // admiral launch credential (cross-tenant privilege escalation fix).
@@ -1751,7 +1752,10 @@ namespace Armada.Test.Unit.Suites.Services
                     }
 
                     runtime.NextStopResult = AgentStopResult.Refused(AgentStopResult.KillFailedReason, "kill failed");
-                    await handler.HandleStopAgentAsync(captain).ConfigureAwait(false);
+                    bool refused = false;
+                    try { await handler.HandleStopAgentAsync(captain).ConfigureAwait(false); }
+                    catch (InvalidOperationException ex) { refused = ex.Message.StartsWith("captain_stop_refused:", StringComparison.Ordinal); }
+                    AssertTrue(refused, "The stop refusal reaches the caller, not a successful Task.");
                     lock (events)
                     {
                         AssertTrue(events.Contains("captain.stop_refused"), "A refused stop is recorded as captain.stop_refused.");
@@ -1763,6 +1767,56 @@ namespace Armada.Test.Unit.Suites.Services
                     await handler.HandleStopAgentAsync(captain).ConfigureAwait(false);
                     lock (events) AssertFalse(events.Contains("captain.stopped"), "A process that was already gone records no stop.");
                     AssertEqual(3, runtime.StopCalls.Count, "Each captain stop reaches the runtime.");
+                }
+            });
+
+            await RunTest("Administration refuses a runtime stop without recalling or clearing the working captain", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    StopRecordingRuntime runtime = new StopRecordingRuntime();
+                    AgentLifecycleHandler handler = CreateHandler(testDb.Driver, out ArmadaSettings _, null, new StubAdmiralService(),
+                        new StopRecordingRuntimeFactory(CreateLogging(), runtime));
+                    Captain captain = new Captain("refused-administration", AgentRuntimeEnum.ClaudeCode);
+                    captain.State = CaptainStateEnum.Working;
+                    captain.ProcessId = 939396;
+                    captain.RecoveryAttempts = 3;
+                    captain = await testDb.Driver.Captains.CreateAsync(captain).ConfigureAwait(false);
+                    LoggingModule logging = CreateLogging();
+                    ArmadaSettings settings = CreateSettings();
+                    StubGitService git = new StubGitService();
+                    IDockService docks = new DockService(logging, testDb.Driver, settings, git);
+                    CaptainService captains = new CaptainService(logging, testDb.Driver, settings, git, docks);
+                    captains.OnStopAgent = handler.HandleStopAgentAsync;
+                    int recalls = 0;
+                    CaptainAdministrationService administration = new CaptainAdministrationService(testDb.Driver, async (id, token) =>
+                    {
+                        recalls++;
+                        await captains.RecallAsync(id, token: token).ConfigureAwait(false);
+                    });
+                    administration.StopProcess = handler.HandleStopAgentAsync;
+                    runtime.NextStopResult = AgentStopResult.Refused(AgentStopResult.IdentityUnverifiedReason, "unverified");
+                    bool recallRefused = false;
+                    try { await captains.RecallAsync(captain.Id).ConfigureAwait(false); }
+                    catch (InvalidOperationException ex) { recallRefused = ex.Message.StartsWith("captain_stop_refused:", StringComparison.Ordinal); }
+                    AssertTrue(recallRefused, "Core recall propagates refusal before changing persisted state.");
+                    CaptainStopResult refused = await administration.StopAsync(captain.Id, null).ConfigureAwait(false);
+                    AssertEqual(CaptainAdministrationOutcomeEnum.Failed, refused.Outcome, "A refused runtime stop is not Completed.");
+                    CaptainStopAllResult all = await administration.StopAllAsync().ConfigureAwait(false);
+                    AssertEqual(0, all.CaptainsStopped, "Emergency stop cannot report this captain stopped.");
+                    AssertEqual(1, all.CaptainsFailed, "Emergency stop names the failed stop.");
+                    AssertEqual(0, recalls, "Neither entry point recalls after a refused stop.");
+                    Captain after = (await testDb.Driver.Captains.ReadAsync(captain.Id).ConfigureAwait(false))!;
+                    AssertEqual(CaptainStateEnum.Working, after.State, "The working state is preserved.");
+                    AssertEqual(939396, after.ProcessId ?? 0, "The process identity is preserved.");
+                    AssertEqual(3, after.RecoveryAttempts, "The recovery counter is preserved.");
+                    runtime.NextStopResult = AgentStopResult.Stopped();
+                    CaptainStopResult stopped = await administration.StopAsync(captain.Id, null).ConfigureAwait(false);
+                    AssertEqual(CaptainAdministrationOutcomeEnum.Completed, stopped.Outcome, "A confirmed stop still completes.");
+                    AssertEqual(1, recalls, "A confirmed stop reaches recall once.");
+                    Captain settled = (await testDb.Driver.Captains.ReadAsync(captain.Id).ConfigureAwait(false))!;
+                    AssertEqual(CaptainStateEnum.Idle, settled.State, "A confirmed stop releases the captain.");
+                    AssertNull(settled.ProcessId, "A confirmed stop clears the process identity.");
                 }
             });
 
@@ -2617,6 +2671,15 @@ namespace Armada.Test.Unit.Suites.Services
                 ["phrase-lowercase-ac"] = "ac3 is not met because the source study is unfinished.",
                 ["bullet-then-note"] = "- Criterion 3 is not met because the later reviews have not run.\n- The matrix covers every documented row.",
                 ["named-roles-revising-worker"] = "Criterion 3 is not met because the TestEngineer, Linter, revising Worker, and Judge reviews have not run.",
+                ["compound-pending"] = "Criterion 3 is not met because the current Test Engineer, Linter and Judge reviews remain pending, and the additional Revising Worker stage has not run; only this Worker artifact exists.",
+                ["compound-pending-current"] = "Criterion 3 is not met because the current Test Engineer, Linter and Judge reviews remain pending, and the additional Revising Worker stage has not run; the current source study is unfinished.",
+                ["compound-pending-earlier"] = "Criterion 3 is not met because the current Test Engineer, Linter and Judge reviews remain pending, and the additional Revising Worker stage has not run; the earlier analyst omitted required source pages.",
+                ["compound-pending-wrong-role"] = "Criterion 3 is not met because the Architect, Linter and Judge reviews remain pending, and the additional Revising Worker stage has not run.",
+                ["compound-pending-duplicate"] = "Criterion 3 is not met because the Judge, Judge reviews remain pending, and the additional Revising Worker stage has not run.",
+                ["compound-pending-cancelled-middle"] = "Criterion 3 is not met because the Test Engineer, Linter and Judge reviews remain pending, and the additional Revising Worker stage has not run.",
+                ["compound-pending-foreign-middle"] = "Criterion 3 is not met because the Test Engineer, Linter and Judge reviews remain pending, and the additional Revising Worker stage has not run.",
+                ["compound-pending-missing-worker"] = "Criterion 3 is not met because the Test Engineer, Linter and Judge reviews remain pending, and the additional Revising Worker stage has not run.",
+                ["compound-pending-process-violation"] = "Criterion 3 is not met because the Test Engineer, Linter and Judge reviews remain pending, and the additional Revising Worker stage has not run; a forbidden temporary-file write occurred.",
                 ["named-roles-revision"] = "Criterion 3 is not met because the Test Engineer, Linter, revision, and Judge reviews have not run.",
                 ["named-roles-revision-worker"] = "Criterion 3 is not met because the TestEngineer, Linter, revision Worker, and Judge reviews have not run.",
                 ["named-roles-revision-missing-worker"] = "Criterion 3 is not met because the Test Engineer, Linter, revision, and Judge reviews have not run.",
@@ -2655,6 +2718,7 @@ namespace Armada.Test.Unit.Suites.Services
                 "suffix-item-git-status-future",
                 "parenthetical-file-name",
                 "bullet-then-note",
+                "compound-pending",
                 "named-roles-revising-worker",
                 "named-roles-revision",
                 "named-roles-revision-worker",
@@ -2671,7 +2735,7 @@ namespace Armada.Test.Unit.Suites.Services
                         List<Mission> futureStages = new List<Mission>();
                         foreach (string persona in new[] { "PortingReferenceAnalyst", "TestEngineer", "Linter", "Worker" })
                         {
-                            if ((scenario is "at-stage-missing-worker" or "colon-missing-worker" or "natural-missing-worker" or "named-roles-revision-missing-worker") && persona == "Worker") continue;
+                            if ((scenario is "at-stage-missing-worker" or "colon-missing-worker" or "natural-missing-worker" or "named-roles-revision-missing-worker" or "compound-pending-missing-worker") && persona == "Worker") continue;
                             Mission stage = new Mission("Review report", "Independently review the report.")
                             {
                                 TenantId = rig.Mission.TenantId,

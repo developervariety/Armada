@@ -20,6 +20,113 @@ namespace Armada.Test.Unit.Suites.Services
 
         protected override async Task RunTestsAsync()
         {
+            await RunTest("Qualification refuses missing or fewer than fifty independently verified labels", () =>
+            {
+                List<TypedDecisionVerifiedCase> cases = QualificationCases(49);
+                TypedDecisionQualificationReport result = QualifyCases(cases);
+                AssertFalse(result.Available);
+                AssertEqual(50, result.MinimumVerifiedLabels);
+                AssertEqual(1, result.MissingVerifiedLabels);
+                AssertEqual("verified_label_minimum_not_met", result.Reason);
+                result = TypedDecisionEvalRunner.Qualify("fixture", Array.Empty<TypedDecisionVerifiedCase>(), "", QualificationFreeze,
+                    Array.Empty<TypedDecisionPairedPrediction>(), 1);
+                AssertFalse(result.Available);
+                AssertFalse(result.RolloutApproved);
+                AssertFalse(result.TrialReadoutAvailable);
+                return Task.CompletedTask;
+            });
+
+            await RunTest("Qualification counts paired correctness calibration coverage and latency on the frozen held-out inputs", () =>
+            {
+                List<TypedDecisionVerifiedCase> cases = QualificationCases(52);
+                List<TypedDecisionPairedPrediction> predictions = QualificationPredictions(cases);
+                predictions[0].Local.Label = "wrong";
+                predictions[0].Local.Confidence = 0.9;
+                predictions[1].Local.Label = null;
+                predictions[1].Local.Confidence = null;
+                predictions[2].Teacher.Label = "wrong";
+                TypedDecisionQualificationReport report = TypedDecisionEvalRunner.Qualify("fixture", cases, TypedDecisionEvalRunner.QualificationManifestSha256(cases),
+                    QualificationFreeze, predictions);
+                AssertTrue(report.Available);
+                AssertFalse(report.MatchesTeacher, "A lower-coverage regression is not qualified.");
+                AssertEqual(48, report.Local!.Correct);
+                AssertEqual(1, report.Local.Incorrect);
+                AssertEqual(1, report.Local.Abstained);
+                AssertEqual(0.98, report.Local.Coverage);
+                AssertTrue(Math.Abs(report.Local.ExpectedCalibrationError!.Value - 0.9 / 49) < 0.000001);
+                AssertEqual(2.0, report.Local.MeanLatencyMilliseconds);
+                AssertEqual(1, report.PairedImprovements);
+                AssertEqual(2, report.PairedRegressions);
+                AssertEqual(2, report.DevelopmentCases);
+                AssertEqual(50, report.HeldOutCases);
+                AssertEqual(52, report.LabelCounts["yes"]);
+                AssertEqual(52, report.ErrorCategoryCounts["unclassified"], "Unknown error causes stay explicit, not invented.");
+                AssertFalse(report.RolloutApproved, "Even a comparison report has no activation authority.");
+                return Task.CompletedTask;
+            });
+
+            await RunTest("Qualification rejects teacher agreement as labels duplicate states and cross-split groups", () =>
+            {
+                foreach (string mode in new[] { "teacher", "repeat", "group", "question", "redactor", "receipt", "late-label", "duplicate-label", "error-category" })
+                {
+                    List<TypedDecisionVerifiedCase> cases = QualificationCases(52);
+                    if (mode == "teacher") cases[0].LabelSource = "model_agreement";
+                    if (mode == "repeat") cases[1].InputSha256 = cases[0].InputSha256;
+                    if (mode == "group") cases[2].GroupId = cases[0].GroupId;
+                    if (mode == "question") cases[0].QuestionSha256 = new string('b', 64);
+                    if (mode == "redactor") cases[0].RedactorVersion++;
+                    if (mode == "receipt") cases[0].OutcomeEvidence = "";
+                    if (mode == "duplicate-label") cases[1].LabelEventId = cases[0].LabelEventId;
+                    if (mode == "error-category") cases[0].ErrorCategory = "invented";
+                    if (mode == "late-label") cases[0].VerifiedUtc = QualificationFreeze.AddMinutes(1);
+                    TypedDecisionQualificationReport report = QualifyCases(cases);
+                    AssertFalse(report.Available, mode + " cannot become a measured accuracy claim.");
+                    AssertFalse(report.MatchesTeacher);
+                }
+                return Task.CompletedTask;
+            });
+
+            await RunTest("Qualification rejects changed membership unpaired inputs and invalid prediction measurements", () =>
+            {
+                foreach (string mode in new[] { "manifest", "state", "question", "missing", "duplicate", "before-freeze", "confidence", "latency", "model", "mixed-model" })
+                {
+                    List<TypedDecisionVerifiedCase> cases = QualificationCases(52);
+                    string manifest = TypedDecisionEvalRunner.QualificationManifestSha256(cases);
+                    List<TypedDecisionPairedPrediction> predictions = QualificationPredictions(cases);
+                    if (mode == "manifest") cases[0].Label = "changed-after-freeze";
+                    if (mode == "state") predictions[0].InputSha256 = new string('b', 64);
+                    if (mode == "question") predictions[0].QuestionSha256 = new string('b', 64);
+                    if (mode == "missing") predictions.RemoveAt(0);
+                    if (mode == "duplicate") predictions[1].CaseId = predictions[0].CaseId;
+                    if (mode == "before-freeze") predictions[0].EvaluatedUtc = QualificationFreeze;
+                    if (mode == "confidence") predictions[0].Local.Confidence = Double.NaN;
+                    if (mode == "latency") predictions[0].Local.LatencyMilliseconds = -1;
+                    if (mode == "model") predictions[0].Local.ModelId = "";
+                    if (mode == "mixed-model") predictions[0].Local.ModelId = "other-fixture-model";
+                    TypedDecisionQualificationReport report = TypedDecisionEvalRunner.Qualify("fixture", cases, manifest, QualificationFreeze, predictions);
+                    AssertFalse(report.Available, mode + " is refused.");
+                }
+                return Task.CompletedTask;
+            });
+
+            await RunTest("Qualification matches teacher only offline and never grants training rollout or trial completion", () =>
+            {
+                List<TypedDecisionVerifiedCase> cases = QualificationCases(52);
+                TypedDecisionQualificationReport report = QualifyCases(cases);
+                AssertTrue(report.Available);
+                AssertTrue(report.DataMinimumMet);
+                AssertTrue(report.MatchesTeacher);
+                AssertEqual(1.0, report.Local!.Accuracy!.Value);
+                AssertEqual(0.0, report.Local.ExpectedCalibrationError!.Value);
+                AssertEqual(50, report.Rule!.Correct);
+                AssertFalse(report.RolloutApproved);
+                AssertFalse(report.TrialReadoutAvailable);
+                cases.Reverse();
+                TypedDecisionQualificationReport reversed = QualifyCases(cases);
+                AssertEqual(report.FrozenManifestSha256, reversed.FrozenManifestSha256, "Input order does not alter frozen membership.");
+                return Task.CompletedTask;
+            });
+
             await RunTest("Catalog_EveryCaseTestsQuestionsItsDecisionActuallyAsks", async () =>
             {
                 using TestDatabase db = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false);
@@ -272,5 +379,43 @@ namespace Armada.Test.Unit.Suites.Services
                 });
             }
         }
+        // These generated cases test evaluator mechanics only. They are not operator labels or a real training cohort.
+        private static readonly DateTime QualificationFreeze = new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc);
+        private static List<TypedDecisionVerifiedCase> QualificationCases(int count)
+        {
+            List<TypedDecisionVerifiedCase> result = new List<TypedDecisionVerifiedCase>();
+            for (int i = 0; i < count; i++)
+                result.Add(new TypedDecisionVerifiedCase
+                {
+                    CaseId = "fixture-" + i, Decision = "fixture", InputSha256 = i.ToString("x64"),
+                    QuestionSha256 = new string('a', 64), RedactorVersion = 3, Label = "yes",
+                    LabelSource = i % 2 == 0 ? "operator_reversal" : "handoff_final_voyage",
+                    LabelEventId = "fixture-event-" + i, OutcomeEvidence = "fixture-proof-" + i,
+                    VerifiedUtc = QualificationFreeze.AddDays(-1), GroupId = "fixture-group-" + i,
+                    Split = i < 2 ? "development" : "held_out"
+                });
+            return result;
+        }
+        private static List<TypedDecisionPairedPrediction> QualificationPredictions(List<TypedDecisionVerifiedCase> cases)
+        {
+            List<TypedDecisionPairedPrediction> result = new List<TypedDecisionPairedPrediction>();
+            foreach (TypedDecisionVerifiedCase item in cases)
+            {
+                if (item.Split != "held_out") continue;
+                result.Add(new TypedDecisionPairedPrediction
+                {
+                    CaseId = item.CaseId, InputSha256 = item.InputSha256, QuestionSha256 = item.QuestionSha256,
+                    EvaluatedUtc = QualificationFreeze.AddDays(1),
+                    Local = new TypedDecisionQualificationReading { ModelId = "fixture-local", Label = "yes", Confidence = 1, LatencyMilliseconds = 2 },
+                    Teacher = new TypedDecisionQualificationReading { ModelId = "fixture-teacher", Label = "yes", Confidence = 1, LatencyMilliseconds = 20 },
+                    Rule = new TypedDecisionQualificationReading { ModelId = "fixture-rule", Label = "yes", Confidence = 1, LatencyMilliseconds = 0.1 }
+                });
+            }
+            return result;
+        }
+        private static TypedDecisionQualificationReport QualifyCases(List<TypedDecisionVerifiedCase> cases) =>
+            TypedDecisionEvalRunner.Qualify("fixture", cases, TypedDecisionEvalRunner.QualificationManifestSha256(cases),
+                QualificationFreeze, QualificationPredictions(cases), 1);
+
     }
 }

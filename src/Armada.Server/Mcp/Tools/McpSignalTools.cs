@@ -29,9 +29,10 @@ namespace Armada.Server.Mcp.Tools
         /// <param name="database">Database driver for signal data access.</param>
         public static void Register(RegisterToolDelegate register, DatabaseDriver database)
         {
+            McpMissionMailTools.Register(register, database);
             register(
                 "armada_send_signal",
-                "Send a signal/message to a captain, or to a mission. Mail that names a mission reaches the captain that holds the mission now and follows the mission when it moves to another captain, so address a mission rather than a captain when the work matters more than who does it. The stored signal is returned. When the captain is running on a runtime that does not deliver mail mid-mission, the response includes Delivery=stored_until_next_launch and a reason that names the runtime.",
+                "Send a signal/message to a captain, or to a mission. Mail that names a mission reaches the captain that holds the mission now and follows the mission when it moves to another captain, so address a mission rather than a captain when the work matters more than who does it. The stored signal is returned, not a read receipt. A launch-bound running captain can receive it in its next allowed Armada MCP tool result and explicitly acknowledge it; the response reports pending_next_mcp_tool_turn. Without that channel it reports stored_until_next_launch. No tool call means no delivery; cancel and redispatch for immediate steering.",
                 new
                 {
                     type = "object",

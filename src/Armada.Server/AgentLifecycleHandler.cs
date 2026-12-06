@@ -821,6 +821,7 @@ namespace Armada.Server
             }
             BaseAgentRuntime? harborAdapter = harborRoute != null ? CreateHarborAdapter(captain) : null;
             Armada.Runtimes.Interfaces.IAgentRuntime runtime = harborAdapter ?? await CreateRuntimeAsync(captain).ConfigureAwait(false);
+            ConfigureSuiteCommandLease(runtime, captain, mission, dock, harborRoute != null);
             if (harborAdapter != null)
                 harborAdapter.HarborExitCompletionWaiter = WaitForProcessExitCompletionAsync;
             string launchKey = captain.Id + ":" + mission.Id;
@@ -1224,6 +1225,7 @@ namespace Armada.Server
             // mission (even one a tenant admin dispatched, or an autonomous mission) reaches only its owner's
             // records and no operator-only tool.
             McpCredentialReference credential = await ResolveMissionMcpCredentialAsync(mission, token).ConfigureAwait(false);
+            MissionToolMailbox.For(_Database).BindLaunch(mission, captain, dock?.Id ?? mission.DockId, credential, _Settings.SeedDockRuntimeMcpConfig);
             CaptainLaunchIsolationPlan plan = CaptainLaunchIsolationPlanner.PlanForLaunch(
                 captain.Runtime,
                 _Settings.SeedDockRuntimeMcpConfig,
@@ -2538,19 +2540,6 @@ namespace Armada.Server
                 return;
             }
             _Logging.Info(_Header + "stopping agent process " + captain.ProcessId.Value + " for captain " + captain.Id);
-            if (captain.Runtime == AgentRuntimeEnum.ApiEndpoint)
-            {
-                if (!ApiAgentRuntime.CancelTracked(captain.ProcessId.Value))
-                {
-                    lock (_ProcessToCaptain)
-                    {
-                        _ProcessToCaptain.Remove(captain.ProcessId.Value);
-                        _ProcessToMission.Remove(captain.ProcessId.Value);
-                    }
-                }
-                return;
-            }
-
             // The stop is registered before it is made, so the process's kill exit is read as this stop and never as an
             // out-of-memory kill or a crash. A process the admiral already registered (superseded) keeps that record. The
             // registration is withdrawn when this call made it and the stop did not stop the process: the process was
@@ -2559,11 +2548,12 @@ namespace Armada.Server
             bool registered = !String.IsNullOrEmpty(captain.CurrentMissionId)
                 && _IntentionalStops.TryRegister(processId, captain.Id, captain.CurrentMissionId, IntentionalStopKindEnum.Requested, _CaptainStopContext);
 
-            Armada.Runtimes.Interfaces.IAgentRuntime runtime = _RuntimeFactory.Create(captain.Runtime);
             AgentStopResult stop;
             try
             {
-                stop = await runtime.StopAsync(processId).ConfigureAwait(false);
+                stop = captain.Runtime == AgentRuntimeEnum.ApiEndpoint
+                    ? await ApiAgentRuntime.StopTrackedAsync(processId).ConfigureAwait(false)
+                    : await _RuntimeFactory.Create(captain.Runtime).StopAsync(processId).ConfigureAwait(false);
             }
             catch
             {
@@ -2575,7 +2565,10 @@ namespace Armada.Server
                 _IntentionalStops.Forget(processId);
 
             if (stop.IsRefused)
+            {
                 await EmitStopRefusedAsync(captain.Id, captain.CurrentMissionId, processId, _CaptainStopContext, stop).ConfigureAwait(false);
+                throw new InvalidOperationException("captain_stop_refused: " + stop);
+            }
             else if (stop.Outcome == AgentStopOutcomeEnum.Stopped)
                 await EmitStoppedAsync(captain.Id, captain.CurrentMissionId, processId).ConfigureAwait(false);
         }

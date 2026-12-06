@@ -119,7 +119,8 @@ namespace Armada.Core.Services
                         Label = type.ToString() + " (armed at dispatch)"
                     };
 
-                    await _Database.CheckRuns.CreateAsync(run, token).ConfigureAwait(false);
+                    run = await _Database.CheckRuns.CreateAsync(run, token).ConfigureAwait(false);
+                    await CheckCommandAuthorityRecorder.RecordAsync(_Database, run, false, armed: true, token).ConfigureAwait(false);
                 }
 
                 _Logging?.Info(_Header + "checks_armed voyage " + voyage.Id + " armed=" + planned.Count + " source=" + source);

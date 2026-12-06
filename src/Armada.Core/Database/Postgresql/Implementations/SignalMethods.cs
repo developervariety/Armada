@@ -192,6 +192,24 @@ namespace Armada.Core.Database.Postgresql.Implementations
             }
         }
 
+        /// <inheritdoc />
+        public async Task<bool> TryMarkMailReadAsync(Signal expected, CancellationToken token = default)
+        {
+            if (expected == null) throw new ArgumentNullException(nameof(expected));
+            if (expected.Type != Armada.Core.Enums.SignalTypeEnum.Mail || expected.Read) return false;
+
+            using (NpgsqlConnection conn = await _DataSource.OpenConnectionAsync(token).ConfigureAwait(false))
+            {
+                using (NpgsqlCommand cmd = new NpgsqlCommand())
+                {
+                    cmd.Connection = conn;
+                    cmd.CommandText = "UPDATE signals SET read = TRUE WHERE id = @id AND tenant_id = @tenant_id AND to_captain_id = @to_captain_id AND type = @type AND read = @read AND (mission_id = @mission_id OR (mission_id IS NULL AND @mission_id IS NULL)) AND (user_id = @user_id OR (user_id IS NULL AND @user_id IS NULL)) AND payload = @payload AND created_utc = @created_utc;";
+                    SignalColumns.Write(PostgresqlDatabaseDriver.StoredBinder.For(cmd, "signals"), expected);
+                    return await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false) == 1;
+                }
+            }
+        }
+
         /// <summary>
         /// Mark a signal as read (tenant-scoped).
         /// </summary>

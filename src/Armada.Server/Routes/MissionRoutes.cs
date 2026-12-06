@@ -206,6 +206,7 @@ namespace Armada.Server.Routes
             string _Header = "[ArmadaServer] ";
 
             RegisterAutomaticWorkPermissionRoutes(app, authenticate, authz);
+            RegisterDefinitionOfDoneRerunRoutes(app, authenticate, authz);
 
             // Missions
             app.Get("/api/v1/missions", async (ApiRequest req) =>

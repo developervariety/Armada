@@ -7,7 +7,8 @@ namespace Armada.Runtimes.Harbor.Workspace.Git
         private static void ValidateRepositoryChoice(HarborGitOperationRequest request)
         {
             if (!request.UseRepository) return;
-            bool allowed = request.Operation is HarborGitOperationEnum.Fetch
+            bool allowed = request.Operation is HarborGitOperationEnum.RefreshRemoteTrackingBranch
+                or HarborGitOperationEnum.Fetch
                 or HarborGitOperationEnum.PushBranch
                 or HarborGitOperationEnum.IsRepository
                 or HarborGitOperationEnum.DeleteLocalBranch
@@ -22,6 +23,7 @@ namespace Armada.Runtimes.Harbor.Workspace.Git
                 or HarborGitOperationEnum.GetRevisionSha
                 or HarborGitOperationEnum.GetRevisionCommitSha
                 or HarborGitOperationEnum.GetHeadCommitHash
+                or HarborGitOperationEnum.ReadPullRequestMergeEvidence
                 or HarborGitOperationEnum.IsPrMerged
                 or HarborGitOperationEnum.GetCommitTimeUtc
                 or HarborGitOperationEnum.TryIsAncestor

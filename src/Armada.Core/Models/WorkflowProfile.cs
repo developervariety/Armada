@@ -154,6 +154,18 @@ namespace Armada.Core.Models
         /// </summary>
         public int? GateCommandTimeoutSeconds { get; set; } = null;
 
+        /// <summary>Optional trusted native resource admission; null retains opaque command wall-time policy.</summary>
+        public ProfileResourceAdmissionDeclaration? ResourceAdmission
+        {
+            get => _ResourceAdmission;
+            set { _ResourceAdmission = value; ResourceAdmissionSpecified = true; }
+        }
+        private ProfileResourceAdmissionDeclaration? _ResourceAdmission;
+
+        /// <summary>Tracks explicit null versus an older client that does not know this opt-in field.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool ResourceAdmissionSpecified { get; private set; }
+
         /// <summary>Fewest seconds <see cref="GateCommandTimeoutSeconds"/> may hold.</summary>
         public const int MinimumGateCommandTimeoutSeconds = 30;
 

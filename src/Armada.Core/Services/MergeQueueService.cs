@@ -2417,7 +2417,7 @@ namespace Armada.Core.Services
         /// later stage's commit on that branch, so it landed too; left WorkProduced, the landing drain would enqueue
         /// it again on every sweep and each new entry would be cancelled as already landed.
         /// </summary>
-        private async Task ReconcileLandedBranchMissionsAsync(MergeEntry entry, string reason, CancellationToken token)
+        private async Task ReconcileLandedBranchMissionsAsync(MergeEntry entry, string reason, CancellationToken token, string? verifiedLandedCommit = null)
         {
             await ReconcileMissionStatusAsync(entry.MissionId, MissionStatusEnum.Complete, reason, token, entry.TenantId).ConfigureAwait(false);
             if (String.IsNullOrEmpty(entry.MissionId)) return;
@@ -2425,6 +2425,24 @@ namespace Armada.Core.Services
             try
             {
                 Mission? current = await _Database.Missions.ReadAsync(entry.MissionId, token).ConfigureAwait(false);
+                if (entry.Status == MergeStatusEnum.Landed && current != null)
+                {
+                    string? target = verifiedLandedCommit;
+                    if (String.IsNullOrWhiteSpace(target))
+                    {
+                        Vessel? vessel = await _Database.Vessels.ReadAsync(entry.VesselId!, token).ConfigureAwait(false);
+                        if (!String.IsNullOrWhiteSpace(vessel?.LocalPath))
+                        {
+                            string? tip = await _Git.GetRevisionCommitShaAsync(vessel.LocalPath, entry.TargetBranch, token).ConfigureAwait(false);
+                            if (!String.IsNullOrWhiteSpace(tip) && !String.IsNullOrWhiteSpace(current.CommitHash)
+                                && await _Git.TryIsAncestorAsync(vessel.LocalPath, current.CommitHash, tip, token).ConfigureAwait(false) == true)
+                                target = tip;
+                        }
+                    }
+                    if (!String.IsNullOrWhiteSpace(target))
+                        await MissionAttemptFactRecorder.RecordLandedAsync(_Database, current, target, entry.TargetBranch, _Logging, token).ConfigureAwait(false);
+                    else _Logging.Warn(_Header + "landing fact unavailable for entry " + entry.Id + ": target commit is not verified");
+                }
                 HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
                 string? predecessorId = current?.DependsOnMissionId;
                 while (!String.IsNullOrEmpty(predecessorId) && seen.Add(predecessorId))
@@ -3249,6 +3267,9 @@ namespace Armada.Core.Services
                 _Logging.Info(_Header + "reconciled mission " + missionId + " to " + targetStatus + ": " + reason);
                 if (targetStatus == MissionStatusEnum.Complete)
                     await TerminalLandingContinuationEvents.RecordLandedAsync(_Database, mission, _Logging, token).ConfigureAwait(false);
+                else if (targetStatus == MissionStatusEnum.LandingFailed)
+                    await MissionAttemptFactRecorder.RecordAsync(_Database, mission, MissionAttemptFactTypeEnum.Failed,
+                        "landing_merge_failed", _Logging, token).ConfigureAwait(false);
             }
             catch (Exception ex)
             {

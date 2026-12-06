@@ -102,6 +102,12 @@ namespace Armada.Test.Unit.TestHelpers
             return _SessionTokens.CreateMissionToken(tenantId, userId, missionId).Token!;
         }
 
+        /// <summary>Create an Ask-scoped session token for an operator-action refusal test.</summary>
+        public string CreateAskTurnToken(string tenantId, string userId, string threadId, string turnId)
+        {
+            return _SessionTokens.CreateAskTurnToken(tenantId, userId, threadId, turnId).Token!;
+        }
+
         /// <summary>The global administrator every surface acts as.</summary>
         public AuthContext Caller => McpTestCaller.Operator;
 
@@ -134,7 +140,7 @@ namespace Armada.Test.Unit.TestHelpers
 
         #region Constructors-and-Factories
 
-        private SurfaceParityHarness(TestDatabase database)
+        private SurfaceParityHarness(TestDatabase database, Func<LoggingModule, DatabaseDriver, ArmadaSettings, IDockService, ICaptainService, MissionService>? missionFactory = null)
         {
             Database = database;
             _Root = Path.Combine(Path.GetTempPath(), "armada_parity_" + Guid.NewGuid().ToString("N"));
@@ -169,8 +175,9 @@ namespace Armada.Test.Unit.TestHelpers
             Operations = new MissionOperations(Driver, Settings, Docks, Admiral.Service.RecallCaptainAsync, notifier, logging);
 
             ICaptainService captains = new CaptainService(logging, Driver, Settings, Git, Docks);
-            MissionService missionService = new MissionService(logging, Driver, Settings, Docks, captains,
-                resourcePressureAdmission: TestResourcePressure.Unconstrained(Settings));
+            MissionService missionService = missionFactory?.Invoke(logging, Driver, Settings, Docks, captains)
+                ?? new MissionService(logging, Driver, Settings, Docks, captains,
+                    resourcePressureAdmission: TestResourcePressure.Unconstrained(Settings));
             MissionStatusTransitionService transitions = new MissionStatusTransitionService(
                 Driver, Admiral.Service, missionService, Git,
                 (_, _) => Task.FromResult(false),
@@ -275,10 +282,11 @@ namespace Armada.Test.Unit.TestHelpers
 
         /// <summary>Start a harness over a fresh test database.</summary>
         /// <returns>The running harness.</returns>
-        public static async Task<SurfaceParityHarness> StartAsync()
+        public static async Task<SurfaceParityHarness> StartAsync(
+            Func<LoggingModule, DatabaseDriver, ArmadaSettings, IDockService, ICaptainService, MissionService>? missionFactory = null)
         {
             TestDatabase database = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false);
-            SurfaceParityHarness harness = new SurfaceParityHarness(database);
+            SurfaceParityHarness harness = new SurfaceParityHarness(database, missionFactory);
             await harness.StartServerAsync().ConfigureAwait(false);
             return harness;
         }
@@ -495,6 +503,15 @@ namespace Armada.Test.Unit.TestHelpers
         /// <summary>The double as an admiral service.</summary>
         public IAdmiralService Service => (IAdmiralService)(object)this;
 
+        /// <summary>Allow registered dispatch-owner tests to persist queued missions without launching a runtime.</summary>
+        public bool PersistPipelineDispatch { get; set; }
+
+        /// <summary>Optional current pipeline snapshot returned at the real dispatch resolution boundary.</summary>
+        public Pipeline? PipelineResolutionOverride { get; set; }
+
+        /// <summary>Calls that crossed the initial queued-assignment owner in an enabled dispatch fixture.</summary>
+        public ConcurrentQueue<string> QueuedMissionCalls { get; } = new ConcurrentQueue<string>();
+
         /// <summary>Create a double over a database.</summary>
         /// <param name="database">Database driver.</param>
         /// <returns>The double.</returns>
@@ -511,6 +528,19 @@ namespace Armada.Test.Unit.TestHelpers
             if (targetMethod == null) return null;
             if (targetMethod.Name == nameof(IAdmiralService.RecallCaptainAsync) && args != null && args.Length >= 1)
                 return RecallAsync((string)args[0]!);
+
+            if (PersistPipelineDispatch && args != null)
+            {
+                if (targetMethod.Name == nameof(IAdmiralService.ResolvePipelineAsync))
+                    return PipelineResolutionOverride != null
+                        ? Task.FromResult<Pipeline?>(PipelineResolutionOverride)
+                        : _Database!.Pipelines.ReadAsync((string)args[0]!);
+                if (targetMethod.Name == nameof(IAdmiralService.DispatchMissionQueuedAsync))
+                {
+                    QueuedMissionCalls.Enqueue(((Mission)args[0]!).Id);
+                    return _Database!.Missions.CreateAsync((Mission)args[0]!);
+                }
+            }
 
             Type returnType = targetMethod.ReturnType;
             if (returnType == typeof(void)) return null;

@@ -3,6 +3,7 @@ namespace Armada.Test.Unit.TestHelpers
     using System;
     using System.Diagnostics;
     using System.IO;
+    using System.Linq;
     using System.Text;
     using System.Threading.Tasks;
 
@@ -15,6 +16,17 @@ namespace Armada.Test.Unit.TestHelpers
         internal static async Task<int> RunAsync(string[] args)
         {
             if (args == null || args.Length == 0) return 64;
+            if (String.Equals(args[0], "generate-manifest", StringComparison.Ordinal))
+            {
+                if (args.Length != 2) return 64;
+                if (args[1] == "command-failure") return 7;
+                if (args[1] == "undeclared-write")
+                    await File.WriteAllTextAsync("undeclared.txt", "not authorized").ConfigureAwait(false);
+                string[] names = Directory.GetFiles(Environment.CurrentDirectory, "*.txt")
+                    .Select(path => Path.GetFileName(path) ?? String.Empty).Where(name => name != "manifest.txt").OrderBy(name => name, StringComparer.Ordinal).ToArray();
+                await File.WriteAllTextAsync("manifest.txt", String.Join("\n", names) + "\n", new UTF8Encoding(false)).ConfigureAwait(false);
+                return 0;
+            }
             if (String.Equals(args[0], "inspect", StringComparison.Ordinal))
             {
                 for (int index = 1; index < args.Length; index++)

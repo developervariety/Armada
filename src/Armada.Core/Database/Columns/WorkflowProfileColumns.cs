@@ -46,6 +46,7 @@ namespace Armada.Core.Database
             profile.FailedTestLinePattern = row.NullableText("failed_test_line_pattern");
             profile.IsolatedTestRerunCommand = row.NullableText("isolated_test_rerun_command");
             profile.GateCommandTimeoutSeconds = row.NullableInt("gate_command_timeout_seconds");
+            profile.ResourceAdmission = ProfileResourceAdmissionDeclaration.Normalize(row.Json<ProfileResourceAdmissionDeclaration>("resource_admission_json", _Json));
             profile.IntegrationTestCommand = row.NullableText("integration_test_command");
             profile.E2ETestCommand = row.NullableText("e2e_test_command");
             profile.PackageCommand = row.NullableText("package_command");
@@ -94,6 +95,7 @@ namespace Armada.Core.Database
                 .Text("failed_test_line_pattern", profile.FailedTestLinePattern)
                 .Text("isolated_test_rerun_command", profile.IsolatedTestRerunCommand)
                 .Int("gate_command_timeout_seconds", profile.GateCommandTimeoutSeconds)
+                .Text("resource_admission_json", profile.ResourceAdmission == null ? null : JsonSerializer.Serialize(ProfileResourceAdmissionDeclaration.Normalize(profile.ResourceAdmission), _Json))
                 .Text("integration_test_command", profile.IntegrationTestCommand)
                 .Text("e2e_test_command", profile.E2ETestCommand)
                 .Text("package_command", profile.PackageCommand)

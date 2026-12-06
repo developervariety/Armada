@@ -1707,7 +1707,9 @@ namespace Armada.Core.Database.Sqlite.Queries
                     @"ALTER TABLE vessels ADD COLUMN auto_resolve_add_only_markdown INTEGER NOT NULL DEFAULT 1;"),
                 new SchemaMigration(147, "Persist per-vessel Judge finding thresholds",
                     @"ALTER TABLE vessels ADD COLUMN judge_finding_threshold INTEGER NOT NULL DEFAULT 5;"),
-                new SchemaMigration(148, "Persist per-mission automatic-work permission", MissionAutomaticWorkPermissionSchema.SqliteStatements)
+                new SchemaMigration(148, "Persist per-mission automatic-work permission", MissionAutomaticWorkPermissionSchema.SqliteStatements),
+                new SchemaMigration(154, "Persist verified landing fact metadata", MissionLandedFactSchema.SqliteStatements),
+                new SchemaMigration(155, "Persist trusted profile resource admission", WorkflowProfileAdmissionPersistence.SqliteStatements)
             };
         }
 

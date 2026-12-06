@@ -12,7 +12,7 @@ namespace Armada.Core.Services
 
     public partial class MissionService
     {
-        private async Task<string> BuildRequiredChecksBriefAsync(Mission mission, Vessel vessel, CancellationToken token)
+        private async Task<string> BuildRequiredChecksBriefAsync(Mission mission, Vessel vessel, CancellationToken token, string? worktreePath = null)
         {
             const string rules = "The platform owns native Check records and applies their full workflow environment. "
                 + "The configured validation commands below are a reference, not additional stage requirements. "
@@ -21,13 +21,16 @@ namespace Armada.Core.Services
                 + "For missing inputs, report their names and all resulting skips; a manual run without them is not full-profile proof. "
                 + "Do not read operator settings, credentials or operator logs to discover input values.\n\n";
             StringBuilder section = new StringBuilder("## Native Required Checks\n\n" + rules);
+            Dictionary<string, string> environment = new Dictionary<string, string>();
             try
             {
                 AuthContext owner = AuthContext.Authenticated(mission.TenantId ?? vessel.TenantId ?? "default",
                     mission.UserId ?? vessel.UserId ?? "default", true, true, "system");
                 WorkflowProfile? profile = await new WorkflowProfileService(_Database, _Logging)
                     .ResolveForVesselAsync(owner, vessel, token: token).ConfigureAwait(false);
-                if (profile == null) return String.Empty;
+                if (profile == null)
+                    return await BuildStagedCheckCopiesAsync(mission, vessel, worktreePath, environment, token).ConfigureAwait(false);
+                environment = profile.EnvironmentVariables ?? environment;
                 string label = String.Concat(RedactProfileCommand(profile.Name, profile.EnvironmentVariables)
                     .Select(character => Char.IsControl(character) ? ' ' : character));
                 section.Append("Profile: ").Append(label.Length <= 160 ? label : label.Substring(0, 160) + " [TRUNCATED]").Append("\n\n");
@@ -51,6 +54,7 @@ namespace Armada.Core.Services
                 _Logging.Warn(_Header + "could not render required-check reference: " + exception.GetType().Name);
                 section.Append("The workflow reference is unavailable; report this instead of reading operator state.\n");
             }
+            section.Append(await BuildStagedCheckCopiesAsync(mission, vessel, worktreePath, environment, token).ConfigureAwait(false));
             return section.ToString();
         }
 

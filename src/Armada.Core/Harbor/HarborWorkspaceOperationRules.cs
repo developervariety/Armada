@@ -11,6 +11,7 @@ namespace Armada.Core.Harbor
         public static bool IsMutation(HarborWorkspaceOperationRequest request)
         {
             if (request == null) throw new ArgumentNullException(nameof(request));
+            if (request.GeneratedArtifacts != null && request.Operation != HarborWorkspaceOperationEnum.PrepareGeneratedArtifacts) return true;
             if (request.Git != null && request.Operation != HarborWorkspaceOperationEnum.Git) return true;
             if (request.Verification != null && request.Operation != HarborWorkspaceOperationEnum.RunVerification) return true;
             if (request.VerificationOutput != null && request.Operation != HarborWorkspaceOperationEnum.ReadVerificationOutput) return true;
@@ -37,6 +38,7 @@ namespace Armada.Core.Harbor
         {
             return operation switch
             {
+                HarborGitOperationEnum.ReadPullRequestMergeEvidence => false,
                 HarborGitOperationEnum.GetRepositoryHeadRef => false,
                 HarborGitOperationEnum.InspectRepositoryHead => false,
                 HarborGitOperationEnum.IsBareRepository => false,

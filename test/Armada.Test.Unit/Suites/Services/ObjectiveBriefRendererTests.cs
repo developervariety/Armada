@@ -192,6 +192,31 @@ namespace Armada.Test.Unit.Suites.Services
                     "Text past the scope bound is not rendered.");
             }).ConfigureAwait(false);
 
+            await RunTest("A shortened scope reserves the complete-objective read contract before its excerpt", () =>
+            {
+                Objective objective = new Objective
+                {
+                    Id = "obj_scope_limits",
+                    Title = "Respect bounded authorization",
+                    Description = new string('s', 7000) + " Allowed writes: src/Selected.cs only. Verify against source revision 1234567; no other writes.",
+                    AcceptanceCriteria = new List<string> { "Keep the selected behavior." }
+                };
+                foreach (int budget in new[] { 16000, 2000 })
+                {
+                    string brief = ObjectiveBriefRenderer.Render(objective, budget);
+                    List<string> contract = MissionPromptBuilder.ExtractReadContractLines(brief);
+                    AssertEqual(1, contract.Count, "Shortening must not silently grant broader write authority.");
+                    AssertContains("armada_get_objective", contract[0]);
+                    AssertContains(objective.Id, contract[0]);
+                    AssertContains("Before action", contract[0]);
+                    AssertContains("source, version and authorization limits", contract[0]);
+                    AssertTrue(contract[0].Length <= MissionPromptBuilder.MaxReadContractLineChars, "The launch contract must fit without refusal.");
+                    AssertTrue(brief.Length <= budget, "Context remains bounded.");
+                    AssertEqual(objective.AcceptanceCriteria[0], JudgeAcceptanceWalk.ExtractCriteria(brief)[0]);
+                    AssertFalse(brief.Contains("src/Selected.cs", StringComparison.Ordinal), "The regression places the authorization beyond the excerpt.");
+                }
+            }).ConfigureAwait(false);
+
             await RunTest("Render keeps acceptance criteria ahead of a huge scope", () =>
             {
                 Objective objective = FullObjective();

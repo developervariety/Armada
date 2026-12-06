@@ -17,6 +17,9 @@ namespace Armada.Core.Database.Interfaces
         /// </summary>
         Task<Objective> UpdateAsync(Objective objective, CancellationToken token = default);
 
+        /// <summary>Atomically update only when the expected row inputs and preparation still match.</summary>
+        Task<bool> TryUpdateAsync(Objective objective, Objective expected, CancellationToken token = default);
+
         /// <summary>
         /// Reads an objective by its identifier.
         /// </summary>

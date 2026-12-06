@@ -47,6 +47,10 @@ namespace Armada.Core.Models
         /// </summary>
         public ObjectivePreflight Preflight { get; set; } = new ObjectivePreflight();
 
+        /// <summary>Server-managed review draft, separate from recorded dispatch answers.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public ObjectivePreflightDraft? PreflightDraft { get; set; } = null;
+
         /// <summary>
         /// Operator-confirmed pipeline stages the autonomous scheduler drops when it dispatches this
         /// objective. Honoured only when server-issued confirmation identity, time, and proof are present;

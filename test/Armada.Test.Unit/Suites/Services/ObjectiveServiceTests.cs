@@ -24,7 +24,7 @@ namespace Armada.Test.Unit.Suites.Services
     /// <summary>
     /// Unit coverage for internal-first objective capture, linkage, and filtering flows.
     /// </summary>
-    public class ObjectiveServiceTests : TestSuite
+    public partial class ObjectiveServiceTests : TestSuite
     {
         private static async Task<object> InvokeObjectiveHandlerAsync(
             Dictionary<string, Func<JsonElement?, Task<object>>> handlers, string handlerName, string json)
@@ -41,6 +41,7 @@ namespace Armada.Test.Unit.Suites.Services
         /// <inheritdoc />
         protected override async Task RunTestsAsync()
         {
+            await RunPreflightDraftWireTestsAsync().ConfigureAwait(false);
             await RunTest("Campaign completion waits for all descendant rows and their evidence", async () =>
             {
                 using TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false);

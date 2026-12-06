@@ -5131,6 +5131,42 @@ namespace Armada.Test.Unit.Suites.Services
                 BuildBlockingFindingsForBrief_RequiredRevisionInAParagraph_IsCarried).ConfigureAwait(false);
             await RunTest("BuildBlockingFindingsForBrief carries test and failure-mode gaps written as paragraphs",
                 BuildBlockingFindingsForBrief_TestAndFailureModeGapsInParagraphs_AreCarried).ConfigureAwait(false);
+            await RunTest("A sanitized retained Judge review keeps its one required defect out of the many passing lines",
+                BuildRescueDescription_RetainedOneDefectReview_DoesNotPromotePassingNotes).ConfigureAwait(false);
+            await RunTest("Passing evidence narration never hides a required gap or a failed run", () =>
+            {
+                foreach (string item in new[]
+                {
+                    "Adopted check: UnitTest passed, 0 failed, but the required assertion is missing.",
+                    "Focused run: command gave 0 failed; Add a test for the boundary.",
+                    "What is covered: normal input; missing test for cancellation.",
+                    "**What is covered:** Normal paths; no tests cover cancellation.",
+                    "**What is covered:** Basic cases; does not test timeout.",
+                    "Adopted check: UnitTest reported 1 failed and 20 passed.",
+                    "**Blocking:** Adopted check: UnitTest passed and reported 0 failed.",
+                    "Invalid input: returns a plain refusal, but still accepts an unsupported unit.",
+                    "Preview failures: returns the same failed result for before and after; must preserve the error identity."
+                })
+                {
+                    string section = item.StartsWith("Invalid", StringComparison.Ordinal) || item.StartsWith("Preview", StringComparison.Ordinal)
+                        ? "Failure Modes" : "Tests";
+                    string review = "## " + section + "\n- " + item + "\n## Verdict\nNEEDS_REVISION";
+                    string block = AutonomousRecoveryOrchestrator.BuildBlockingFindingsForBrief(review, 12000);
+                    AssertContains(item, block, "A passing prefix cannot erase an actual required gap or explicit blocker.");
+                }
+                string nested = "## Tests\n- **What is covered:**\n  - The resolver table and bad inputs.\n  - No tests cover cancellation.\n- Missing coverage for restart.\n## Verdict\nNEEDS_REVISION";
+                string nestedBlock = AutonomousRecoveryOrchestrator.BuildBlockingFindingsForBrief(nested, 12000);
+                AssertFalse(nestedBlock.Contains("resolver table", StringComparison.Ordinal), "Only nested passing evidence inherits its list lead-in.");
+                AssertContains("No tests cover cancellation", nestedBlock, "A nested real gap overrides the passing parent.");
+                AssertContains("Missing coverage for restart", nestedBlock, "A sibling does not inherit the previous parent's passing label.");
+                foreach (string transition in new[] { "## Correctness", "**Correctness**", "[CLAUDE.MD-PROPOSAL]\n[/CLAUDE.MD-PROPOSAL]" })
+                {
+                    string review = "## Tests\n- **What is covered:**\n  - A normal path.\n" + transition + "\n  - The boundary accepts a stale key.";
+                    string block = AutonomousRecoveryOrchestrator.BuildBlockingFindingsForBrief(review, 12000);
+                    AssertContains("The boundary accepts a stale key", block, "Nested passing context cannot survive a section or proposal boundary.");
+                }
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
             await RunTest("BuildBlockingFindingsForBrief leaves out an item whose closing sentence labels it a follow-up",
                 BuildBlockingFindingsForBrief_ItemClosingWithFollowUpLabel_IsLeftOut).ConfigureAwait(false);
             await RunTest("BuildBlockingFindingsForBrief leaves out items labelled not blocking, minor or cosmetic",
@@ -6906,6 +6942,135 @@ namespace Armada.Test.Unit.Suites.Services
             AssertContains(StageReportEssentials.IncompleteFindingsMarker, block, "Dropping plain items says the list is incomplete");
             AssertFalse(block.Contains("Concurrency gap", StringComparison.Ordinal), "An item marked not a blocker is not a finding");
             AssertFalse(block.Contains("latest-identical skip", StringComparison.Ordinal), "An item under a passing lead-in is not a finding");
+            await Task.CompletedTask;
+        }
+
+        // A retained complete Judge review, with private identity and project vocabulary replaced outside
+        // this repository. Its section/list/verdict structure and its one structured required defect remain intact.
+        private async Task BuildRescueDescription_RetainedOneDefectReview_DoesNotPromotePassingNotes()
+        {
+            const string review = """
+            I'm sending this back for one fix. A confirmed one-time entry keeps raising Computed Total after its date has passed, so once the event reaches the total it is counted twice. The rest of the brief is delivered. The focused tests pass, and the adopted full-suite check passed. iOS was not built in the dock.
+
+            ## Completeness
+            I reviewed four commits, `revision-C`, `revision-A`, `revision-F` and `revision-E`, against their parent `revision-D`. The branch's merge-base with `main` is `revision-B`. The commits in between are earlier sibling work and are not part of this review. No earlier stage left an `[ARMADA:BLOCKING]` marker.
+
+            Delivery, item by item, from the diff:
+            1. **New kinds:**
+               - The kinds themselves: `src/Example.Core/Scheduling/ScheduleEntryKind.cs` (+25 lines).
+               - How the forecast walk handles them: `src/Example.Core/Scheduling/ScheduleAdjustments.cs:34-82`.
+               - The Computed Total wiring: `src/Example.Data/ComputedTotalRead.cs`, the `Measure` function.
+               - Entry handling inside the Computed Total calculation: `src/Example.Core/Calculation/ComputedTotalCalculator.cs:135-145`.
+               - **This item is delivered but wrong for past dates** (see Correctness).
+            2. **Coverage resolver:** `src/Example.Core/Scheduling/RangeCoverage.cs`, used by `src/Example.Data/ScheduleEntryDrafts.cs` (TryRangeCoverage). The preview route is `src/Example.Api/ScheduleEndpoints.cs:18` and returns 400 with the accepted forms.
+            3. **One shared build path:** the API reaches `ScheduleEntryDrafts.TryCreate` from `src/Example.Api/ScheduleEntryLines.cs:69`, and Assistant reaches it from `src/Example.Assistant.Mcp/ProposeScheduleEntryTool.cs:144`.
+            4. **Source, date and list groups:** `src/Example.Api/ScheduleEntryService.cs:306-318`, plus the source labels in `ScheduleEntrySource.cs`.
+            5. **Before-and-after preview for every kind:** `src/Example.Api/ScheduleEntryService.cs:598` and `ProposeScheduleEntryTool.cs:71`.
+            6. **Assistant:**
+               - The tool's input list now includes all eleven kinds.
+               - The apply and assistant-undo routes are at `ScheduleEndpoints.cs:20-21`.
+               - The 10-minute window is checked at `ScheduleEntryService.cs:123`.
+               - The system prompt is updated in `src/Example.Assistant/Prompts/system.txt`.
+            7. **No linked external source needed:** no new line requires a external source account.
+            8. **Tests:** see Tests.
+            9. **Docs and changelog:** `docs/api.md`, `docs/assistant.md:70`, `docs/planning-rules.md:287` and `CHANGELOG.md`.
+
+            Fixes the Worker made for earlier findings, checked in the `revision-E` diff:
+            - **Exact kind names:** fixed in `ExactScheduleKindJson.cs`.
+            - **Proposal dates:** fixed. `DateOf` requires `yyyy-MM-dd` in the invariant culture.
+            - **Unknown source:** fixed. An unknown value is no longer labeled You.
+            - **One plan read for the preview:** fixed with `PreviewAmountsAsync`.
+            - **Unused `ChargesAsync`:** rejected with a reason. It is public, so removing it could break other branches.
+
+            ## Correctness
+            **Defect: past-dated entry is counted forever.** At `src/Example.Core/Calculation/ComputedTotalCalculator.cs:140`, an entry is added when `upcoming is null || entry.Date <= upcoming.Date`. There is no lower bound on the as-of date. The event walk only adds an inflow on its own date (`src/Example.Core/Spending/EventLedger.cs:107`). Nothing ever clears an applied OneTimeEntry or ReplaceEntryOnce line, unlike one-time charges, which have a match question.
+
+            I reproduced it with a scratch program against Example.Core at this tip (since deleted):
+            - Setup: a 1200 total that already includes a 400 event from May 2, as-of May 4, next boundary day May 6.
+            - Without the entry line, Computed Total is 1200. With the line, it is 1600.
+            - The event walk ignores the same line and ends at 3400 (1200 plus the 1600 scheduled event).
+
+            So Computed Total double-counts the event and disagrees with the event walk. The planning-rules doc says entry is "added on its date". The same thing happens with a ReplaceEntryOnce line after that boundary day: the difference keeps counting even though the stored schedule has moved to the next boundary day.
+
+            The rest reads correctly:
+            - The coverage resolver: counts, both date forms, a month name with a year, a month name that rolls into next year, and refusals with the accepted forms.
+            - The undo routes: assistant-undo refuses a group that is not from Assistant and refuses after 10 minutes, and the normal undo still works after that.
+            - The edit, new-item and entry-change fallbacks.
+
+            ## Tests
+            - **Adopted check:** UnitTest check `check-fixture-1` passed at `revision-E`, the reviewed commit. It adopted the Worker's suite run, which reported 217 tests and 0 failed.
+            - **Focused run:** `dotnet test ExampleWorkspace.slnx -c Release --filter "FullyQualifiedName~ScheduleEntry|...ScheduleAdjustment|...RangeCoverage|...EntrySources|...ComputedTotalRead|...ProposeScheduleEntryTool|..."` gave 0 failed: Core 40, Data 5, Mcp 15, Api 21.
+            - **What is covered:**
+              - Each kind moving Computed Total.
+              - The resolver phrase table and bad input.
+              - Manual and Assistant requests storing equal rows except source (`TryCreate_ManualAndAssistant_StoreTheSameRowExceptSource`).
+              - Undo inside and outside 10 minutes using a fake clock.
+              - Assistant proposing each new kind.
+            - **What is missing:** a test with a past-dated entry or pay difference. That missing case is exactly where the defect lives.
+
+            ## Failure Modes
+            - **Invalid input:** a bad kind, source, date, month, coverage, unit or due day each returns a plain refusal.
+            - **Missing records:** a missing item or scheduled event gives a clear message, and a missing group returns 404.
+            - **Undo:** the 10-minute window is inclusive, and a group that is not from Assistant is refused.
+            - **Preview failures:** a unit mismatch or exception returns the same failed result for before and after.
+            - **Lifecycle:** there is no expiry for past-dated entry and pay-difference lines. That is the defect above.
+            - **Minor:**
+              - The 80-character limit on the coverage text is not checked in code, but SQLite does not enforce it, so nothing breaks.
+              - A new item with no due day defaults to day 1.
+
+            ## Acceptance Criteria
+            - New adjustment kinds, honoured by the forecast / Computed Total / item schedule walk: ItemCoveredAhead (itemId, recordedOn, coverage), ItemSkipPeriod (itemId, month), OneTimeEntry (value, date, note), ReplaceEntryOnce (entryScheduleId, date, value). OneTimeCost stays. -- NOT MET. src/Example.Core/Calculation/ComputedTotalCalculator.cs:140 adds past-dated entry to Computed Total forever, while src/Example.Core/Spending/EventLedger.cs:107 does not.
+            - Coverage for ItemCoveredAhead accepts any one of: a month count; a covered-through date (yyyy-MM or yyyy-MM-dd); or a short phrase. Add a deterministic resolver (code does extraction) used by both the API and the Assistant tool: phrases such as "this month", "2 months", "in 2 months", "for 6 months", "next 3 months", "through April", "until June 2027", "till end of year", "a year". Resolve against the item's cadence and the recorded-on date to a covered range and the next due date. Unparseable input returns a clear 400 with the accepted forms, never a guess. Expose POST /forecast-overrides/coverage/preview returning {coversFrom, coversThrough, nextDue} so the app can show "Covers May 2030 to Oct 2030 · next due Nov 18, 2030" before saving. -- MET. src/Example.Core/Scheduling/RangeCoverage.cs:31-74; src/Example.Api/ScheduleEndpoints.cs:18.
+            - One shared apply path: the manual API and the Assistant tool build the same stored adjustment through one service; a test proves a manual request and a Assistant request with the same inputs store equal rows (except source). -- MET. src/Example.Api/ScheduleEntryLines.cs:69 and src/Example.Assistant.Mcp/ProposeScheduleEntryTool.cs:144 both call ScheduleEntryDrafts.TryCreate; tests/Example.Data.Tests/ScheduleEntryDraftsTests.cs:9.
+            - Every adjustment carries source (You, Assistant, Source) and createdUtc. The list endpoint returns waiting and active groups with source, date and a plain-words summary. -- MET. src/Example.Api/ScheduleEntryService.cs:306-318.
+            - Preview: each kind returns Computed Total, completion date and weight before and after (reuse the existing plan delta). -- MET. src/Example.Api/ScheduleEntryService.cs:598; src/Example.Assistant.Mcp/ProposeScheduleEntryTool.cs:71.
+            - Assistant: extend propose_forecast_overrides with the new kinds (and coverage phrase), and add proposals for a new item, a item edit and a pay change using the same proposal/confirm mechanism. Add an apply endpoint the app calls from the chat confirm card; after apply, an undo endpoint accepts undo for 10 minutes for Assistant-sourced groups (after that, the normal Undo on the Adjustments list still works). Assistant still never applies anything itself; the system prompt states it asks clarifying questions, proposes, and the owner confirms. -- MET. src/Example.Api/ScheduleEndpoints.cs:20-21; src/Example.Api/ScheduleEntryService.cs:123; tests/Example.Api.Tests/ScheduleAdjustmentEndpointTests.cs:97.
+            - Manual-mode parity: none of this requires a linked external source. -- MET. src/Example.Data/ScheduleEntryDrafts.cs:30-122 checks an account only when a line names one.
+            - Tests (synthetic): each kind changes Computed Total as expected; coverage resolver table test over the phrases above plus bad input; shared-path equality; undo inside and outside 10 minutes (use TimeProvider); Assistant tool proposes each new kind. Show new tests fail before the change. -- MET. tests/Example.Api.Tests/ScheduleAdjustmentEndpointTests.cs:97; command: `dotnet test ExampleWorkspace.slnx -c Release --filter "FullyQualifiedName~ScheduleAdjustment|FullyQualifiedName~RangeCoverage|FullyQualifiedName~ProposeScheduleEntryTool"` gave 0 failed.
+            - Docs (docs/api.md, docs/assistant.md, planning rules) present tense; CHANGELOG lines. -- MET. docs/planning-rules.md:287; docs/assistant.md:70.
+
+            ## Source Completeness
+            Each of the kinds, routes and fields the brief names is delivered (see Completeness), except that OneTimeEntry and ReplaceEntryOnce are wrong once their date has passed. Nothing was recorded as deferred. Nothing is cited as ported from other source.
+
+            ## Findings
+            [ARMADA:FINDING] {"id":"past-entry-double-count","text":"src/Example.Core/Calculation/ComputedTotalCalculator.cs:140 adds every entry dated on or before the next boundary day with no as-of lower bound. A confirmed OneTimeEntry or ReplaceEntryOnce line keeps raising Computed Total after its date, and nothing ever clears it. Scratch run: total 1200 already including a 400 event of May 2, as-of May 4, boundary day May 6: Computed Total 1200 without the line and 1600 with it, while EventLedger.cs:107 ignores it (walk ends at 3400). Fix: count only entry dated on or after as-of (and before the next boundary day) in Computed Total, matching the event walk, and add a past-date test for both kinds.","frequency":7,"severity":7,"criterion":"New adjustment kinds, honoured by the forecast / Computed Total / item schedule walk: ItemCoveredAhead (itemId, recordedOn, coverage), ItemSkipPeriod (itemId, month), OneTimeEntry (value, date, note), ReplaceEntryOnce (entryScheduleId, date, value). OneTimeCost stays.","rule":null}
+
+            ## Suggested Follow-ups
+            - `src/Example.Data/ScheduleEntryDrafts.cs`: add a mission to reject coverage text over 80 characters, the column's limit.
+            - `src/Example.Data/ScheduleEntryDrafts.cs` (TryNewItem): add a mission to require a due day for a new item instead of defaulting to day 1.
+            - `src/Example.Api/ScheduleEndpoints.cs` (Stage): add a mission to make an empty `source` mean Assistant, as `docs/api.md` says; today an empty string returns 400.
+
+            ## Verdict
+            NEEDS_REVISION. Make Computed Total count only OneTimeEntry and ReplaceEntryOnce values dated from the as-of date up to the next boundary day, matching the event walk. Add a test with a past-dated line for each kind. Everything else in the brief is delivered and its tests pass.
+
+            Pack: read before search. The pack was not needed beyond the diff; all evidence came from the branch diff.
+
+            [ARMADA:VERDICT] NEEDS_REVISION
+            """;
+            string block = AutonomousRecoveryOrchestrator.BuildBlockingFindingsForBrief(review, AutonomousRecoveryOrchestrator._MaxRescueBlockingFindingsChars);
+            AssertContains("ComputedTotalCalculator.cs:140", block, "The required defect retains its source anchor.");
+            AssertContains("past-dated", block, "The required date-bound defect is carried.");
+            List<string> promotedPassingNotes = new[] { "Coverage resolver:", "One shared build path:", "Source, date and list groups:",
+                "Before-and-after preview for every kind:", "Adopted check:", "Focused run:", "resolver phrase table and bad input",
+                "Undo inside and outside 10 minutes", "**Invalid input:**", "**Missing records:**", "**Preview failures:**",
+                "add a mission to reject coverage text", "add a mission to require a due day", "add a mission to make an empty" }
+                .Where(passing => block.Contains(passing, StringComparison.Ordinal)).ToList();
+            AssertTrue(promotedPassingNotes.Count == 0, "No passing note or follow-up is a required finding. All promoted notes: "
+                + String.Join(" | ", promotedPassingNotes) + "\nComplete sanitized extraction:\n" + block);
+            Mission failed = new Mission("Review the selected change")
+            {
+                Persona = "Judge", Status = MissionStatusEnum.Failed, FailureReason = "Judge verdict: NEEDS_REVISION",
+                AgentOutput = review, ReviewComment = review, Description = "Deliver only the selected correction."
+            };
+            string brief = AutonomousRecoveryOrchestrator.BuildRescueDescription(failed, new Incident(), 1);
+            int start = brief.IndexOf("Blocking findings to fix", StringComparison.Ordinal);
+            int end = start < 0 ? -1 : brief.IndexOf("Reviewer feedback to address:", start, StringComparison.Ordinal);
+            AssertTrue(start >= 0 && end > start, "The delivered rescue brief separates required findings from full review evidence.");
+            string delivered = brief.Substring(start, end - start);
+            AssertContains("ComputedTotalCalculator.cs:140", delivered, "The real rescue brief carries the required defect.");
+            AssertFalse(delivered.Contains("Adopted check:", StringComparison.Ordinal), "The green check is not numbered as a defect.");
+            AssertFalse(delivered.Contains("Focused run:", StringComparison.Ordinal), "The passing run is not numbered as a defect.");
+            AssertFalse(delivered.Contains("add a mission to", StringComparison.Ordinal), "Suggested follow-ups stay outside the blocking list.");
             await Task.CompletedTask;
         }
 

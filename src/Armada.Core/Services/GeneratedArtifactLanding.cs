@@ -59,6 +59,10 @@ namespace Armada.Core.Services
                 result.SourceCommit = await RequiredGitAsync(git, token, "rev-parse", "--verify", "--end-of-options", sourceRef + "^{commit}").ConfigureAwait(false);
                 if ((await RequiredGitAsync(git, token, "status", "--porcelain", "--untracked-files=all", "--ignored=matching").ConfigureAwait(false)).Length != 0)
                     return Failed(result, "generated_worktree_dirty");
+                foreach (string commit in new[] { result.TargetBaseCommit, result.SourceCommit })
+                    foreach (string path in paths)
+                        await RefuseTreeLinksAsync(git, commit, path, token).ConfigureAwait(false);
+
                 GeneratedArtifactGitOutput forward = await git(new[] { "merge-base", "--is-ancestor", result.TargetBaseCommit, result.SourceCommit }, token).ConfigureAwait(false);
                 if (forward.ExitCode == 0)
                 {
@@ -71,10 +75,6 @@ namespace Armada.Core.Services
                     return result;
                 }
                 if (forward.ExitCode != 1) return Failed(result, "generated_ancestry_probe_failed");
-
-                foreach (string commit in new[] { result.TargetBaseCommit, result.SourceCommit })
-                    foreach (string path in paths)
-                        await RefuseTreeLinksAsync(git, commit, path, token).ConfigureAwait(false);
 
                 // Equal artifact trees need no regeneration and retain the ordinary landing path.
                 string[] difference = new[] { "diff", "--name-only", "-z", result.TargetBaseCommit, result.SourceCommit, "--" }

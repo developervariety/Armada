@@ -1312,6 +1312,118 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
+            await RunTest("Native Check snapshots are actually readable in the owned brief without granting Check tools", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    ArmadaSettings settings = CreateSettings();
+                    MissionService service = CreateMissionService(CreateLogging(), testDb.Driver, settings, new StubGitService());
+                    string directory = Path.Combine(Path.GetTempPath(), "armada_staged_check_" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(directory);
+                    try
+                    {
+                        Vessel vessel = await testDb.Driver.Vessels.CreateAsync(new Vessel("Staged Check fixture", "https://example.invalid/staged")).ConfigureAwait(false);
+                        WorkflowProfile profile = await testDb.Driver.WorkflowProfiles.CreateAsync(new WorkflowProfile
+                        {
+                            Name = "Staged profile", Scope = WorkflowProfileScopeEnum.Vessel, VesselId = vessel.Id,
+                            EnvironmentVariables = new Dictionary<string, string>
+                            {
+                                ["FIXTURE_INPUT"] = "private-staged-value", ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
+                                ["ZERO_FLAG"] = "0", ["CI"] = "true", ["SERVICE_TOKEN"] = "fixture-service-secret", ["DB_PASSWORD"] = "x"
+                            }
+                        }).ConfigureAwait(false);
+                        Mission mission = await testDb.Driver.Missions.CreateAsync(new Mission("Read staged evidence")
+                        { VesselId = vessel.Id, Persona = "Architect", CommitHash = new string('a', 40) }).ConfigureAwait(false);
+                        string raw = "head-marker private-staged-value\n" + new string('x', 80000) + "\ntail-marker";
+                        CheckRun check = await testDb.Driver.CheckRuns.CreateAsync(new CheckRun
+                        {
+                            VesselId = vessel.Id, MissionId = mission.Id, Source = CheckRunSourceEnum.Armada,
+                            Type = CheckRunTypeEnum.UnitTest, Status = CheckRunStatusEnum.Passed, ExitCode = 0,
+                            Command = "dotnet test --fixture private-staged-value", CommitHash = mission.CommitHash, Output = raw,
+                            SatisfiedBy = new CheckRunSatisfiedBy { MissionId = mission.Id, CommitHash = mission.CommitHash!, Label = "unit-test" }
+                        }).ConfigureAwait(false);
+                        CheckRun foreign = await testDb.Driver.CheckRuns.CreateAsync(new CheckRun
+                        {
+                            VesselId = vessel.Id, MissionId = mission.Id, UserId = "different-owner",
+                            Command = "outside-command", Output = "OUTSIDE_OWNER_OUTPUT", CommitHash = mission.CommitHash
+                        }).ConfigureAwait(false);
+                        string metricOutput = "Total: 10 Passed: 10 Failed: 0\nUTC 2026-12-05T21:01:10Z\nSHA 101010abcdef101010abcdef101010abcdef101010\nCI true\n"
+                            + "SERVICE_TOKEN=fixture-service-secret\nDB_PASSWORD=x\n" + new string('1', 5000);
+                        CheckRun metrics = await testDb.Driver.CheckRuns.CreateAsync(new CheckRun
+                        { VesselId = vessel.Id, MissionId = mission.Id, Command = "fixture-metrics", CommitHash = mission.CommitHash, Output = metricOutput }).ConfigureAwait(false);
+                        CheckRun absent = await testDb.Driver.CheckRuns.CreateAsync(new CheckRun
+                        { VesselId = vessel.Id, MissionId = mission.Id, Command = "not-executed", CommitHash = mission.CommitHash, Output = null }).ConfigureAwait(false);
+                        await service.GenerateClaudeMdAsync(directory, mission, vessel).ConfigureAwait(false);
+                        string brief = await File.ReadAllTextAsync(Path.Combine(directory, "CLAUDE.md")).ConfigureAwait(false);
+                        AssertContains("Snapshot copies, not live operator-tool reads", brief);
+                        AssertContains("Do not obtain operator credentials or use restricted Check tools", brief);
+                        AssertFalse(brief.Contains("get_check_run", StringComparison.Ordinal), "The staged read contract does not direct a captain to the operator-only tool.");
+                        AssertContains("actually read", brief);
+                        string folder = Path.Combine(directory, "_briefing", "native-checks");
+                        string allFiles = String.Join("\n", await Task.WhenAll(Directory.GetFiles(folder).Select(path => File.ReadAllTextAsync(path))).ConfigureAwait(false));
+                        AssertFalse(allFiles.Contains("private-staged-value", StringComparison.Ordinal), "Profile values never enter staged records or output.");
+                        AssertFalse(allFiles.Contains("OUTSIDE_OWNER_OUTPUT", StringComparison.Ordinal), "A Check linked by id alone does not bypass owner scope.");
+                        AssertFalse(allFiles.Contains(foreign.Id, StringComparison.Ordinal), "The foreign record itself is not delivered.");
+                        bool found = false, foundAbsent = false, foundMetrics = false;
+                        foreach (string path in Directory.GetFiles(folder, "*-record.json"))
+                        {
+                            string recordText = await File.ReadAllTextAsync(path).ConfigureAwait(false);
+                            string recordHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(recordText))).ToLowerInvariant();
+                            AssertContains(recordHash, brief, "The brief names the exact staged record bytes that this reader opened.");
+                            StagedCheckSnapshot record = JsonSerializer.Deserialize<StagedCheckSnapshot>(recordText)
+                                ?? throw new InvalidOperationException("The staged native Check record must parse as its wire contract.");
+                            if (record.CheckId == absent.Id)
+                            {
+                                foundAbsent = true;
+                                AssertEqual("unavailable", record.OutputCoverage);
+                                AssertFalse(record.CompleteOutputStaged);
+                            }
+                            if (record.CheckId == metrics.Id)
+                            {
+                                foundMetrics = true;
+                                AssertTrue(record.CompleteOutputStaged, "Short non-secret profile values never cause artificial log truncation.");
+                                AssertEqual("complete_redacted_copy", record.OutputCoverage);
+                                string observed = String.Empty;
+                                foreach (StagedCheckOutputPart part in record.OutputParts)
+                                    observed += await File.ReadAllTextAsync(Path.Combine(directory, part.RelativePath)).ConfigureAwait(false);
+                                AssertContains("Total: 10 Passed: 10 Failed: 0", observed);
+                                AssertContains("2026-12-05T21:01:10Z", observed);
+                                AssertContains("101010abcdef101010abcdef101010abcdef101010", observed);
+                                AssertContains("CI true", observed);
+                                AssertFalse(observed.Contains("fixture-service-secret", StringComparison.Ordinal));
+                                AssertFalse(observed.Contains("DB_PASSWORD=x", StringComparison.Ordinal), "Named short secrets remain withheld without corrupting unrelated evidence.");
+                            }
+                            if (record.CheckId != check.Id) continue;
+                            found = true;
+                            AssertEqual("Passed", record.Status);
+                            AssertEqual(0, record.ExitCode ?? -1);
+                            AssertEqual(mission.CommitHash, record.CommitHash);
+                            AssertEqual(mission.Id, record.Adoption!.MissionId);
+                            AssertFalse(record.Adoption!.ExecutedByThisCheck);
+                            AssertEqual("bounded_head_and_tail_middle_omitted", record.OutputCoverage);
+                            AssertTrue(record.OutputRedacted);
+                            AssertFalse(record.CompleteOutputStaged);
+                            AssertTrue(record.RawOutputSha256 != record.RedactedOutputSha256);
+                            AssertContains("[PROFILE_VALUE", record.Command!);
+                            string output = String.Empty;
+                            foreach (StagedCheckOutputPart part in record.OutputParts)
+                            {
+                                string text = await File.ReadAllTextAsync(Path.Combine(directory, part.RelativePath)).ConfigureAwait(false);
+                                string sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+                                AssertEqual(part.Sha256, sha, "The actual reader verifies each delivered part's bytes.");
+                                AssertTrue(Encoding.UTF8.GetByteCount(text) <= BriefFilePacker.MaxFileBytes);
+                                output += text;
+                            }
+                            AssertContains("head-marker", output);
+                            AssertContains("tail-marker", output);
+                            AssertContains("OUTPUT MIDDLE OMITTED", output);
+                        }
+                        AssertTrue(found && foundAbsent && foundMetrics, "The native, unavailable-output and numeric-evidence records were actually read.");
+                    }
+                    finally { try { Directory.Delete(directory, true); } catch { } }
+                }
+            });
+
             await RunTest("A TestEngineer brief names native profile commands and inputs without exposing environment values", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
@@ -2075,6 +2187,8 @@ namespace Armada.Test.Unit.Suites.Services
                             failed.Description = stageDescription;
                             failed.FailureReason = "gate failed: " + string.Concat(Enumerable.Repeat("warning CS0618: obsolete member used in generated code\n", 1200));
                             failed.ReviewComment = "## Completeness\n" + new string('r', 12000) + "\n## Verdict\nNEEDS_REVISION";
+                            failed.Status = MissionStatusEnum.Failed;
+                            failed = await testDb.Driver.Missions.CreateAsync(failed).ConfigureAwait(false);
                             Incident incident = new Incident();
                             string rescueDescription = Armada.Server.AutonomousRecoveryOrchestrator.BuildRescueDescription(failed, incident, 1);
 
@@ -2087,6 +2201,8 @@ namespace Armada.Test.Unit.Suites.Services
                             mission.Title = "Worst-case chain " + persona;
                             mission.Persona = persona;
                             mission.Description = rescueDescription + rescueJudgeHandoff;
+                            mission.ParentMissionId = failed.Id;
+                            mission = await testDb.Driver.Missions.CreateAsync(mission).ConfigureAwait(false);
 
                             Captain captain = new Captain("budget-captain");
                             captain.Runtime = Armada.Core.Enums.AgentRuntimeEnum.ClaudeCode;
@@ -2109,6 +2225,20 @@ namespace Armada.Test.Unit.Suites.Services
                             AssertContains("Autonomous rescue attempt 1", content, persona + " brief must keep the head of its description");
                             AssertContains("NEWEST-RESCUE-DIFF-TAIL", content, persona + " brief must keep the newest handoff block");
                             AssertContains("Operator captain instructions", content, persona + " brief must keep the captain instructions");
+                            string completeEvidence = content;
+                            string briefing = Path.Combine(tempDir, "_briefing");
+                            if (Directory.Exists(briefing))
+                            {
+                                foreach (string path in Directory.GetFiles(briefing, "*", SearchOption.AllDirectories)
+                                    .Where(path => !Path.GetFileName(path).StartsWith("._", StringComparison.Ordinal)))
+                                    completeEvidence += await File.ReadAllTextAsync(path).ConfigureAwait(false);
+                            }
+                            AssertContains("Read the full original mission record", completeEvidence, "The bounded rescue keeps its mandatory full-record read contract.");
+                            Mission fullOriginal = (await testDb.Driver.Missions.ReadAsync(failed.Id).ConfigureAwait(false))!;
+                            AssertEqual(fullOriginal.Id, mission.ParentMissionId, "The fixture links the real retained record, not an unreadable synthetic pointer.");
+                            completeEvidence += fullOriginal.Description;
+                            foreach (string criterion in objective.AcceptanceCriteria)
+                                AssertContains(criterion, completeEvidence, persona + " retains each full criterion in staged evidence or its explicitly required original record.");
 
                             List<ArmadaEvent> events = await testDb.Driver.Events.EnumerateByTypeAsync("mission.prompt_budget", 10);
                             AssertEqual(1, events.Count, "exactly one prompt-budget event must be recorded");
@@ -2675,7 +2805,7 @@ namespace Armada.Test.Unit.Suites.Services
                         AssertContains("Snapshot only", evidenceBrief, "a launch-time snapshot does not claim current results");
                         AssertContains(adoptedBuild.Id, evidenceBrief, "an adopted Build receipt is named");
                         AssertContains("this Check ran no command", evidenceBrief, "adoption is not described as another execution");
-                        string customLine = evidenceBrief.Split('\n').Single(line => line.Contains(customSlop.Id, StringComparison.Ordinal));
+                        string customLine = evidenceBrief.Split('\n').Single(line => line.StartsWith("- Check `" + customSlop.Id + "`:", StringComparison.Ordinal));
                         AssertFalse(customLine.Contains("native reviewed-diff classifier", StringComparison.Ordinal), "a custom Slop command is not mislabeled as the native classifier");
 
 
@@ -2689,7 +2819,11 @@ namespace Armada.Test.Unit.Suites.Services
                         AssertContains("No passing UnitTest Check is recorded for commit `" + newerCommit + "`", staleBrief,
                             "a green for another commit is not evidence for the commit under review");
                         AssertContains("Run the full test suite in the FOREGROUND", staleBrief, "without evidence the Judge runs the full suite");
-                        AssertFalse(staleBrief.Contains(passing.Id, StringComparison.Ordinal), "the stale Check is not cited");
+                        string staleEvidenceSection = String.Join("\n", staleBrief.Split('\n')
+                            .SkipWhile(line => !line.Contains(JudgeCheckEvidence.Heading, StringComparison.Ordinal)).Skip(1)
+                            .TakeWhile(line => !line.StartsWith("#", StringComparison.Ordinal)));
+                        AssertFalse(staleEvidenceSection.Contains(passing.Id, StringComparison.Ordinal),
+                            "The stale Check is not cited as reviewed-commit evidence; any staged historical copy stays a separate snapshot.");
 
                         // A UnitTest Check that adopted the Worker's definition-of-done pass ran no command of its own.
                         CheckRun adoptedUnit = await testDb.Driver.CheckRuns.CreateAsync(new CheckRun
@@ -2960,6 +3094,65 @@ namespace Armada.Test.Unit.Suites.Services
                 finally
                 {
                     try { Directory.Delete(worktree, true); } catch { }
+                }
+            });
+
+            await RunTest("Shortened objective authorization reaches Architect Worker instructions launch and handoff", async () =>
+            {
+                Objective objective = new Objective
+                {
+                    Id = "obj_scope_delivery",
+                    Title = "Keep the authorization boundary",
+                    Description = new string('s', 7000) + " Allowed writes: src/Selected.cs only; verify revision 1234567; no added authorization.",
+                    AcceptanceCriteria = new List<string> { "Keep the selected behavior." }
+                };
+                string brief = ObjectiveBriefRenderer.Render(objective);
+                List<string> contract = MissionPromptBuilder.ExtractReadContractLines(brief);
+                AssertEqual(1, contract.Count, "A clipped scope must require its full source before action.");
+                foreach (string persona in new[] { "Architect", "Worker" })
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())
+                    {
+                        LoggingModule logging = CreateLogging();
+                        ArmadaSettings settings = CreateSettings();
+                        StubGitService git = new StubGitService();
+                        IPromptTemplateService templateService;
+                        MissionService service = CreateMissionServiceWithTemplates(logging, testDb.Driver, settings, git, out templateService);
+                        await templateService.SeedDefaultsAsync();
+                        string tempDir = Path.Combine(Path.GetTempPath(), "armada_scope_delivery_" + Guid.NewGuid().ToString("N"));
+                        Directory.CreateDirectory(tempDir);
+                        try
+                        {
+                            Vessel vessel = new Vessel("ScopeDelivery", "https://github.com/test/repo");
+                            Mission mission = new Mission();
+                            mission.Title = objective.Title;
+                            mission.Persona = persona;
+                            mission.Description = brief;
+                            Captain captain = new Captain("scope-captain") { Runtime = AgentRuntimeEnum.ClaudeCode };
+                            Dock dock = new Dock(vessel.Id) { WorktreePath = tempDir, BranchName = "armada/scope" };
+                            foreach (bool handoff in new[] { false, true })
+                            {
+                                if (handoff)
+                                {
+                                    string complete = brief + "\n\n" + MissionService.BuildHandoffMarker("msn_scope_previous")
+                                        + "\nPrior stage output\n" + new string('h', 20000);
+                                    mission.Description = MissionService.KeepReadContractLines(
+                                        MissionService.TruncateMissionDescription(complete, 2000), contract);
+                                }
+                                await service.GenerateClaudeMdAsync(tempDir, mission, vessel, captain);
+                                string content = await File.ReadAllTextAsync(Path.Combine(tempDir, "CLAUDE.md"));
+                                string prompt = await MissionPromptBuilder.BuildLaunchPromptAsync(mission, vessel, captain, dock, null);
+                                AssertContains(contract[0], content, persona + " generated instructions must retain the read prerequisite.");
+                                AssertContains(contract[0], prompt, persona + " launch must carry it before the first instruction read.");
+                                AssertContains(objective.AcceptanceCriteria[0], content, "The complete acceptance contract remains present.");
+                                AssertFalse(prompt.Contains("read_contract_line_too_long", StringComparison.Ordinal), "No refusal may replace the required read.");
+                            }
+                        }
+                        finally
+                        {
+                            try { Directory.Delete(tempDir, true); } catch { }
+                        }
+                    }
                 }
             });
 

@@ -6,6 +6,7 @@ namespace Test.Shared.Suites.Services
     using System.Text.Json;
     using System.Threading;
     using System.Threading.Tasks;
+    using Armada.Core.Database;
     using Armada.Core.Enums;
     using Armada.Core.Models;
     using Armada.Core.Services;
@@ -30,6 +31,68 @@ namespace Test.Shared.Suites.Services
         public TestSuiteDescriptor Build()
         {
             List<TestCaseDescriptor> cases = new List<TestCaseDescriptor>();
+
+            cases.Add(CaseAsync("raw_legacy_objective_cas_preserves_concurrent_rank_on_every_provider", "Raw legacy objective JSON updates and concurrent rank compare-and-set on every provider", TestTags.Positive, async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    ObjectiveService service = new ObjectiveService(testDb.Driver);
+                    AuthContext auth = AuthContext.Authenticated("default", "default", true, true, "Test");
+                    Objective row = await service.CreateAsync(auth, new ObjectiveUpsertRequest
+                        { Title = "Legacy provider row", Status = ObjectiveStatusEnum.Planned, AutoDispatchEnabled = true }).ConfigureAwait(false);
+                    System.Data.Common.DbConnection raw = testDb.Driver.GetType().Name switch
+                    {
+                        "SqliteDatabaseDriver" => new Microsoft.Data.Sqlite.SqliteConnection(testDb.ConnectionString),
+                        "MysqlDatabaseDriver" => new MySqlConnector.MySqlConnection(testDb.ConnectionString),
+                        "PostgresqlDatabaseDriver" => new Npgsql.NpgsqlConnection(testDb.ConnectionString),
+                        "SqlServerDatabaseDriver" => new Microsoft.Data.SqlClient.SqlConnection(testDb.ConnectionString),
+                        _ => throw new InvalidOperationException("Unsupported test provider " + testDb.Driver.GetType().Name)
+                    };
+                    using (raw)
+                    {
+                        await raw.OpenAsync().ConfigureAwait(false);
+                        using (System.Data.Common.DbCommand command = raw.CreateCommand())
+                        {
+                            // Only MySQL's historical preparation column is nullable. The other three providers forbid NULL JSON.
+                            command.CommandText = testDb.Driver.GetType().Name == "MysqlDatabaseDriver"
+                                ? "UPDATE objectives SET description = NULL, preparation_json = NULL WHERE id = @id;"
+                                : "UPDATE objectives SET description = NULL, preparation_json = '{}' WHERE id = @id;";
+                            System.Data.Common.DbParameter id = command.CreateParameter(); id.ParameterName = "@id"; id.Value = row.Id; command.Parameters.Add(id);
+                            await command.ExecuteNonQueryAsync().ConfigureAwait(false);
+                        }
+                    }
+                    Objective updated = await service.UpdateAsync(auth, row.Id, new ObjectiveUpsertRequest { Title = "Legacy edit survived" }).ConfigureAwait(false);
+                    AssertEqual("Legacy edit survived", updated.Title);
+                    if (testDb.Driver.GetType().Name == "MysqlDatabaseDriver")
+                    {
+                        // The preceding edit exercised real nullable JSON. Also exercise older non-NULL JSON on this provider.
+                        using (MySqlConnector.MySqlConnection connection = new MySqlConnector.MySqlConnection(testDb.ConnectionString))
+                        {
+                            await connection.OpenAsync().ConfigureAwait(false);
+                            using (MySqlConnector.MySqlCommand command = connection.CreateCommand())
+                            {
+                                command.CommandText = "UPDATE objectives SET preparation_json = '{}' WHERE id = @id;";
+                                command.Parameters.AddWithValue("@id", row.Id);
+                                await command.ExecuteNonQueryAsync().ConfigureAwait(false);
+                            }
+                        }
+                    }
+
+                    ObjectivePreflightDraft draft = await service.DraftPreflightAsync(auth, row.Id).ConfigureAwait(false);
+                    AssertEqual("Pending", draft.State);
+                    Objective expected = (await testDb.Driver.Objectives.ReadAsync(row.Id).ConfigureAwait(false))!;
+                    Objective concurrent = (await testDb.Driver.Objectives.ReadAsync(row.Id).ConfigureAwait(false))!;
+                    concurrent.Rank = expected.Rank + 1;
+                    await testDb.Driver.Objectives.UpdateAsync(concurrent).ConfigureAwait(false);
+                    Objective stale = (await testDb.Driver.Objectives.ReadAsync(row.Id).ConfigureAwait(false))!;
+                    stale.Title = "Lost update must not land";
+                    AssertTrue(!await testDb.Driver.Objectives.TryUpdateAsync(stale, expected).ConfigureAwait(false), "A concurrent rank write must refuse CAS on every provider, including MySQL");
+                    Objective preserved = (await testDb.Driver.Objectives.ReadAsync(row.Id).ConfigureAwait(false))!;
+                    AssertEqual(expected.Rank + 1, preserved.Rank);
+                    AssertEqual("Legacy edit survived", preserved.Title);
+                }
+            }));
+
 
             cases.Add(CaseAsync("create_update_enumerate_and_delete_manages_scoped_objectives", "CreateUpdateEnumerateAndDeleteAsync manages scoped objectives", TestTags.Positive, async () =>
             {
@@ -241,102 +304,109 @@ namespace Test.Shared.Suites.Services
             cases.Add(CaseAsync("enumerate_backfills_latest_snapshot_into_normalized_storage", "EnumerateAsync backfills latest snapshot into normalized objective storage", TestTags.Positive, async () =>
             {
                 using TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false);
-                ObjectiveService objectives = new ObjectiveService(testDb.Driver);
-
-                string tenantId = "ten_objective_backfill";
-                string userId = "usr_objective_backfill";
-                await EnsureTenantAndUserAsync(testDb, tenantId, userId).ConfigureAwait(false);
-
-                DateTime createdUtc = DateTime.UtcNow.AddMinutes(-30);
-                Objective original = new Objective
+                // Server fixtures reset tables but reuse a driver whose one-time backfill already ran.
+                // A real fresh driver models startup over these committed historical snapshots.
+                using (DatabaseDriver? startupDriver = TestDatabaseConfig.IsSqlite ? null
+                    : await DatabaseDriverFactory.CreateAndInitializeAsync(
+                        TestDatabaseConfig.BuildSettings(TestDatabaseConfig.BaseDatabaseName + "_shared")).ConfigureAwait(false))
                 {
-                    Id = "obj_backfill_latest_snapshot",
-                    TenantId = tenantId,
-                    UserId = userId,
-                    Title = "Original backlog title",
-                    Description = "Original description",
-                    Status = ObjectiveStatusEnum.Scoped,
-                    Kind = ObjectiveKindEnum.Feature,
-                    Priority = ObjectivePriorityEnum.P2,
-                    Rank = 100,
-                    BacklogState = ObjectiveBacklogStateEnum.Inbox,
-                    Effort = ObjectiveEffortEnum.M,
-                    CreatedUtc = createdUtc,
-                    LastUpdateUtc = createdUtc.AddMinutes(1)
-                };
+                    ObjectiveService objectives = new ObjectiveService(startupDriver ?? testDb.Driver);
 
-                Objective latest = new Objective
-                {
-                    Id = original.Id,
-                    TenantId = tenantId,
-                    UserId = userId,
-                    Title = "Latest backlog title",
-                    Description = "Latest description",
-                    Status = ObjectiveStatusEnum.Planned,
-                    Kind = ObjectiveKindEnum.Bug,
-                    Priority = ObjectivePriorityEnum.P0,
-                    Rank = 5,
-                    BacklogState = ObjectiveBacklogStateEnum.ReadyForPlanning,
-                    Effort = ObjectiveEffortEnum.S,
-                    RefinementSummary = "Use the safer release rollback path.",
-                    CreatedUtc = createdUtc,
-                    LastUpdateUtc = createdUtc.AddMinutes(10)
-                };
+                    string tenantId = "ten_objective_backfill";
+                    string userId = "usr_objective_backfill";
+                    await EnsureTenantAndUserAsync(testDb, tenantId, userId).ConfigureAwait(false);
 
-                await testDb.Driver.Events.CreateAsync(new ArmadaEvent
-                {
-                    TenantId = tenantId,
-                    UserId = userId,
-                    EventType = "objective.snapshot",
-                    EntityType = "objective",
-                    EntityId = original.Id,
-                    Message = original.Title,
-                    Payload = JsonSerializer.Serialize(original),
-                    CreatedUtc = original.LastUpdateUtc
-                }).ConfigureAwait(false);
+                    DateTime createdUtc = DateTime.UtcNow.AddMinutes(-30);
+                    Objective original = new Objective
+                    {
+                        Id = "obj_backfill_latest_snapshot",
+                        TenantId = tenantId,
+                        UserId = userId,
+                        Title = "Original backlog title",
+                        Description = "Original description",
+                        Status = ObjectiveStatusEnum.Scoped,
+                        Kind = ObjectiveKindEnum.Feature,
+                        Priority = ObjectivePriorityEnum.P2,
+                        Rank = 100,
+                        BacklogState = ObjectiveBacklogStateEnum.Inbox,
+                        Effort = ObjectiveEffortEnum.M,
+                        CreatedUtc = createdUtc,
+                        LastUpdateUtc = createdUtc.AddMinutes(1)
+                    };
 
-                await testDb.Driver.Events.CreateAsync(new ArmadaEvent
-                {
-                    TenantId = tenantId,
-                    UserId = userId,
-                    EventType = "objective.snapshot",
-                    EntityType = "objective",
-                    EntityId = latest.Id,
-                    Message = latest.Title,
-                    Payload = JsonSerializer.Serialize(latest),
-                    CreatedUtc = latest.LastUpdateUtc
-                }).ConfigureAwait(false);
+                    Objective latest = new Objective
+                    {
+                        Id = original.Id,
+                        TenantId = tenantId,
+                        UserId = userId,
+                        Title = "Latest backlog title",
+                        Description = "Latest description",
+                        Status = ObjectiveStatusEnum.Planned,
+                        Kind = ObjectiveKindEnum.Bug,
+                        Priority = ObjectivePriorityEnum.P0,
+                        Rank = 5,
+                        BacklogState = ObjectiveBacklogStateEnum.ReadyForPlanning,
+                        Effort = ObjectiveEffortEnum.S,
+                        RefinementSummary = "Use the safer release rollback path.",
+                        CreatedUtc = createdUtc,
+                        LastUpdateUtc = createdUtc.AddMinutes(10)
+                    };
 
-                AuthContext auth = AuthContext.Authenticated(tenantId, userId, false, true, "UnitTest");
-                EnumerationResult<Objective> result = await objectives.EnumerateAsync(auth, new ObjectiveQuery
-                {
-                    PageNumber = 1,
-                    PageSize = 25,
-                    Search = "Latest backlog title"
-                }).ConfigureAwait(false);
+                    await testDb.Driver.Events.CreateAsync(new ArmadaEvent
+                    {
+                        TenantId = tenantId,
+                        UserId = userId,
+                        EventType = "objective.snapshot",
+                        EntityType = "objective",
+                        EntityId = original.Id,
+                        Message = original.Title,
+                        Payload = JsonSerializer.Serialize(original),
+                        CreatedUtc = original.LastUpdateUtc
+                    }).ConfigureAwait(false);
 
-                AssertEqual(1, result.Objects.Count);
-                AssertEqual(latest.Id, result.Objects[0].Id);
-                AssertEqual(latest.Title, result.Objects[0].Title);
-                AssertEqual(latest.Description, result.Objects[0].Description);
-                AssertEqual(latest.Status, result.Objects[0].Status);
-                AssertEqual(latest.Kind, result.Objects[0].Kind);
-                AssertEqual(latest.Priority, result.Objects[0].Priority);
-                AssertEqual(latest.Rank, result.Objects[0].Rank);
-                AssertEqual(latest.BacklogState, result.Objects[0].BacklogState);
-                AssertEqual(latest.Effort, result.Objects[0].Effort);
-                AssertEqual(latest.RefinementSummary, result.Objects[0].RefinementSummary);
+                    await testDb.Driver.Events.CreateAsync(new ArmadaEvent
+                    {
+                        TenantId = tenantId,
+                        UserId = userId,
+                        EventType = "objective.snapshot",
+                        EntityType = "objective",
+                        EntityId = latest.Id,
+                        Message = latest.Title,
+                        Payload = JsonSerializer.Serialize(latest),
+                        CreatedUtc = latest.LastUpdateUtc
+                    }).ConfigureAwait(false);
 
-                Objective? stored = await testDb.Driver.Objectives.ReadAsync(latest.Id).ConfigureAwait(false);
-                stored = NotNull(stored);
-                AssertEqual(latest.Title, stored.Title);
-                AssertEqual(latest.Status, stored.Status);
-                AssertEqual(latest.Kind, stored.Kind);
-                AssertEqual(latest.Priority, stored.Priority);
-                AssertEqual(latest.Rank, stored.Rank);
-                AssertEqual(latest.BacklogState, stored.BacklogState);
-                AssertEqual(latest.Effort, stored.Effort);
-                AssertEqual(latest.RefinementSummary, stored.RefinementSummary);
+                    AuthContext auth = AuthContext.Authenticated(tenantId, userId, false, true, "UnitTest");
+                    EnumerationResult<Objective> result = await objectives.EnumerateAsync(auth, new ObjectiveQuery
+                    {
+                        PageNumber = 1,
+                        PageSize = 25,
+                        Search = "Latest backlog title"
+                    }).ConfigureAwait(false);
+
+                    AssertEqual(1, result.Objects.Count);
+                    AssertEqual(latest.Id, result.Objects[0].Id);
+                    AssertEqual(latest.Title, result.Objects[0].Title);
+                    AssertEqual(latest.Description, result.Objects[0].Description);
+                    AssertEqual(latest.Status, result.Objects[0].Status);
+                    AssertEqual(latest.Kind, result.Objects[0].Kind);
+                    AssertEqual(latest.Priority, result.Objects[0].Priority);
+                    AssertEqual(latest.Rank, result.Objects[0].Rank);
+                    AssertEqual(latest.BacklogState, result.Objects[0].BacklogState);
+                    AssertEqual(latest.Effort, result.Objects[0].Effort);
+                    AssertEqual(latest.RefinementSummary, result.Objects[0].RefinementSummary);
+
+                    Objective? stored = await testDb.Driver.Objectives.ReadAsync(latest.Id).ConfigureAwait(false);
+                    stored = NotNull(stored);
+                    AssertEqual(latest.Title, stored.Title);
+                    AssertEqual(latest.Status, stored.Status);
+                    AssertEqual(latest.Kind, stored.Kind);
+                    AssertEqual(latest.Priority, stored.Priority);
+                    AssertEqual(latest.Rank, stored.Rank);
+                    AssertEqual(latest.BacklogState, stored.BacklogState);
+                    AssertEqual(latest.Effort, stored.Effort);
+                    AssertEqual(latest.RefinementSummary, stored.RefinementSummary);
+                }
             }));
 
             // Audit addition: reading an unknown objective returns null (confirmed against source).

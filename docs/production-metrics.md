@@ -180,6 +180,15 @@ failure or captain recovery relaunch runs the mission again, when a Judge is
 re-run in place, when a mission is restarted from any client, when a review is
 denied, when a mission fails or its landing fails, and when work lands.
 
+For a merged pull request, a `Landed` fact requires provider evidence for the
+recorded request URL, captured source commit, actual target branch, and actual
+merge or squash commit. Armada refreshes that target branch and verifies that
+it contains the provider commit. The fact records that commit, not a later
+branch head or the vessel's current default branch. Missing identity fields,
+a failed refresh, or an unrelated target do not produce a `Landed` fact.
+Native and Harbor repositories use the same evidence rules. A merged status
+alone is not proof of publication.
+
 A mission that ran before facts existed has no `AttemptStarted` fact. The
 summary classifies it as historical and does not guess its history.
 

@@ -262,7 +262,7 @@ namespace Armada.Core.Services
                 .ToList();
             result.DeploymentMetadata = BuildDeploymentMetadata(profile);
 
-            if (usesOwnedCheckout && profile.EnvironmentVariables != null && profile.EnvironmentVariables.Count > 0)
+            if (usesOwnedCheckout && !HarborCommandEnvironmentPolicy.IsSupported(profile.EnvironmentVariables))
             {
                 AddIssue(result, "harbor_owned_environment_unsupported", ReadinessSeverityEnum.Error,
                     "Harbor command environment unavailable", "This workflow profile requires per-run environment values that the Harbor command contract does not send.", profile.Name);

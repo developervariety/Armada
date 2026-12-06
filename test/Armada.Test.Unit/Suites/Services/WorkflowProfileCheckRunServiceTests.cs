@@ -710,6 +710,8 @@ namespace Armada.Test.Unit.Suites.Services
                         CommitHash = reviewed,
                         Label = "unit-test",
                         Command = unitTest,
+                        EnvironmentFingerprint = DefinitionOfDoneCommandPasses.FingerprintEnvironment(new Dictionary<string, string>
+                        { [BuildServerEnvironment.TelemetryOptOutVariable] = "1" }),
                         CompletedUtc = gatePassedUtc
                     });
 
@@ -786,6 +788,8 @@ namespace Armada.Test.Unit.Suites.Services
                             CommitHash = queuedCommit,
                             Label = "unit-test",
                             Command = unitTest,
+                            EnvironmentFingerprint = DefinitionOfDoneCommandPasses.FingerprintEnvironment(new Dictionary<string, string>
+                            { [BuildServerEnvironment.TelemetryOptOutVariable] = "1" }),
                             CompletedUtc = gatePassedUtc
                         });
                     }
@@ -800,6 +804,20 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertEqual("msn_gate_queued", satisfiedAfterWait.SatisfiedBy!.MissionId);
                     AssertFalse((satisfiedAfterWait.Output ?? String.Empty).Contains("suite-ran", StringComparison.Ordinal), "the queued check did not run the suite again");
                     AssertNull(satisfiedAfterWait.DurationMs);
+
+                    string wrongEnvironmentCommit = new string('b', 40);
+                    DefinitionOfDoneCommandPasses.Record(new DefinitionOfDoneCommandPass
+                    {
+                        MissionId = "msn_gate_wrong_environment", VesselId = vessel.Id, CommitHash = wrongEnvironmentCommit,
+                        Label = "unit-test", Command = unitTest,
+                        EnvironmentFingerprint = DefinitionOfDoneCommandPasses.FingerprintEnvironment(new Dictionary<string, string>
+                        { [BuildServerEnvironment.TelemetryOptOutVariable] = "0" }), CompletedUtc = gatePassedUtc
+                    });
+                    CheckRun wrongEnvironment = await testDb.Driver.CheckRuns.CreateAsync(ArmedAt(wrongEnvironmentCommit)).ConfigureAwait(false);
+                    CheckRun rejectedEnvironment = await checkRuns.RunPendingAsync(auth, wrongEnvironment.Id).ConfigureAwait(false);
+                    AssertEqual(CheckRunStatusEnum.Failed, rejectedEnvironment.Status, "A different effective environment cannot satisfy the Check.");
+                    AssertNull(rejectedEnvironment.SatisfiedBy);
+                    AssertContains("suite-ran", rejectedEnvironment.Output ?? String.Empty);
 
                     CheckRun other = await testDb.Driver.CheckRuns.CreateAsync(ArmedAt(new string('e', 40))).ConfigureAwait(false);
                     CheckRun ran = await checkRuns.RunPendingAsync(auth, other.Id).ConfigureAwait(false);

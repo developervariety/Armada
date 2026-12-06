@@ -1046,7 +1046,9 @@ namespace Armada.Core.Database.SqlServer.Queries
                     @"ALTER TABLE vessels ADD auto_resolve_add_only_markdown BIT NOT NULL DEFAULT 1;"),
                 new SchemaMigration(143, "Persist per-vessel Judge finding thresholds",
                     @"ALTER TABLE vessels ADD judge_finding_threshold INT NOT NULL DEFAULT 5;"),
-                new SchemaMigration(144, "Persist per-mission automatic-work permission", MissionAutomaticWorkPermissionSchema.SqlServerStatements)
+                new SchemaMigration(144, "Persist per-mission automatic-work permission", MissionAutomaticWorkPermissionSchema.SqlServerStatements),
+                new SchemaMigration(154, "Persist verified landing fact metadata", MissionLandedFactSchema.SqlServerStatements),
+                new SchemaMigration(155, "Persist trusted profile resource admission", WorkflowProfileAdmissionPersistence.SqlServerStatements)
             };
         }
 

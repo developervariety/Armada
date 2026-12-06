@@ -2,6 +2,8 @@ namespace Armada.Test.Unit.Suites.Services
 {
     using System;
     using System.Collections.Generic;
+    using System.Text.Json;
+    using Armada.Core.Models;
     using System.Threading;
     using System.Threading.Tasks;
     using Armada.Core.Services;
@@ -19,6 +21,72 @@ namespace Armada.Test.Unit.Suites.Services
 
         protected override async Task RunTestsAsync()
         {
+            await RunTest("Gh merge evidence reads the actual URL base source and merge commit without a boolean fallback", async () =>
+            {
+                string url = "https://github.com/example/repository/pull/1";
+                string source = new string('1', 40);
+                string merged = new string('2', 40);
+                List<InvokedCli> calls = new List<InvokedCli>();
+                string response = JsonSerializer.Serialize(new Dictionary<string, object?>
+                {
+                    ["url"] = url, ["state"] = "MERGED", ["baseRefName"] = "release", ["headRefOid"] = source,
+                    ["mergeCommit"] = new Dictionary<string, string> { ["oid"] = merged }
+                });
+                GhPullRequestService service = new GhPullRequestService("gh", "fixture-context", (directory, executable, arguments, token) =>
+                {
+                    calls.Add(new InvokedCli(directory, arguments));
+                    return Task.FromResult(response);
+                });
+                PullRequestMergeEvidence? evidence = await service.ReadMergeEvidenceAsync(url).ConfigureAwait(false);
+                AssertNotNull(evidence);
+                AssertTrue(evidence!.Matches(url, source));
+                AssertEqual("release", evidence.TargetBranch);
+                AssertEqual(merged, evidence.MergeCommitHash);
+                AssertArgvEqual(new[] { "pr", "view", url, "--json", "url,state,baseRefName,headRefOid,mergeCommit" }, calls[0].Args, "bounded metadata fields");
+                response = "{\"state\":\"MERGED\"}";
+                AssertNull(await service.ReadMergeEvidenceAsync(url).ConfigureAwait(false), "Merged alone cannot create a publication receipt.");
+                response = "not-json";
+                AssertNull(await service.ReadMergeEvidenceAsync(url).ConfigureAwait(false));
+            }).ConfigureAwait(false);
+
+            await RunTest("Glab merge evidence binds target and diff head and prefers the actual merge over its squash ancestor", async () =>
+            {
+                string url = "https://gitlab.com/example/repository/-/merge_requests/1";
+                string source = new string('1', 40);
+                string merged = new string('2', 40);
+                string squash = new string('3', 40);
+                Dictionary<string, object?> fields = new Dictionary<string, object?>
+                {
+                    ["web_url"] = url, ["state"] = "merged", ["target_branch"] = "release", ["sha"] = new string('4', 40),
+                    ["diff_refs"] = new Dictionary<string, string> { ["head_sha"] = source },
+                    ["merge_commit_sha"] = merged, ["squash_commit_sha"] = squash
+                };
+                GlabPullRequestService service = new GlabPullRequestService("glab", "fixture-context",
+                    (directory, executable, arguments, token) => Task.FromResult(JsonSerializer.Serialize(fields)));
+                PullRequestMergeEvidence? evidence = await service.ReadMergeEvidenceAsync(url).ConfigureAwait(false);
+                AssertNotNull(evidence);
+                AssertTrue(evidence!.Matches(url, source));
+                AssertEqual("release", evidence.TargetBranch);
+                AssertEqual(merged, evidence.MergeCommitHash);
+                fields["merge_commit_sha"] = null;
+                AssertEqual(squash, (await service.ReadMergeEvidenceAsync(url).ConfigureAwait(false))!.MergeCommitHash);
+                fields["squash_commit_sha"] = null;
+                AssertNull(await service.ReadMergeEvidenceAsync(url).ConfigureAwait(false));
+            }).ConfigureAwait(false);
+
+            await RunTest("Merge evidence refuses a different URL source or incomplete merge identity", () =>
+            {
+                string url = "https://github.com/example/repository/pull/1";
+                PullRequestMergeEvidence evidence = new PullRequestMergeEvidence
+                { Url = url, IsMerged = true, TargetBranch = "main", SourceHeadCommitHash = new string('1', 40), MergeCommitHash = new string('2', 40) };
+                AssertTrue(evidence.Matches(url, new string('1', 40)));
+                AssertFalse(evidence.Matches("https://github.com/example/repository/pull/2", new string('1', 40)));
+                AssertFalse(evidence.Matches(url, new string('3', 40)));
+                evidence.MergeCommitHash = "";
+                AssertFalse(evidence.Matches(url, new string('1', 40)));
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
+
             await RunTest("Gh_CreateAsync_InvokesExpectedArgv", async () =>
             {
                 List<InvokedCli> calls = new List<InvokedCli>();

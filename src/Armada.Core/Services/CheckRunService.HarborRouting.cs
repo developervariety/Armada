@@ -28,7 +28,8 @@ namespace Armada.Core.Services
             if (String.IsNullOrWhiteSpace(runnerId) || String.IsNullOrWhiteSpace(grantId))
                 throw new InvalidOperationException("harbor_owned_check_route_invalid");
             Dictionary<string, string> commandEnvironment = await BuildCommandEnvironmentAsync(profile, run, token).ConfigureAwait(false);
-            if (commandEnvironment.Count != 0)
+            if (HasUnsupportedHarborCheckEnvironment(profile?.EnvironmentVariables)
+                || HasUnsupportedHarborCheckEnvironment(commandEnvironment))
                 throw new InvalidOperationException("harbor_owned_check_profile_environment_unsupported");
             string requestedRevision = !String.IsNullOrWhiteSpace(run.CommitHash) ? run.CommitHash!
                 : !String.IsNullOrWhiteSpace(run.BranchName) ? run.BranchName!
@@ -93,6 +94,11 @@ namespace Armada.Core.Services
             if (String.IsNullOrWhiteSpace(configured.RepositoryGrantId))
                 throw new InvalidOperationException("harbor_owned_check_grant_missing");
             return new HarborCheckRoute(configured.RunnerId, configured.RepositoryGrantId!);
+        }
+
+        private static bool HasUnsupportedHarborCheckEnvironment(IReadOnlyDictionary<string, string>? environment)
+        {
+            return !HarborCommandEnvironmentPolicy.IsSupported(environment);
         }
 
     }

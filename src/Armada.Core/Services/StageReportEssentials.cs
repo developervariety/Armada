@@ -298,6 +298,8 @@ namespace Armada.Core.Services
             HashSet<string> plainFindings = new HashSet<string>(StringComparer.Ordinal);
             string section = String.Empty;
             string leadIn = String.Empty;
+            string nestedListLead = String.Empty;
+            int nestedListIndent = -1;
             string paragraphLead = String.Empty;
             int protectedHeadingDepth = 0;
             bool inProposal = false;
@@ -318,6 +320,8 @@ namespace Armada.Core.Services
                     inProposal = true;
                     section = String.Empty;
                     leadIn = String.Empty;
+                    nestedListLead = String.Empty;
+                    nestedListIndent = -1;
                     paragraphLead = String.Empty;
                     protectedHeadingDepth = 0;
                     continue;
@@ -331,6 +335,8 @@ namespace Armada.Core.Services
                     }
                     inProposal = false;
                     leadIn = String.Empty;
+                    nestedListLead = String.Empty;
+                    nestedListIndent = -1;
                     paragraphLead = String.Empty;
                     continue;
                 }
@@ -342,6 +348,8 @@ namespace Armada.Core.Services
                 {
                     section = String.Empty;
                     leadIn = String.Empty;
+                    nestedListLead = String.Empty;
+                    nestedListIndent = -1;
                     paragraphLead = String.Empty;
                 }
                 string boldSection = BoldLineSection(raw);
@@ -350,6 +358,8 @@ namespace Armada.Core.Services
                     // A whole-line bold label such as "**Correctness**" opens a section the way a heading does.
                     // Any markdown heading after it closes it.
                     leadIn = String.Empty;
+                    nestedListLead = String.Empty;
+                    nestedListIndent = -1;
                     paragraphLead = String.Empty;
                     section = boldSection;
                     protectedHeadingDepth = _BoldSectionDepth;
@@ -358,6 +368,8 @@ namespace Armada.Core.Services
                 if (raw.StartsWith("#", StringComparison.Ordinal))
                 {
                     leadIn = String.Empty;
+                    nestedListLead = String.Empty;
+                    nestedListIndent = -1;
                     paragraphLead = String.Empty;
                     int headingDepth = raw.TakeWhile(character => character == '#').Count();
                     string recognizedSection = JudgeSection(raw);
@@ -377,6 +389,22 @@ namespace Armada.Core.Services
 
                 string item;
                 bool listItem = TryStripListPrefix(raw, out item);
+                int listIndent = lines[i].TakeWhile(Char.IsWhiteSpace).Count();
+                if (nestedListLead.Length > 0 && (!listItem || listIndent <= nestedListIndent))
+                {
+                    nestedListLead = String.Empty;
+                    nestedListIndent = -1;
+                }
+                string plainLead = item.Replace("**", String.Empty, StringComparison.Ordinal).Trim();
+                if (listItem && plainLead.EndsWith(":", StringComparison.Ordinal)
+                    && !_RequiredLeadIn.IsMatch(plainLead) && !_DefectLeadIn.IsMatch(plainLead)
+                    && (_PassingLeadIn.IsMatch(plainLead) || _LesserLeadIn.IsMatch(plainLead) || _EvidenceLeadIn.IsMatch(plainLead)))
+                {
+                    // A list-labelled lead-in governs only its indented child list, not its next sibling.
+                    nestedListLead = plainLead;
+                    nestedListIndent = listIndent;
+                    continue;
+                }
                 if (listItem)
                 {
                     // Classify the complete result, including an indented command or exit status.
@@ -417,8 +445,9 @@ namespace Armada.Core.Services
                 bool itemNamesDefect = findingSectionItem && (_ParagraphDefect.IsMatch(item) || _ParagraphDirective.IsMatch(item) || IsUnmarkedTestGap(item, section));
                 // Only the closing clause of a lead-in introduces the list: "... all match the source. Specific
                 // traces:" introduces neutral traces, not passing ones.
-                string leadClause = LastSentence(leadIn);
-                bool underLead = listItem && findingSectionItem && leadIn.Length > 0;
+                string activeLead = nestedListLead.Length > 0 ? nestedListLead : leadIn;
+                string leadClause = LastSentence(activeLead);
+                bool underLead = listItem && findingSectionItem && activeLead.Length > 0;
                 bool lesserLead = underLead && _LesserLeadIn.IsMatch(leadClause) && !_RequiredLeadIn.IsMatch(leadClause);
                 bool defectLead = underLead && !lesserLead && _DefectLeadIn.IsMatch(leadClause);
                 bool passingLead = underLead && !lesserLead && !defectLead && _PassingLeadIn.IsMatch(leadClause);
@@ -871,12 +900,37 @@ namespace Armada.Core.Services
                     + @"(?:;\s*" + count + @"\s+(?:(?:cases|C#|Python|JavaScript)\s+)?passed(?:,\s*" + count + @"\s+skipped)?)*[.!]?$", RegexOptions.IgnoreCase);
         }
 
+        // Positive receipts and handled negative cases are evidence, not required changes. Inspect
+        // the whole item, so a passing receipt followed by a real missing assertion stays a finding.
+        private static bool IsPassingEvidenceNarration(string item, string section)
+        {
+            string plain = item.Replace("**", String.Empty, StringComparison.Ordinal);
+            if (_ParagraphDefect.IsMatch(plain) || _ParagraphDirective.IsMatch(plain)
+                || Regex.IsMatch(plain, @"\b(?:missing\s+(?:test|assertion|coverage)|uncovered|untested|unhandled|must|should)\b", RegexOptions.IgnoreCase))
+                return false;
+            if (section == "Tests")
+            {
+                if (IsUnmarkedTestGap(plain, section) || _DefectWord.IsMatch(plain)) return false;
+                if (Regex.IsMatch(plain, @"^What\s+is\s+covered:\s+", RegexOptions.IgnoreCase)) return true;
+                return Regex.IsMatch(plain, @"^(?:Adopted\s+check|Focused\s+run):\s+", RegexOptions.IgnoreCase)
+                    && Regex.IsMatch(plain, @"\b0\s+(?:failed|failures?|errors?)\b", RegexOptions.IgnoreCase)
+                    && Regex.IsMatch(plain, @"\b(?:passed|gave|reported)\b", RegexOptions.IgnoreCase);
+            }
+            if (section != "Failure Modes") return false;
+            int colon = plain.IndexOf(':');
+            string body = colon < 0 ? plain : plain.Substring(colon + 1);
+            return Regex.IsMatch(body,
+                @"\b(?:returns?\s+(?:a\s+)?(?:plain|clear)\s+refusal|gives?\s+a\s+clear\s+message|returns?\s+the\s+same\s+failed\s+result\s+for\s+before\s+and\s+after)\b",
+                RegexOptions.IgnoreCase);
+        }
+
         private static bool IsExplicitSuccess(string item, string section)
         {
             if (_QualifiedWording.IsMatch(item)
                 || Regex.IsMatch(item.Replace("**", String.Empty, StringComparison.Ordinal),
                     @"\b(?:exit(?:ed)?(?:\s+code)?\s+[1-9]\d*|[1-9]\d*\s+(?:failed|failures?|errors?))\b", RegexOptions.IgnoreCase))
                 return false;
+            if (IsPassingEvidenceNarration(item, section)) return true;
             if (section == "Tests" && IsSuccessfulTestResult(item)) return true;
             if (Regex.IsMatch(item, @"^Failure mode\b.*\bhandled(?:\s+by\b.+)?[.!]?$", RegexOptions.IgnoreCase))
                 return !Regex.IsMatch(item, @"\b(not|never|unhandled|missing|still open|remains)\b", RegexOptions.IgnoreCase);

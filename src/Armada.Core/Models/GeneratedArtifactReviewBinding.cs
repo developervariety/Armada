@@ -25,5 +25,8 @@ namespace Armada.Core.Models
 
         /// <summary>Operator grant that lets this Judge rerun inside its Failed voyage; null for an ordinary review.</summary>
         public TerminalLandingContinuation? TerminalContinuation { get; set; }
+        /// <summary>Durable owner-bound auxiliary dock for a Harbor candidate; retained as provenance after cleanup.</summary>
+        public string? HarborPreparationDockId { get; set; }
+
     }
 }

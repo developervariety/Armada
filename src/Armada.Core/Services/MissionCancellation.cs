@@ -128,6 +128,7 @@ namespace Armada.Core.Services
             // slot other gates are waiting for. The completion handler records the gate as cancelled.
             DefinitionOfDoneGateRuns.Cancel(stored.Id);
             CaptainSuiteLeaseRegistry.ReleaseForMission(stored.Id);
+            await CaptainSuiteCommandLease.EndMissionAsync(database, stored.Id, token).ConfigureAwait(false);
 
             List<Mission> dependents = await MissionDependentCancellation.CancelBlockedAsync(
                 database,

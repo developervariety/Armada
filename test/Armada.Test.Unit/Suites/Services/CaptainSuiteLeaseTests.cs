@@ -13,6 +13,7 @@ namespace Armada.Test.Unit.Suites.Services
     using Armada.Core.Services.Interfaces;
     using Armada.Core.Settings;
     using Armada.Server.Mcp;
+    using Armada.Runtimes.Tools;
     using Armada.Server.Mcp.Tools;
     using Armada.Test.Common;
     using Armada.Test.Unit.TestHelpers;
@@ -24,7 +25,7 @@ namespace Armada.Test.Unit.Suites.Services
     /// Captain suite lease: per-vessel and host-wide limits, wait position, named wait event, auto-release,
     /// and the mission-scoped MCP tool.
     /// </summary>
-    public sealed class CaptainSuiteLeaseTests : TestSuite
+    public sealed partial class CaptainSuiteLeaseTests : TestSuite
     {
         /// <inheritdoc />
         public override string Name => "Captain Suite Lease";
@@ -32,6 +33,177 @@ namespace Armada.Test.Unit.Suites.Services
         /// <inheritdoc />
         protected override async Task RunTestsAsync()
         {
+            await RunTest("Captured suite release cannot revoke a replacement grant", async () =>
+            {
+                string mission = "msn_release_" + Guid.NewGuid().ToString("N");
+                string vessel = "vsl_release_" + Guid.NewGuid().ToString("N");
+                Func<long?> reader = HostWideCommandLock.MemoryReader;
+                int floor = HostWideCommandLock.MemoryFloorMb;
+                try
+                {
+                    HostWideCommandLock.SetMemoryReader(() => null); HostWideCommandLock.SetMemoryFloorMb(0);
+                    using (IDisposable original = await CaptainSuiteLeaseRegistry.AcquireAsync(mission, vessel, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false))
+                    {
+                        Action release = CaptainSuiteLeaseRegistry.CaptureRelease(mission);
+                        release();
+                        using (IDisposable replacement = await CaptainSuiteLeaseRegistry.AcquireAsync(mission, vessel, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false))
+                        {
+                            string generation = CaptainSuiteLeaseRegistry.GrantedGeneration(mission)!;
+                            release();
+                            AssertTrue(CaptainSuiteLeaseRegistry.IsGranted(mission));
+                            AssertEqual(generation, CaptainSuiteLeaseRegistry.GrantedGeneration(mission));
+                        }
+                    }
+                }
+                finally { CaptainSuiteLeaseRegistry.ReleaseForMission(mission); RestoreLock(reader, floor); }
+            });
+            await RunOperatorRecoveryTestsAsync().ConfigureAwait(false);
+            await RunPersistentManagedGrantTestsAsync().ConfigureAwait(false);
+            await RunTest("Managed command grants require durable exact owner source expiry and a granted slot", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    string workspace = Path.Combine(Path.GetTempPath(), "suite-command-" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(workspace);
+                    Func<long?> previousReader = HostWideCommandLock.MemoryReader;
+                    int previousFloor = HostWideCommandLock.MemoryFloorMb;
+                    string missionId = String.Empty;
+                    try
+                    {
+                        HostWideCommandLock.SetMemoryReader(() => null); HostWideCommandLock.SetMemoryFloorMb(0);
+                        Vessel vessel = await testDb.Driver.Vessels.CreateAsync(new Vessel("ExampleVessel", "https://example.invalid/repo.git")
+                        { TenantId = Constants.DefaultTenantId, UserId = Constants.DefaultUserId }).ConfigureAwait(false);
+                        Captain captain = await testDb.Driver.Captains.CreateAsync(new Captain("lease-owner")
+                        { TenantId = vessel.TenantId, UserId = vessel.UserId }).ConfigureAwait(false);
+                        Dock dock = await testDb.Driver.Docks.CreateAsync(new Dock(vessel.Id)
+                        { TenantId = vessel.TenantId, UserId = vessel.UserId, CaptainId = captain.Id, WorktreePath = workspace }).ConfigureAwait(false);
+                        Mission mission = await testDb.Driver.Missions.CreateAsync(new Mission("Managed test command")
+                        { TenantId = vessel.TenantId, UserId = vessel.UserId, VesselId = vessel.Id, CaptainId = captain.Id,
+                            DockId = dock.Id, StartedUtc = DateTime.UtcNow, Status = MissionStatusEnum.InProgress }).ConfigureAwait(false);
+                        missionId = mission.Id;
+                        StubGitService git = new StubGitService { HeadCommitHashResult = new string('a', 40) };
+                        async Task RefusesAsync(string expected, string owner)
+                        {
+                            bool refused = false;
+                            try { using (IDisposable unexpected = await CaptainSuiteCommandLease.AdmitAsync(testDb.Driver, git,
+                                mission.Id, owner, mission.StartedUtc, workspace, 10).ConfigureAwait(false))
+                                {                         }
+                            }
+                            catch (InvalidOperationException ex) { refused = ex.Message.Contains(expected, StringComparison.Ordinal); }
+                            AssertTrue(refused, "Refusal must name " + expected);
+                        }
+                        RunCommandTool guarded = new RunCommandTool
+                        { RequireCommandLease = true, AdmitCommandAsync = (_, directory, timeout, token) =>
+                            CaptainSuiteCommandLease.AdmitAsync(testDb.Driver, git, mission.Id, captain.Id, mission.StartedUtc, directory, timeout, token) };
+                        ToolResult blocked = await guarded.ExecuteAsync("no-grant", JsonSerializer.Serialize(new
+                        { command = "echo started > process-started.txt", timeout_seconds = 10 }), workspace, CancellationToken.None).ConfigureAwait(false);
+                        AssertFalse(blocked.Success); AssertFalse(File.Exists(Path.Combine(workspace, "process-started.txt")), "Actual persisted-authority guard prevents the process, not just a mocked callback.");
+                        await RefusesAsync("not_granted", captain.Id).ConfigureAwait(false);
+                        HostWideCommandLock.SetVesselSlotCount(1);
+                        using (IDisposable held = await CaptainSuiteLeaseRegistry.AcquireAsync(mission.Id, vessel.Id, CancellationToken.None).ConfigureAwait(false))
+                        {
+                            string queuedId = "msn_queued_command_" + Guid.NewGuid().ToString("N");
+                            Task<IDisposable> queuedAcquire = CaptainSuiteLeaseRegistry.AcquireAsync(queuedId, vessel.Id, CancellationToken.None);
+                            try
+                            {
+                                AssertFalse(queuedAcquire.IsCompleted);
+                                RunCommandTool queuedTool = new RunCommandTool { RequireCommandLease = true,
+                                    AdmitCommandAsync = (_, directory, timeout, token) => CaptainSuiteCommandLease.AdmitAsync(testDb.Driver,
+                                    git, queuedId, captain.Id, mission.StartedUtc, directory, timeout, token) };
+                                ToolResult queued = await queuedTool.ExecuteAsync("queued-grant", JsonSerializer.Serialize(new
+                                { command = "echo started > queued-started.txt", timeout_seconds = 10 }), workspace, CancellationToken.None).ConfigureAwait(false);
+                                AssertFalse(queued.Success); AssertTrue(queued.Content.Contains("suite_lease_queued", StringComparison.Ordinal));
+                                AssertFalse(File.Exists(Path.Combine(workspace, "queued-started.txt")));
+                            }
+                            finally
+                            {
+                                CaptainSuiteLeaseRegistry.ReleaseForMission(queuedId);
+                                try { using (IDisposable cancelledGrant = await queuedAcquire.ConfigureAwait(false))
+                                    {                         }
+                                }
+                                catch (OperationCanceledException) { }
+                            }
+                            await RefusesAsync("missing_or_expired", captain.Id).ConfigureAwait(false);
+                            string grantId = await CaptainSuiteCommandLease.PersistGrantAsync(testDb.Driver, mission, git).ConfigureAwait(false);
+                            AssertNotNull(await testDb.Driver.Events.ReadAsync(grantId).ConfigureAwait(false), "Dedicated evidence identity persists.");
+                            using (IDisposable admitted = await CaptainSuiteCommandLease.AdmitAsync(testDb.Driver, git,
+                            mission.Id, captain.Id, mission.StartedUtc, workspace, 10).ConfigureAwait(false)) { }
+                            ToolResult actual = await guarded.ExecuteAsync("valid-grant", JsonSerializer.Serialize(new
+                            { command = "echo admitted; exit 11", timeout_seconds = 10 }), workspace, CancellationToken.None).ConfigureAwait(false);
+                            CommandExitWire output = JsonSerializer.Deserialize<CommandExitWire>(actual.Content)!;
+                            AssertEqual(11, output.ExitCode, "Valid durable owner reaches the real process and preserves its nonzero exit.");
+                            await RefusesAsync("wrong_owner_or_launch", "another-captain").ConfigureAwait(false);
+                            git.HeadCommitHashResult = new string('b', 40);
+                            await RefusesAsync("source_changed", captain.Id).ConfigureAwait(false);
+                            git.HeadCommitHashResult = new string('a', 40);
+                            await CaptainSuiteCommandLease.ReleaseAsync(testDb.Driver, mission.Id).ConfigureAwait(false);
+                            await testDb.Driver.CoordinationLeases.TryAcquireAsync(CaptainSuiteCommandLease.Resource(mission.Id),
+                            grantId, TimeSpan.FromMilliseconds(1), mission.TenantId).ConfigureAwait(false);
+                            await RefusesAsync("missing_or_expired", captain.Id).ConfigureAwait(false);
+                            CaptainSuiteLeaseRegistry.Release(mission.Id);
+                            await RefusesAsync("not_granted", captain.Id).ConfigureAwait(false);
+                        }
+                    }
+                    finally { CaptainSuiteLeaseRegistry.ReleaseForMission(missionId); RestoreLock(previousReader, previousFloor); Directory.Delete(workspace, true); }
+                }
+            });
+
+            await RunTest("Release revokes new command pins but keeps the physical slot until admitted process ends", async () =>
+            {
+                string first = "msn_pin_" + Guid.NewGuid().ToString("N");
+                string second = "msn_pin_wait_" + Guid.NewGuid().ToString("N");
+                string vessel = "vsl_pin_" + Guid.NewGuid().ToString("N");
+                Func<long?> previousReader = HostWideCommandLock.MemoryReader;
+                int previousFloor = HostWideCommandLock.MemoryFloorMb;
+                IDisposable? pin = null;
+                using (CancellationTokenSource cancel = new CancellationTokenSource())
+                {
+                    try
+                    {
+                        HostWideCommandLock.SetMemoryReader(() => null); HostWideCommandLock.SetMemoryFloorMb(0);
+                        HostWideCommandLock.SetVesselSlotCount(1);
+                        using (IDisposable held = await CaptainSuiteLeaseRegistry.AcquireAsync(first, vessel, cancel.Token).ConfigureAwait(false))
+                        {
+                            string generation = CaptainSuiteLeaseRegistry.GrantedGeneration(first)!;
+                            pin = CaptainSuiteLeaseRegistry.PinGranted(first, generation);
+                            CaptainSuiteLeaseRegistry.Release(first);
+                            AssertFalse(CaptainSuiteLeaseRegistry.IsGranted(first));
+                            Task<IDisposable> waiter = CaptainSuiteLeaseRegistry.AcquireAsync(second, vessel, cancel.Token);
+                            AssertFalse(waiter.IsCompleted, "Physical slot stays occupied until the admitted command ends.");
+                            bool refused = false;
+                            try { using (IDisposable invalid = CaptainSuiteLeaseRegistry.PinGranted(first, generation))
+                                { }
+                            }
+                            catch (InvalidOperationException) { refused = true; }
+                            AssertTrue(refused, "A release cannot authorize a new process.");
+                            pin.Dispose(); pin = null;
+                            using (IDisposable next = await waiter.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false))
+                            {
+                                AssertTrue(CaptainSuiteLeaseRegistry.IsGranted(second));
+                            }
+                        }
+                    }
+                    finally { cancel.Cancel(); pin?.Dispose(); CaptainSuiteLeaseRegistry.ReleaseForMission(first); CaptainSuiteLeaseRegistry.ReleaseForMission(second); RestoreLock(previousReader, previousFloor); }
+                }
+            });
+
+            await RunTest("A trusted profile environment cannot be replaced by caller command environment arguments", async () =>
+            {
+                string workspace = Path.Combine(Path.GetTempPath(), "suite-profile-env-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(workspace);
+                try
+                {
+                    RunCommandTool tool = new RunCommandTool { RequireCommandLease = true,
+                        AdmitCommandAsync = (_, _, _, _) => Task.FromResult<IDisposable>(new ProfileEnvironmentPermit()) };
+                    ToolResult result = await tool.ExecuteAsync("trusted-env", JsonSerializer.Serialize(new
+                    { command = "printf '%s|%s' \"$ARMADA_PROFILE_TEST\" \"$DOTNET_CLI_TELEMETRY_OPTOUT\"", timeout_seconds = 10,
+                        environment = new { ARMADA_PROFILE_TEST = "caller-value" } }), workspace, CancellationToken.None).ConfigureAwait(false);
+                    AssertTrue(result.Success); AssertTrue(result.Content.Contains("server-profile-value|1", StringComparison.Ordinal));
+                    AssertFalse(result.Content.Contains("caller-value", StringComparison.Ordinal));
+                }
+                finally { Directory.Delete(workspace, true); }
+            });
+
             await RunTest("A second full-suite lease on the same vessel waits and names its position", async () =>
             {
                 string vessel = "vsl_" + "lease_one_" + Guid.NewGuid().ToString("N");
@@ -455,6 +627,13 @@ namespace Armada.Test.Unit.Suites.Services
             });
         }
 
+        private sealed class ProfileEnvironmentPermit : ITrustedCommandEnvironment
+        {
+            public System.Collections.Generic.IReadOnlyDictionary<string, string> Environment { get; } =
+                new System.Collections.Generic.Dictionary<string, string> { ["ARMADA_PROFILE_TEST"] = "server-profile-value", ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "0" };
+            public void Dispose() { }
+        }
+
         private static Task<Mission> CreateMissionAsync(TestDatabase testDb, Vessel vessel, string title)
         {
             return testDb.Driver.Missions.CreateAsync(new Mission(title)
@@ -526,5 +705,11 @@ namespace Armada.Test.Unit.Suites.Services
             HostWideCommandLock.SetSlotCount(1);
             HostWideCommandLock.SetVesselSlotCount(1);
         }
+        private sealed class CommandExitWire
+        {
+            [System.Text.Json.Serialization.JsonPropertyName("exit_code")]
+            public int ExitCode { get; set; }
+        }
+
     }
 }

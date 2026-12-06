@@ -9,10 +9,10 @@ namespace Armada.Core.Services
     using Armada.Core.Models;
 
     /// <summary>
-    /// How operator mail and a brief edit reach a captain. No shipped runtime injects either into a
-    /// process that is already running: CLI runtimes close stdin after the launch prompt, and the
-    /// in-process API loop does not poll signals between turns. A send or brief edit therefore stores
-    /// the change and, when the captain is running, names that fact on the response.
+    /// How operator mail and a brief edit reach a captain. No runtime writes follow-up instructions to
+    /// an already-running CLI's closed stdin. A bound mission can receive Mail at its next Armada MCP
+    /// tool result and explicitly acknowledge it. Storage is never described as delivery or a read receipt.
+    /// Brief edits remain next-launch changes, with an explicit notice.
     /// </summary>
     public static class SignalDelivery
     {
@@ -81,6 +81,18 @@ namespace Armada.Core.Services
             // A notice describes the recipient's state, so it is given only for a captain in the sender's tenant.
             if (!String.IsNullOrEmpty(signal.TenantId) && !String.IsNullOrEmpty(captain.TenantId)
                 && !String.Equals(signal.TenantId, captain.TenantId, StringComparison.Ordinal)) return signal;
+            if (System.Text.Encoding.UTF8.GetByteCount(signal.Payload ?? String.Empty) > MissionToolMailbox.MaximumMessageBytes)
+            {
+                signal.Delivery = StoredUntilNextLaunch;
+                signal.DeliveryReason = "mail_delivery_deferred_oversized: no mid-run receipt is claimed. Use a corrected admitted brief or cancel and redispatch.";
+                return signal;
+            }
+            if (await MissionToolMailbox.For(database).CanOfferSignalAsync(captain, signal, token).ConfigureAwait(false))
+            {
+                signal.Delivery = "pending_next_mcp_tool_turn";
+                signal.DeliveryReason = "Stored, not delivered or read. The current launch can receive this Mail in its next allowed Armada MCP tool result and must explicitly acknowledge it. No tool call means no mid-run delivery. Immediate steering is not guaranteed; cancel and redispatch when the instruction must apply now.";
+                return signal;
+            }
             if (RuntimeDeliversMidMissionMail(captain.Runtime)) return signal;
 
             signal.Delivery = StoredUntilNextLaunch;

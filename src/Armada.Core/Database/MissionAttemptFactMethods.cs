@@ -14,7 +14,7 @@ namespace Armada.Core.Database
     /// </summary>
     public sealed partial class MissionAttemptFactMethods : IMissionAttemptFactMethods
     {
-        private const string _Columns = "id, tenant_id, user_id, mission_id, voyage_id, vessel_id, root_mission_id, parent_mission_id, fact_type, is_rescue, reason_code, created_utc";
+        private const string _Columns = "id, tenant_id, user_id, mission_id, voyage_id, vessel_id, root_mission_id, parent_mission_id, fact_type, is_rescue, reason_code, created_utc, landed_commit_hash, target_branch";
         private readonly Func<DbConnection> _ConnectionFactory;
         private readonly DatabaseTypeEnum _Provider;
 
@@ -41,7 +41,7 @@ namespace Armada.Core.Database
                 {
                     using (DbCommand command = connection.CreateCommand())
                     {
-                        command.CommandText = "INSERT INTO mission_attempt_facts (" + _Columns + ") VALUES (@id, @tenant_id, @user_id, @mission_id, @voyage_id, @vessel_id, @root_mission_id, @parent_mission_id, @fact_type, @is_rescue, @reason_code, @created_utc);";
+                        command.CommandText = "INSERT INTO mission_attempt_facts (" + _Columns + ") VALUES (@id, @tenant_id, @user_id, @mission_id, @voyage_id, @vessel_id, @root_mission_id, @parent_mission_id, @fact_type, @is_rescue, @reason_code, @created_utc, @landed_commit_hash, @target_branch);";
                         ProductionFactSql.Add(command, "@id", fact.Id);
                         ProductionFactSql.Add(command, "@tenant_id", fact.TenantId);
                         ProductionFactSql.Add(command, "@user_id", fact.UserId);
@@ -54,6 +54,8 @@ namespace Armada.Core.Database
                         ProductionFactSql.AddBool(command, "@is_rescue", fact.IsRescue, _Provider);
                         ProductionFactSql.Add(command, "@reason_code", fact.ReasonCode);
                         ProductionFactSql.AddUtc(command, "@created_utc", fact.CreatedUtc, _Provider);
+                        ProductionFactSql.Add(command, "@landed_commit_hash", fact.LandedCommitHash);
+                        ProductionFactSql.Add(command, "@target_branch", fact.TargetBranch);
                         await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                     }
                 }
@@ -123,7 +125,9 @@ namespace Armada.Core.Database
                 FactType = parsed,
                 IsRescue = ProductionFactSql.ReadBool(reader["is_rescue"]),
                 ReasonCode = ProductionFactSql.ReadText(reader["reason_code"]),
-                CreatedUtc = ProductionFactSql.ReadUtc(reader["created_utc"])
+                CreatedUtc = ProductionFactSql.ReadUtc(reader["created_utc"]),
+                LandedCommitHash = ProductionFactSql.ReadText(reader["landed_commit_hash"]),
+                TargetBranch = ProductionFactSql.ReadText(reader["target_branch"])
             };
         }
     }

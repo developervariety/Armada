@@ -465,6 +465,8 @@ namespace Armada.Server
 
             bool hasAliases = missions.Any(m =>
                 !String.IsNullOrEmpty(m.Alias) || !String.IsNullOrEmpty(m.DependsOnMissionAlias));
+            if (request.ExpectedPipelineFingerprint != null && !hasAliases)
+                throw new InvalidOperationException("dispatch_pipeline_binding_requires_alias_owner");
             ObjectiveDispatchAdmission? admission = null;
             List<string> admissionObjectiveIds = CollectAdmissionObjectiveIds(objectiveId, request.LinkedObjectiveIds);
             if (admissionObjectiveIds.Count > 0 && _ObjectiveService != null)
@@ -511,7 +513,8 @@ namespace Armada.Server
                         request.Settings ?? _Settings,
                         stageSkip,
                         request.CaptainAssignments,
-                        request.IsEvaluation).ConfigureAwait(false);
+                        request.IsEvaluation,
+                        request.ExpectedPipelineFingerprint).ConfigureAwait(false);
                 }
                 else
                 {
@@ -1369,7 +1372,8 @@ namespace Armada.Server
             ArmadaSettings? settings = null,
             StageSkipRequest? stageSkip = null,
             List<CaptainAssignmentOverride>? captainOverrides = null,
-            bool isEvaluation = false)
+            bool isEvaluation = false,
+            string? expectedPipelineFingerprint = null)
         {
             if (vessel == null)
                 return new { Error = "Vessel not found: " + vesselId };
@@ -1385,6 +1389,9 @@ namespace Armada.Server
             }
 
             Pipeline? resolvedPipeline = await _Admiral.ResolvePipelineAsync(pipelineId, vessel).ConfigureAwait(false);
+            if (expectedPipelineFingerprint != null
+                && !String.Equals(expectedPipelineFingerprint, PipelineDispatchFingerprint.Compute(resolvedPipeline), StringComparison.Ordinal))
+                throw new InvalidOperationException("produced_review_pipeline_inputs_changed");
             PipelineStageSkipResult skipResult = PipelineStageSkip.Apply(resolvedPipeline, stageSkip);
             Pipeline? pipeline = skipResult.Pipeline;
             bool isMultiStage = AdmiralService.UsesPipelineStages(pipeline);

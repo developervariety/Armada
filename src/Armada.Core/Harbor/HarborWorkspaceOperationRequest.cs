@@ -99,5 +99,8 @@ namespace Armada.Core.Harbor
         /// </summary>
         public string? InventoryCommand { get; set; }
 
+        /// <summary>Bounded generation inputs; command text is never accepted from the server.</summary>
+        public HarborGeneratedArtifactRequest? GeneratedArtifacts { get; set; }
+
     }
 }

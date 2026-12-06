@@ -23,6 +23,9 @@ namespace Armada.Runtimes.Harbor.Workspace.Git
                 case HarborGitOperationEnum.UnlockWorktree:
                     path = targetCheckoutPath ?? checkoutPath;
                     return await EmptyAsync(git.UnlockWorktreeAsync(path, token)).ConfigureAwait(false);
+                case HarborGitOperationEnum.RefreshRemoteTrackingBranch:
+                    return await EmptyAsync(git.RefreshRemoteTrackingBranchAsync(SelectPath(request, checkoutPath, repositoryPath, true),
+                        RequiredBranch(request.BranchName), token)).ConfigureAwait(false);
                 case HarborGitOperationEnum.Fetch:
                     return await EmptyAsync(git.FetchAsync(SelectPath(request, checkoutPath, repositoryPath, true), token)).ConfigureAwait(false);
                 case HarborGitOperationEnum.PushBranch:

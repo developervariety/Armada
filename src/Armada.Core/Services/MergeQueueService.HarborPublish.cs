@@ -93,7 +93,7 @@ namespace Armada.Core.Services
                 entry.LastUpdateUtc = DateTime.UtcNow;
                 await _Database.MergeEntries.UpdateAsync(entry, token).ConfigureAwait(false);
                 await UpdateLandingJobFromEntryAsync(entry, null, token).ConfigureAwait(false);
-                await ReconcileLandedBranchMissionsAsync(entry, "Landed via merge queue entry " + entry.Id, token).ConfigureAwait(false);
+                await ReconcileLandedBranchMissionsAsync(entry, "Landed via merge queue entry " + entry.Id, token, head).ConfigureAwait(false);
             }
             FireIndexRefreshForVessel(entry.VesselId);
             FireSelfDeployAfterLand(entry, context.Vessel);

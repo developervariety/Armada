@@ -21,6 +21,7 @@ namespace Armada.Server.Harbor
                 BytesBase64 = request.BytesBase64, MaxBytes = request.MaxBytes,
                 MaxEntries = request.MaxEntries, TimeoutSeconds = request.TimeoutSeconds,
                 Recursive = request.Recursive, Overwrite = request.Overwrite, ReadOnly = request.ReadOnly, Detached = request.Detached,
+                GeneratedArtifacts = CopyGeneratedArtifacts(request.GeneratedArtifacts),
                 Git = CopyGitRequest(request.Git), Verification = CopyVerification(request.Verification),
                 VerificationOutput = CopyVerificationOutput(request.VerificationOutput),
                 InventoryCommand = request.InventoryCommand
@@ -47,6 +48,14 @@ namespace Armada.Server.Harbor
                     || (result.VerificationOutputId != null && result.VerificationCheckId == request.Verification?.CheckId))
                 && (request.Operation != HarborWorkspaceOperationEnum.ReadVerificationOutput
                     || result.VerificationCheckId == request.VerificationOutput?.CheckId)
+                && (request.Operation != HarborWorkspaceOperationEnum.PrepareGeneratedArtifacts || !result.Accepted
+                    || (result.GeneratedArtifacts != null
+                        && String.Equals(result.GeneratedArtifacts.SourceCommit, request.GeneratedArtifacts?.SourceCommit, StringComparison.OrdinalIgnoreCase)
+                        && String.Equals(result.GeneratedArtifacts.TargetBaseCommit, request.ExpectedHead, StringComparison.OrdinalIgnoreCase)
+                        && (result.GeneratedArtifacts.Outcome == "Failed"
+                            || (result.GeneratedArtifacts.Outcome == "Unchanged" && result.HeadCommit == request.ExpectedHead)
+                            || (result.GeneratedArtifacts.Outcome == "ReviewRequired" && FullCommit(result.GeneratedArtifacts.CandidateCommit)
+                                && result.GeneratedArtifacts.CandidateCommit == result.HeadCommit))))
                 && (!result.Accepted || request.ExpectedRepositoryFingerprint == null
                     || String.Equals(result.RepositoryFingerprint, request.ExpectedRepositoryFingerprint, StringComparison.Ordinal))
                 && SameBinding(result.Binding, request.Binding);

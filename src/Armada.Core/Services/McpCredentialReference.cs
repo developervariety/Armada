@@ -37,6 +37,12 @@ namespace Armada.Core.Services
         /// </summary>
         public string Token { get; }
 
+        /// <summary>Effective mission owner resolved by the credential issuer, not reconstructed from a fleet worker.</summary>
+        internal string? MissionOwnerTenantId { get; private set; }
+
+        /// <summary>Effective user encoded in this mission credential; never derived from captain ownership.</summary>
+        internal string? MissionOwnerUserId { get; private set; }
+
         /// <summary>
         /// True when a token value is present and the launch must set the environment variable.
         /// </summary>
@@ -72,6 +78,16 @@ namespace Armada.Core.Services
             if (String.IsNullOrWhiteSpace(sessionToken)) throw new ArgumentNullException(nameof(sessionToken));
             return new McpCredentialReference(McpLaunchCredential.EnvironmentVariable, sessionToken);
         }
+
+        /// <summary>Keep the exact principal used by the server credential issuer for launch binding.</summary>
+        internal static McpCredentialReference ForResolvedMission(string sessionToken, string tenantId, string userId)
+        {
+            McpCredentialReference credential = ForMission(sessionToken);
+            credential.MissionOwnerTenantId = tenantId;
+            credential.MissionOwnerUserId = userId;
+            return credential;
+        }
+
 
         /// <summary>
         /// A mission launch whose owner could not be resolved: the launch variable is named but left unset,

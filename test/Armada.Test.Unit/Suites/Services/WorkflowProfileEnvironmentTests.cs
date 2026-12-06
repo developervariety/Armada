@@ -101,7 +101,7 @@ namespace Armada.Test.Unit.Suites.Services
                         CheckRunService checkRuns = new CheckRunService(testDb.Driver, profiles, readiness, logging);
 
                         AuthContext auth = AuthContext.Authenticated(
-                            vessel.TenantId ?? "default", "usr_env", true, true, "UnitTest");
+                            vessel.TenantId ?? Armada.Core.Constants.DefaultTenantId, Armada.Core.Constants.DefaultUserId, true, true, "UnitTest");
 
                         CheckRun run = await checkRuns.RunAsync(auth, new CheckRunRequest
                         {

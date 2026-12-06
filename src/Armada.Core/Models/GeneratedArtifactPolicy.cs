@@ -16,5 +16,8 @@ namespace Armada.Core.Models
         /// Command executed in the isolated landing worktree before candidate validation and review.
         /// </summary>
         public string RegenerateCommand { get; set; } = string.Empty;
+
+        /// <summary>Explicit runner-local regeneration grant key; never shell text. Required only for Harbor worktrees.</summary>
+        public string? HarborRegenerateCommandKey { get; set; }
     }
 }

@@ -13,6 +13,11 @@ namespace Armada.Server
 
     public sealed partial class ResearchReplayService
     {
+        internal Task<List<ResearchReplayInstruction>> CaptureProducedReviewInstructionsAsync(List<Mission> stages, CancellationToken token)
+        {
+            return CaptureInstructionsAsync(stages, token);
+        }
+
         private async Task<List<ResearchReplayInstruction>> CaptureInstructionsAsync(List<Mission> stages, CancellationToken token)
         {
             List<ResearchReplayInstruction> captured = new List<ResearchReplayInstruction>();

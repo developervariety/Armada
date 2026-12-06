@@ -2,6 +2,8 @@ namespace Armada.Core.Services
 {
     using System;
     using System.Diagnostics;
+    using System.Text.Json.Serialization;
+    using Armada.Core.Models;
     using System.Text.Json;
     using System.Threading;
     using System.Threading.Tasks;
@@ -65,6 +67,50 @@ namespace Armada.Core.Services
             string[] args = new[] { "mr", "view", prUrl, "-F", "json" };
             string stdout = await InvokeAsync(args, token).ConfigureAwait(false);
             return ParseMergedFromMrJson(stdout);
+        }
+
+        /// <inheritdoc />
+        public async Task<PullRequestMergeEvidence?> ReadMergeEvidenceAsync(string prUrl, CancellationToken token = default)
+        {
+            if (String.IsNullOrWhiteSpace(prUrl)) throw new ArgumentException("PR URL is required.", nameof(prUrl));
+            string stdout = await InvokeAsync(new[] { "mr", "view", prUrl, "-F", "json" }, token).ConfigureAwait(false);
+            try
+            {
+                GlabMergeDetail? detail = JsonSerializer.Deserialize<GlabMergeDetail>(stdout);
+                if (detail == null) return null;
+                PullRequestMergeEvidence evidence = new PullRequestMergeEvidence
+                {
+                    Url = detail.WebUrl ?? String.Empty, IsMerged = String.Equals(detail.State, "merged", StringComparison.OrdinalIgnoreCase),
+                    TargetBranch = detail.TargetBranch ?? String.Empty, SourceHeadCommitHash = detail.DiffRefs?.HeadSha ?? detail.Sha ?? String.Empty,
+                    MergeCommitHash = detail.MergeCommitSha ?? detail.SquashCommitSha ?? String.Empty
+                };
+                return evidence.Matches(prUrl, evidence.SourceHeadCommitHash) ? evidence : null;
+            }
+            catch (JsonException) { return null; }
+        }
+
+        private sealed class GlabMergeDetail
+        {
+            /// <summary>Provider canonical URL.</summary>
+            [JsonPropertyName("web_url")] public string? WebUrl { get; set; }
+            /// <summary>Provider request state.</summary>
+            [JsonPropertyName("state")] public string? State { get; set; }
+            /// <summary>Actual target branch.</summary>
+            [JsonPropertyName("target_branch")] public string? TargetBranch { get; set; }
+            /// <summary>Recorded source SHA when diff refs are absent.</summary>
+            [JsonPropertyName("sha")] public string? Sha { get; set; }
+            /// <summary>Exact source diff reference.</summary>
+            [JsonPropertyName("diff_refs")] public GlabDiffRefs? DiffRefs { get; set; }
+            /// <summary>Actual merge commit, preferred over its squash ancestor.</summary>
+            [JsonPropertyName("merge_commit_sha")] public string? MergeCommitSha { get; set; }
+            /// <summary>Squash publication commit when no merge commit exists.</summary>
+            [JsonPropertyName("squash_commit_sha")] public string? SquashCommitSha { get; set; }
+        }
+
+        private sealed class GlabDiffRefs
+        {
+            /// <summary>Provider source head id.</summary>
+            [JsonPropertyName("head_sha")] public string? HeadSha { get; set; }
         }
 
         private async Task<string> InvokeAsync(string[] args, CancellationToken token)

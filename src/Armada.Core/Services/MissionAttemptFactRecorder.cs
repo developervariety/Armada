@@ -2,6 +2,9 @@ namespace Armada.Core.Services
 {
     using System;
     using System.Collections.Generic;
+    using System.Data.Common;
+    using System.Security.Cryptography;
+    using System.Text;
     using System.Linq;
     using System.Text.Json;
     using System.Threading;
@@ -117,6 +120,64 @@ namespace Armada.Core.Services
             catch (Exception ex)
             {
                 logging?.Warn("[MissionAttemptFactRecorder] could not record " + factType + " for mission " + mission.Id
+                    + " (" + ex.GetType().Name + "): " + ex.Message);
+                return null;
+            }
+        }
+
+        /// <summary>Record a verified landing once per owned mission, source commit and target branch.</summary>
+        /// <param name="database">Database driver.</param>
+        /// <param name="mission">Mission whose captured source landed.</param>
+        /// <param name="landedCommitHash">Resulting target commit verified by the landing owner.</param>
+        /// <param name="targetBranch">Verified target branch.</param>
+        /// <param name="logging">Optional logger.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>The immutable stored fact, or null if its evidence or store is unavailable.</returns>
+        public static async Task<MissionAttemptFact?> RecordLandedAsync(DatabaseDriver database, Mission mission,
+            string landedCommitHash, string targetBranch, LoggingModule? logging = null, CancellationToken token = default)
+        {
+            if (database == null) throw new ArgumentNullException(nameof(database));
+            if (mission == null) throw new ArgumentNullException(nameof(mission));
+            if (String.IsNullOrWhiteSpace(mission.CommitHash) || String.IsNullOrWhiteSpace(landedCommitHash)
+                || String.IsNullOrWhiteSpace(targetBranch))
+            {
+                logging?.Warn("[MissionAttemptFactRecorder] landing fact unavailable for mission " + mission.Id + ": captured source or verified target is missing");
+                return null;
+            }
+            string identity = JsonSerializer.Serialize(new[] { mission.TenantId ?? Constants.DefaultTenantId,
+                mission.UserId ?? Constants.DefaultUserId, mission.VesselId, mission.Id,
+                mission.CommitHash.Trim().ToLowerInvariant(), targetBranch });
+            string id = Constants.MissionAttemptFactIdPrefix + "landed_" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToLowerInvariant();
+            try
+            {
+                MissionAttemptFact? existing = await database.MissionAttemptFacts.ReadAsync(id, token).ConfigureAwait(false);
+                if (existing != null) return existing;
+                LineageResult lineage = await ResolveLineageAsync(database, mission, token).ConfigureAwait(false);
+                MissionAttemptFact fact = new MissionAttemptFact
+                {
+                    Id = id, TenantId = mission.TenantId ?? Constants.DefaultTenantId, UserId = mission.UserId ?? Constants.DefaultUserId, MissionId = mission.Id,
+                    VoyageId = mission.VoyageId, VesselId = mission.VesselId, RootMissionId = lineage.RootMissionId,
+                    ParentMissionId = lineage.ParentMissionId, FactType = MissionAttemptFactTypeEnum.Landed,
+                    IsRescue = RescueMissionMarker.CarriesDescriptionMarker(mission.Description), ReasonCode = "landed",
+                    LandedCommitHash = landedCommitHash.Trim(), TargetBranch = targetBranch, CreatedUtc = DateTime.UtcNow
+                };
+                try
+                {
+                    return await database.MissionAttemptFacts.CreateAsync(fact, token).ConfigureAwait(false);
+                }
+                catch (DbException)
+                {
+                    // The primary key is the cross-process arbiter. A concurrent retry returns the first
+                    // immutable receipt; unrelated store errors still reach the named recording failure below.
+                    existing = await database.MissionAttemptFacts.ReadAsync(id, token).ConfigureAwait(false);
+                    if (existing != null) return existing;
+                    throw;
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                logging?.Warn("[MissionAttemptFactRecorder] could not record Landed for mission " + mission.Id
                     + " (" + ex.GetType().Name + "): " + ex.Message);
                 return null;
             }

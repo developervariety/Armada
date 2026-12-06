@@ -37,6 +37,34 @@ namespace Test.Shared.Suites.Database
         {
             List<TestCaseDescriptor> cases = new List<TestCaseDescriptor>();
 
+            cases.Add(CaseAsync("mail_read_receipt_cas_binds_exact_stored_row_on_every_provider", "Mail read receipt CAS refuses changed payload recipient and already-read rows on every provider", TestTags.Positive, async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Captain first = await testDb.Driver.Captains.CreateAsync(new Captain("Mail receipt first")
+                        { TenantId = "default", UserId = "default" }).ConfigureAwait(false);
+                    Captain other = await testDb.Driver.Captains.CreateAsync(new Captain("Mail receipt other")
+                        { TenantId = "default", UserId = "default" }).ConfigureAwait(false);
+                    foreach (string change in new[] { "payload", "to_captain_id", "already_read", "unchanged" })
+                    {
+                        Signal created = await testDb.Driver.Signals.CreateAsync(new Signal(SignalTypeEnum.Mail, "ExactCasePayload")
+                            { TenantId = "default", UserId = "default", ToCaptainId = first.Id }).ConfigureAwait(false);
+                        Signal expected = (await testDb.Driver.Signals.ReadAsync(created.Id).ConfigureAwait(false))!;
+                        if (change == "payload" || change == "to_captain_id")
+                            await MutateMailReceiptFixtureAsync(testDb, expected.Id, change, change == "payload" ? "exactcasepayload" : other.Id).ConfigureAwait(false);
+                        else if (change == "already_read") await testDb.Driver.Signals.MarkReadAsync(expected.Id).ConfigureAwait(false);
+                        bool acknowledged = await testDb.Driver.Signals.TryMarkMailReadAsync(expected).ConfigureAwait(false);
+                        AssertEqual(change == "unchanged", acknowledged, "Only the exact unchanged unread Mail row may be acknowledged: " + change);
+                        Signal after = (await testDb.Driver.Signals.ReadAsync(expected.Id).ConfigureAwait(false))!;
+                        AssertEqual(change == "unchanged" || change == "already_read", after.Read);
+                        if (change == "payload") AssertEqual("exactcasepayload", after.Payload, "A case-only payload change must not be acknowledged or overwritten");
+                        if (change == "to_captain_id") AssertEqual(other.Id, after.ToCaptainId, "A rerouted row must not be acknowledged or rerouted back");
+                        AssertTrue(!await testDb.Driver.Signals.TryMarkMailReadAsync(expected).ConfigureAwait(false), "A stale or already consumed row never succeeds twice");
+                    }
+                }
+            }));
+
+
             cases.Add(CaseAsync("create_async_returns_signal", "CreateAsync returns signal", TestTags.Positive, async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())
@@ -229,6 +257,30 @@ namespace Test.Shared.Suites.Database
         #endregion
 
         #region Private-Methods
+
+        private static async Task MutateMailReceiptFixtureAsync(TestDatabase testDb, string id, string column, string value)
+        {
+            if (column != "payload" && column != "to_captain_id") throw new InvalidOperationException("Unsupported fixture column");
+            System.Data.Common.DbConnection connection = testDb.Driver.GetType().Name switch
+            {
+                "SqliteDatabaseDriver" => new Microsoft.Data.Sqlite.SqliteConnection(testDb.ConnectionString),
+                "MysqlDatabaseDriver" => new MySqlConnector.MySqlConnection(testDb.ConnectionString),
+                "PostgresqlDatabaseDriver" => new Npgsql.NpgsqlConnection(testDb.ConnectionString),
+                "SqlServerDatabaseDriver" => new Microsoft.Data.SqlClient.SqlConnection(testDb.ConnectionString),
+                _ => throw new InvalidOperationException("Unsupported test provider " + testDb.Driver.GetType().Name)
+            };
+            using (connection)
+            {
+                await connection.OpenAsync().ConfigureAwait(false);
+                using (System.Data.Common.DbCommand command = connection.CreateCommand())
+                {
+                    command.CommandText = "UPDATE signals SET " + column + " = @value WHERE id = @id;";
+                    System.Data.Common.DbParameter row = command.CreateParameter(); row.ParameterName = "@id"; row.Value = id; command.Parameters.Add(row);
+                    System.Data.Common.DbParameter changed = command.CreateParameter(); changed.ParameterName = "@value"; changed.Value = value; command.Parameters.Add(changed);
+                    await command.ExecuteNonQueryAsync().ConfigureAwait(false);
+                }
+            }
+        }
 
         private static TestCaseDescriptor CaseAsync(string caseId, string displayName, string tag, Func<Task> body, bool sqliteOnly = false)
         {

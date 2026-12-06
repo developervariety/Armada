@@ -104,7 +104,8 @@ namespace Armada.Core.Services
 
         /// <summary>
         /// Replace a workflow profile with a complete record. Every allow-listed field takes the requested
-        /// value; identity, owner, tenant and creation time are kept.
+        /// value; identity, owner, tenant and creation time are kept. ResourceAdmission is a versioned opt-in
+        /// contract: older clients that omit it keep the declaration; an explicit null removes it.
         /// </summary>
         /// <param name="caller">Caller.</param>
         /// <param name="id">Profile identifier.</param>
@@ -217,6 +218,8 @@ namespace Armada.Core.Services
             if (patternError != null)
                 result.Errors.Add(patternError);
 
+            try { ProfileResourceAdmissionDeclaration.Normalize(profile.ResourceAdmission); }
+            catch (ArgumentException ex) { result.Errors.Add(ex.Message); }
             string? gateInputError = WorkflowGateInputs.Validate(profile.GateInputPaths);
             if (gateInputError != null)
                 result.Errors.Add(gateInputError);
@@ -652,6 +655,12 @@ namespace Armada.Core.Services
             target.FailedTestLinePattern = String.IsNullOrWhiteSpace(source.FailedTestLinePattern) ? null : source.FailedTestLinePattern;
             target.IsolatedTestRerunCommand = NullIfWhiteSpace(source.IsolatedTestRerunCommand);
             target.GateCommandTimeoutSeconds = source.GateCommandTimeoutSeconds;
+            // An older editor omitting the new field cannot silently remove a declared lock contract.
+            // Explicit JSON null still removes it through the normal operator-owned profile write.
+            if (source.ResourceAdmissionSpecified)
+                target.ResourceAdmission = source.ResourceAdmission == null ? null : new ProfileResourceAdmissionDeclaration
+                { Version = source.ResourceAdmission.Version, ResourceKeys = source.ResourceAdmission.ResourceKeys?.ToList()!,
+                    WaitTimeoutSeconds = source.ResourceAdmission.WaitTimeoutSeconds };
             target.IntegrationTestCommand = NullIfWhiteSpace(source.IntegrationTestCommand);
             target.E2ETestCommand = NullIfWhiteSpace(source.E2ETestCommand);
             target.MigrationCommand = NullIfWhiteSpace(source.MigrationCommand);

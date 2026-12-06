@@ -263,6 +263,8 @@ namespace Armada.Core.Services
                 TenantMetadata? tenant = await _Database.Tenants.ReadAsync(ctx.TenantId!, token).ConfigureAwait(false);
                 if (tenant == null || !tenant.Active) return null;
 
+                if (!String.IsNullOrWhiteSpace(ctx.MissionId))
+                    ctx.MissionCredentialFingerprint = MissionToolMailbox.CredentialFingerprint(encryptedToken);
                 ctx.IsAdmin = user.IsAdmin;
                 ctx.IsTenantAdmin = user.IsAdmin || user.IsTenantAdmin;
                 ctx.PrincipalDisplay = user.Email;

@@ -165,7 +165,7 @@ namespace Armada.Core.Services
             TimeSpan.FromSeconds(1));
 
         private static readonly Regex _PendingRevisingStage = new Regex(
-            @"\A(?<first>.+?\s+have\s+not\s+(?:yet\s+)?run),\s+and\s+(?:the\s+)?(?:additional\s+)?Revising\s*Worker\s+stage\s+(?:has|have)\s+not\s+(?:yet\s+)?run[.!]?\s*\z",
+            @"\A(?<first>.+?\s+(?:have\s+not\s+(?:yet\s+)?run|(?:are|remain)\s+(?:still\s+)?pending)),\s+and\s+(?:the\s+)?(?:additional\s+)?Revising\s*Worker\s+stage\s+(?:has|have)\s+not\s+(?:yet\s+)?run[.!]?\s*\z",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
             TimeSpan.FromSeconds(1));
 

@@ -78,6 +78,12 @@ namespace Armada.Core.Services
 
             _Logging.Info(_Header + "recalling captain " + captainId);
 
+            string? stoppedMissionId = captain.CurrentMissionId;
+            int? stoppedProcessId = captain.ProcessId;
+            Action release = String.IsNullOrEmpty(stoppedMissionId) ? () => { } : CaptainSuiteLeaseRegistry.CaptureRelease(stoppedMissionId);
+            if (stoppedProcessId.HasValue && OnStopAgent == null)
+                throw new InvalidOperationException("captain_stop_refused: runtime_stop_handler_unavailable");
+
             // Stop agent process
             if (OnStopAgent != null && captain.ProcessId.HasValue)
             {
@@ -88,8 +94,14 @@ namespace Armada.Core.Services
                 catch (Exception ex)
                 {
                     _Logging.Warn(_Header + "error stopping agent for captain " + captainId + ": " + ex.Message);
+                    // An unconfirmed process stop must not release its captain or mission.
+                    throw;
                 }
             }
+
+            release();
+            if (!String.IsNullOrEmpty(stoppedMissionId))
+                await CaptainSuiteCommandLease.CleanupStoppedProcessAsync(_Database, stoppedMissionId, stoppedProcessId, token).ConfigureAwait(false);
 
             // Update state
             await _Database.Captains.UpdateStateAsync(captainId, CaptainStateEnum.Stopping, token).ConfigureAwait(false);
@@ -111,6 +123,9 @@ namespace Armada.Core.Services
                     await _Database.Missions.UpdateAsync(currentMission, token).ConfigureAwait(false);
                 }
             }
+
+            if (!String.IsNullOrEmpty(stoppedMissionId))
+                await CaptainSuiteCommandLease.EndMissionAsync(_Database, stoppedMissionId, token).ConfigureAwait(false);
 
             // Reclaim the dock worktree
             if (!String.IsNullOrEmpty(captain.CurrentDockId))
@@ -138,6 +153,7 @@ namespace Armada.Core.Services
         public async Task TryRecoverAsync(Captain captain, CancellationToken token = default)
         {
             if (captain == null) throw new ArgumentNullException(nameof(captain));
+
 
             try
             {
@@ -292,6 +308,7 @@ namespace Armada.Core.Services
                     }
                     catch (Exception ex)
                     {
+                        CaptainSuiteCommandLaunch.Fail(_Database, mission.Id);
                         _Logging.Warn(_Header + "recovery launch failed for captain " + captain.Id + ": " + ex.Message);
                         string launchReason = "Auto-recovery failed while relaunching the agent: " + ex.Message;
                         await FinalizeRecoveryFailureAsync(captain, mission, launchReason, token).ConfigureAwait(false);
@@ -313,6 +330,7 @@ namespace Armada.Core.Services
 
                     if (!written)
                     {
+                        CaptainSuiteCommandLaunch.Fail(_Database, mission.Id);
                         await AbandonRecoveryAsync(captain, current ?? mission, processId, conflict ?? "it could not be re-read", token).ConfigureAwait(false);
                         return;
                     }
@@ -322,6 +340,7 @@ namespace Armada.Core.Services
                     captain.ProcessStartedUtc = ProcessSupervisor.GetRecordedLaunchStartUtc(processId);
                     await _Database.Captains.UpdateAsync(captain, token).ConfigureAwait(false);
 
+                    await CaptainSuiteCommandLaunch.CommitAsync(_Database, mission.Id, processId, token).ConfigureAwait(false);
                     await MissionAttemptFactRecorder.RecordAsync(_Database, current!, MissionAttemptFactTypeEnum.Retried, "captain_recovery_relaunch", _Logging, token).ConfigureAwait(false);
 
                     Signal signal = new Signal(SignalTypeEnum.Assignment, "Auto-recovery attempt " + captain.RecoveryAttempts + " for mission: " + current!.Title);
@@ -333,6 +352,7 @@ namespace Armada.Core.Services
             }
             catch (Exception ex)
             {
+                if (!String.IsNullOrEmpty(captain.CurrentMissionId)) CaptainSuiteCommandLaunch.Fail(_Database, captain.CurrentMissionId);
                 _Logging.Warn(_Header + "unhandled error in TryRecoverAsync for captain " + captain.Id + ": " + ex.Message);
                 try
                 {
@@ -443,6 +463,8 @@ namespace Armada.Core.Services
         /// </summary>
         private async Task FinalizeRecoveryFailureAsync(Captain captain, Mission? mission, string reason, CancellationToken token)
         {
+            if (mission != null)
+                await CaptainSuiteCommandLease.CleanupStoppedProcessAsync(_Database, mission.Id, captain.ProcessId, token).ConfigureAwait(false);
             if (mission != null &&
                 mission.Status != MissionStatusEnum.Complete &&
                 mission.Status != MissionStatusEnum.Failed &&
@@ -457,6 +479,9 @@ namespace Armada.Core.Services
                 mission.LastUpdateUtc = DateTime.UtcNow;
                 await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
             }
+
+            if (mission != null)
+                await CaptainSuiteCommandLease.EndMissionAsync(_Database, mission.Id, token).ConfigureAwait(false);
 
             // A mission whose work was produced before recovery failed still lands or is approved from
             // its dock; release the captain but keep the dock.

@@ -37,6 +37,7 @@ namespace Armada.Test.Unit.Suites.Routes
         /// <summary>Run all tests.</summary>
         protected override async Task RunTestsAsync()
         {
+            await RunDefinitionOfDoneOperatorRerunTestsAsync().ConfigureAwait(false);
             await RunGeneratedCandidateAssignmentTestAsync().ConfigureAwait(false);
             await RunResearchReplayTestsAsync().ConfigureAwait(false);
             await RunAdministrativeCorrectionTestsAsync().ConfigureAwait(false);

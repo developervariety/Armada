@@ -1,5 +1,6 @@
 namespace Armada.Core.Services.Interfaces
 {
+    using Armada.Core.Models;
     /// <summary>
     /// Platform-neutral pull request operations backed by host CLIs (gh, glab).
     /// </summary>
@@ -22,5 +23,12 @@ namespace Armada.Core.Services.Interfaces
         /// <param name="prUrl">Web URL of the pull or merge request.</param>
         /// <param name="token">Cancellation token.</param>
         Task<bool> IsMergedAsync(string prUrl, CancellationToken token = default);
+
+        /// <summary>Read authoritative merged-request URL, source head, actual base and merge commit; a boolean is not evidence.</summary>
+        /// <param name="prUrl">Canonical request URL.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>Complete provider evidence, or null when it is unavailable or unsupported.</returns>
+        Task<PullRequestMergeEvidence?> ReadMergeEvidenceAsync(string prUrl, CancellationToken token = default)
+            => Task.FromResult<PullRequestMergeEvidence?>(null);
     }
 }

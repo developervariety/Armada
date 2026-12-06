@@ -17,6 +17,8 @@ namespace Armada.Server.Harbor
             if (request.RelativePath != null && (request.RelativePath.Length > 4096 || request.RelativePath.IndexOf('\0') >= 0)) return false;
             if (request.ExpectedHead != null && !FullCommit(request.ExpectedHead)) return false;
             if (request.ExpectedRepositoryFingerprint != null && !Fingerprint(request.ExpectedRepositoryFingerprint)) return false;
+            if ((request.Operation == HarborWorkspaceOperationEnum.PrepareGeneratedArtifacts) != (request.GeneratedArtifacts != null)) return false;
+            if (request.GeneratedArtifacts != null && !request.GeneratedArtifacts.IsValid()) return false;
             if (request.Git != null && request.Operation != HarborWorkspaceOperationEnum.Git) return false;
             if (request.Verification != null && request.Operation != HarborWorkspaceOperationEnum.RunVerification) return false;
             if (request.VerificationOutput != null && request.Operation != HarborWorkspaceOperationEnum.ReadVerificationOutput) return false;
@@ -64,6 +66,10 @@ namespace Armada.Server.Harbor
                     return request.Binding != null && FullCommit(request.ExpectedHead) && request.RelativePath == null
                         && request.Text == null && request.BytesBase64 == null && request.Git == null && request.Verification == null
                         && request.RequestedRevision == null;
+                case HarborWorkspaceOperationEnum.PrepareGeneratedArtifacts:
+                    return request.Binding != null && FullCommit(request.ExpectedHead) && request.GeneratedArtifacts!.IsValid()
+                        && request.RelativePath == null && request.Text == null && request.BytesBase64 == null
+                        && request.Git == null && request.Verification == null && request.RequestedRevision == null;
                 case HarborWorkspaceOperationEnum.RunVerification:
                     return request.Binding != null && FullCommit(request.ExpectedHead) && ValidVerification(request.Verification!)
                         && request.RelativePath == null && request.Text == null && request.BytesBase64 == null

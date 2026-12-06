@@ -420,7 +420,7 @@ namespace Armada.Core.Settings
         public int MinimumSamplesPerDecision
         {
             get => _MinimumSamplesPerDecision;
-            set => _MinimumSamplesPerDecision = Math.Max(1, value);
+            set => _MinimumSamplesPerDecision = Math.Max(50, value);
         }
 
         private int _RetentionDays = 90;

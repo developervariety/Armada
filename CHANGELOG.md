@@ -7,6 +7,27 @@ upstream integrations and excludes changes already present at that baseline.
 
 ## Unreleased
 
+- Offer running mission Mail on the next authorized MCP tool result for supported launch-bound runtimes. Require an explicit `armada_acknowledge_mail` receipt before marking unchanged offered messages read; pending storage does not prove delivery or an immediate interruption.
+
+- Add global-operator recovery for quarantined managed commands through audited native cleanup proof. Preserve active captain grants and retain failed-audit recovery identities for safe retry.
+
+- Add an administrator-only original-base definition-of-done evaluation for retained failed work. Record verification without restarting a captain, accepting a mission or landing changes.
+- Bind managed API captain commands to committed launch identity, a durable command grant and a live host slot. Keep the capability disabled by default and retain ownership through process cleanup.
+- Admit declared workflow resource locks before the execution budget starts. Preserve physical fencing when cleanup is uncertain and retain durable admission identities across generic event expiry.
+- Propagate runtime stop refusals before recall or stalled-process recovery can clear process ownership, reclaim a dock or release a captain.
+- Record idempotent landing facts with verified final commit and target branch across local, queued and Harbor landing paths.
+- Prepare declared generated artifacts on their owning Harbor host and keep exact-source review and Check requirements.
+- Stage owned native Check snapshots and disclosed output parts in mission workspaces. Preserve provenance and output limits without granting live Check tools to captains.
+- Recognize compound pending report clauses and keep passing review evidence separate from explicit required gaps, including nested lists and section transitions.
+- Enforce the minimum verified-label floor of 50 and provide offline, provenance-bound paired classifier qualification. Qualification does not enable training or routing.
+- Include pinned Entity Framework tools, SQLCipher, age and ShellCheck in the source-built dock dependency layer.
+
+- Add an exact-owner independent produced-stage review through a separately prepared, pinned Research objective and the full original-role pipeline. Preserve original reports, charges and holds; fence duplicate requests and bind the pipeline before any stage is queued.
+
+- Refuse raw Check command overrides from mission and Ask contexts; bind retry authority to server-recorded profile provenance and fail closed on override or unknown origin. Keep Check and gate .NET telemetry opted out after configured environment overlays.
+
+- Add explicit operator preflight drafts with evidence-bound approval, reasoned rejection, persisted action counts and atomic stale-input refusal; drafts never admit scheduler work before approval.
+
 - Create temporary history archive bundles with private Linux permissions at file creation; keep archive source guards and synthetic archive fixture modes independent of the caller’s umask.
 
 

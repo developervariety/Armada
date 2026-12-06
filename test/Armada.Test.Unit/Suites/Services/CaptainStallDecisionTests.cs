@@ -944,6 +944,86 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             }).ConfigureAwait(false);
 
+            foreach (int recoveryLimit in new[] { 0, 1 })
+            {
+                await RunTest("Admiral heartbeat stop refusal preserves the process, mission and dock with recovery limit " + recoveryLimit, async () =>
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        int pid = 88110130 + recoveryLimit;
+                        ProcessSupervisor.RegisterSyntheticProcess(pid);
+                        try
+                        {
+                            Scene scene = await CreateConfirmedStallSceneAsync(testDb, pid).ConfigureAwait(false);
+                            scene.Settings.MaxRecoveryAttempts = recoveryLimit;
+                            LoggingModule logging = CreateLogging();
+                            CaptainService captains = new CaptainService(logging, scene.Db, scene.Settings, scene.Git,
+                                new DockService(logging, scene.Db, scene.Settings, scene.Git));
+                            captains.OnStopAgent = _ => throw new InvalidOperationException("captain_stop_refused: synthetic unconfirmed exit");
+                            AdmiralService admiral = CreateAdmiral(scene, captains);
+                            await admiral.HealthCheckAsync().ConfigureAwait(false);
+                            Captain currentCaptain = (await scene.Db.Captains.ReadAsync(scene.Captain.Id).ConfigureAwait(false))!;
+                            Mission currentMission = (await scene.Db.Missions.ReadAsync(scene.Mission.Id).ConfigureAwait(false))!;
+                            Dock currentDock = (await scene.Db.Docks.ReadAsync(scene.Dock.Id).ConfigureAwait(false))!;
+                            AssertEqual(CaptainStateEnum.Working, currentCaptain.State, "An unconfirmed process remains owned, not idle.");
+                            AssertEqual(pid, currentCaptain.ProcessId ?? 0);
+                            AssertEqual(scene.Mission.Id, currentCaptain.CurrentMissionId);
+                            AssertEqual(scene.Dock.Id, currentCaptain.CurrentDockId);
+                            AssertEqual(0, currentCaptain.RecoveryAttempts, "Refusal cannot spend a relaunch attempt.");
+                            AssertEqual(MissionStatusEnum.InProgress, currentMission.Status);
+                            AssertEqual(pid, currentMission.ProcessId ?? 0);
+                            AssertNull(currentMission.CompletedUtc);
+                            AssertTrue(currentDock.Active);
+                            AssertFalse(scene.Git.OperationCalls.Any(call => call.StartsWith("remove-worktree:", StringComparison.Ordinal)
+                                || call.StartsWith("snapshot:", StringComparison.Ordinal)), "No snapshot or reclaim runs against an unconfirmed writer.");
+                            AssertFalse(admiral.IntentionalStops.TryTake(pid, scene.Captain.Id, scene.Mission.Id,
+                                IntentionalStopKindEnum.Superseded), "A refused stop cannot suppress a later real process exit.");
+                        }
+                        finally { ProcessSupervisor.UnregisterSyntheticProcess(pid); }
+                    }
+                }).ConfigureAwait(false);
+            }
+
+            await RunTest("Confirmed superseded stop releases only its captured suite grant", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    const int pid = 88110037;
+                    Scene scene = await CreateConfirmedStallSceneAsync(testDb, pid).ConfigureAwait(false);
+                    LoggingModule logging = CreateLogging();
+                    CaptainService captains = new CaptainService(logging, scene.Db, scene.Settings, scene.Git,
+                        new DockService(logging, scene.Db, scene.Settings, scene.Git));
+                    captains.OnStopAgent = _ => Task.CompletedTask;
+                    AdmiralService admiral = CreateAdmiral(scene, captains);
+                    Func<long?> reader = HostWideCommandLock.MemoryReader;
+                    int floor = HostWideCommandLock.MemoryFloorMb;
+                    try
+                    {
+                        HostWideCommandLock.SetMemoryReader(() => null); HostWideCommandLock.SetMemoryFloorMb(0);
+                        using (IDisposable original = await CaptainSuiteLeaseRegistry.AcquireAsync(scene.Mission.Id, scene.Mission.VesselId,
+                            CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false))
+                        {
+                            System.Reflection.MethodInfo stop = typeof(AdmiralService).GetMethod("StopSupersededProcessAsync",
+                                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                            await ((Task)stop.Invoke(admiral, new object[] { scene.Captain, pid, "fixture confirmed stop", CancellationToken.None })!).ConfigureAwait(false);
+                            AssertFalse(CaptainSuiteLeaseRegistry.IsGranted(scene.Mission.Id), "Confirmed stop returns the captured physical grant even when its exit is Superseded.");
+                            using (IDisposable replacement = await CaptainSuiteLeaseRegistry.AcquireAsync(scene.Mission.Id, scene.Mission.VesselId,
+                                CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false))
+                            {
+                                string generation = CaptainSuiteLeaseRegistry.GrantedGeneration(scene.Mission.Id)!;
+                                await admiral.HandleProcessExitAsync(pid, -1, scene.Captain.Id, scene.Mission.Id).ConfigureAwait(false);
+                                AssertEqual(generation, CaptainSuiteLeaseRegistry.GrantedGeneration(scene.Mission.Id), "Late superseded exit cannot return the replacement's grant.");
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        CaptainSuiteLeaseRegistry.ReleaseForMission(scene.Mission.Id);
+                        HostWideCommandLock.SetMemoryReader(reader); HostWideCommandLock.SetMemoryFloorMb(floor);
+                    }
+                }
+            }).ConfigureAwait(false);
+
             await RunTest("AdmiralHeartbeatStall_RecoveryExhausted_SavesTheDockWorkBeforeReclaim_AndNamesTheBranch", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))

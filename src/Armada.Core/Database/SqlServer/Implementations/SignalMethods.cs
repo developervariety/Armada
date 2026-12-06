@@ -173,6 +173,24 @@ namespace Armada.Core.Database.SqlServer.Implementations
         }
 
         /// <inheritdoc />
+        public async Task<bool> TryMarkMailReadAsync(Signal expected, CancellationToken token = default)
+        {
+            if (expected == null) throw new ArgumentNullException(nameof(expected));
+            if (expected.Type != Armada.Core.Enums.SignalTypeEnum.Mail || expected.Read) return false;
+
+            using (SqlConnection conn = new SqlConnection(_Driver.ConnectionString))
+            {
+                await conn.OpenAsync(token).ConfigureAwait(false);
+                using (SqlCommand cmd = conn.CreateCommand())
+                {
+                    cmd.CommandText = "UPDATE signals SET [read] = 1 WHERE id = @id AND tenant_id = @tenant_id AND to_captain_id = @to_captain_id AND type = @type AND [read] = @read AND (mission_id = @mission_id OR (mission_id IS NULL AND @mission_id IS NULL)) AND (user_id = @user_id OR (user_id IS NULL AND @user_id IS NULL)) AND CONVERT(varbinary(max), payload) = CONVERT(varbinary(max), @payload) AND created_utc = @created_utc;";
+                    SignalColumns.Write(SqlServerDatabaseDriver.StoredBinder.For(cmd, "signals"), expected);
+                    return await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false) == 1;
+                }
+            }
+        }
+
+        /// <inheritdoc />
         public async Task MarkReadAsync(string tenantId, string id, CancellationToken token = default)
         {
             if (string.IsNullOrEmpty(tenantId)) throw new ArgumentNullException(nameof(tenantId));

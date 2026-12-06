@@ -302,6 +302,19 @@ namespace Armada.Test.Unit.Suites.Services
 
                         MergeEntry entry = (await testDb.Driver.MergeEntries.ReadAsync(stages.Entry.Id).ConfigureAwait(false))!;
                         AssertEqual(MergeStatusEnum.Landed, entry.Status, entry.TestOutput + entry.MergeFailureSummary);
+                        ProductionFactPage<MissionAttemptFact> landingFacts = await testDb.Driver.MissionAttemptFacts.EnumerateByMissionAsync(
+                            judge.TenantId ?? Armada.Core.Constants.DefaultTenantId, judge.Id).ConfigureAwait(false);
+                        MissionAttemptFact landingFact = landingFacts.Items.Single(item => item.FactType == MissionAttemptFactTypeEnum.Landed);
+                        AssertEqual(await RunGitCaptureAsync(prepared.Vessel.LocalPath!, "rev-parse", "main").ConfigureAwait(false),
+                            landingFact.LandedCommitHash, "The queue receipt matches the actual target commit.");
+                        AssertEqual("main", landingFact.TargetBranch);
+                        AssertEqual(judge.VoyageId, landingFact.VoyageId);
+                        AssertEqual(judge.VesselId, landingFact.VesselId);
+                        AssertEqual(DateTimeKind.Utc, landingFact.CreatedUtc.Kind);
+                        await prepared.Queue.ProcessEntryByIdAsync(entry.Id).ConfigureAwait(false);
+                        ProductionFactPage<MissionAttemptFact> repeatedFacts = await testDb.Driver.MissionAttemptFacts.EnumerateByMissionAsync(
+                            judge.TenantId ?? Armada.Core.Constants.DefaultTenantId, judge.Id).ConfigureAwait(false);
+                        AssertEqual(1, repeatedFacts.Items.Count(item => item.FactType == MissionAttemptFactTypeEnum.Landed), "A persisted landed entry cannot create a duplicate receipt.");
                         AssertEqual(MissionStatusEnum.Complete, (await testDb.Driver.Missions.ReadAsync(judge.Id).ConfigureAwait(false))!.Status);
                         List<ArmadaEvent> landed = await testDb.Driver.Events.EnumerateByTypeAsync(MissionService.TerminalContinuationLandedEventType).ConfigureAwait(false);
                         AssertEqual(granted ? 1 : 0, landed.Count, "one event only for a granted Judge");

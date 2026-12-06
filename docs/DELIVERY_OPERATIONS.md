@@ -720,3 +720,15 @@ operator has checked it directly.
 ### Cancelled final review after producer recovery
 
 A never-started Judge cancelled by the dependency walker can use the normal same-ID restart after its direct producer is Complete and any required producer review is approved. The voyage must be Failed. The recorded cancelled dependency must belong to that producer chain and owner. The restart captures the producer commit, preserves the producer outcome, and rearms normal Checks. A held producer review, prior Judge execution, unrelated cancellation, or completed voyage does not qualify. This does not waive independent-model eligibility or final approval.
+
+### Check privacy and shared package cache
+
+Check commands run under the Admiral operating-system account. They share that account's NuGet global-packages cache unless the workflow explicitly selects another cache. The usual cache is `$HOME/.nuget/packages` (`%USERPROFILE%\.nuget\packages` on Windows). A Check can read packages restored by other work under that account. This cache is not a per-Check or per-tenant isolation boundary. Telemetry opt-out does not isolate the cache or stop restore/package network requests. Operators review profile commands and package sources before execution.
+
+`DOTNET_CLI_TELEMETRY_OPTOUT=1` reaches Check and definition-of-done commands after profile and retry environment overlays; a configured `0` cannot opt this host into telemetry. The POSIX gate controller and Linux remote gate build also export `1` before dotnet child processes. Other nonprivacy build variables keep their documented configuration behavior. See [Operator role design](OPERATOR_ROLE_DESIGN.md) for command provenance and the proposed, inactive role.
+
+### Independent produced-stage review
+
+Use the explicit [produced-stage review](PRODUCED_REVIEW.md) preview/apply route rather than cancelling a produced reviewer or resetting its counters. Prepare a distinct Research objective with the exact source and full-role pipeline through the normal operator preflight. A successful new report does not accept the original campaign or release its holds. Durable intent and committed receipts are retained by automatic expiry so a repeated request cannot become another dispatch. An uncertain request stops for operator reconciliation; do not delete its fence or infer success from a queue acknowledgement.
+
+Harbor-owned gates accept only the protected canonical `DOTNET_CLI_TELEMETRY_OPTOUT=1` environment entry already enforced by the runner. Other profile variables, including a configured telemetry `0`, remain unsupported and refuse before remote execution. This is not arbitrary remote environment forwarding.

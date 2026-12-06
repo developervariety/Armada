@@ -13,6 +13,10 @@ namespace Armada.Core.Settings
     {
         #region Public-Members
 
+        /// <summary>Opt-in managed API captain command lease enforcement. Native/Harbor routes refuse this capability.</summary>
+        public bool RequireManagedCaptainCommandLease { get; set; } = false;
+
+
         /// <summary>
         /// Root data directory for Armada.
         /// </summary>

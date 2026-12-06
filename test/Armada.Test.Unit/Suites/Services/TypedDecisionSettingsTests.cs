@@ -130,6 +130,20 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertEqual(TypedDecisionModeEnum.Shadow, current.TypedDecisions.Mode, "the section is in the hot-reload swap list");
             });
 
+            await RunTest("Retention rejects a configured minimum below the owner floor without enabling training", () =>
+            {
+                TypedDecisionRetentionSettings retention = new TypedDecisionRetentionSettings();
+                foreach (int value in new[] { int.MinValue, 0, 1, 25, 49 })
+                {
+                    retention.MinimumSamplesPerDecision = value;
+                    AssertEqual(50, retention.MinimumSamplesPerDecision, "The owner floor is not configurable below 50.");
+                }
+                retention.MinimumSamplesPerDecision = 75;
+                AssertEqual(75, retention.MinimumSamplesPerDecision, "Operators can require a larger cohort.");
+                AssertFalse(retention.Enabled, "Changing the minimum never enables retention or training.");
+                return Task.CompletedTask;
+            });
+
             await RunTest("HotReloadSwap_CarriesRetentionSettings", () =>
             {
                 // Retention is read per call from the live object, so a value the copy drops reads as
@@ -147,7 +161,7 @@ namespace Armada.Test.Unit.Suites.Services
 
                 AssertTrue(current.TypedDecisions.Retention.Enabled, "a hot reload carries the retention switch");
                 AssertEqual(45, current.TypedDecisions.Retention.RetentionDays, "and the retention window");
-                AssertEqual(25, current.TypedDecisions.Retention.MinimumSamplesPerDecision, "and the minimum sample count");
+                AssertEqual(50, current.TypedDecisions.Retention.MinimumSamplesPerDecision, "a hot reload cannot lower the owner minimum of 50 verified labels");
             });
 
             await RunTest("HotReloadSwap_CarriesHandoffOutcomeHold_OffByDefault", () =>

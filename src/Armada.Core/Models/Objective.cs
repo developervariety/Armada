@@ -9,6 +9,9 @@ namespace Armada.Core.Models
     /// </summary>
     public class Objective
     {
+        /// <summary>Exact provider row values captured on read, used only for internal optimistic concurrency.</summary>
+        internal IReadOnlyDictionary<string, object>? StoredConcurrencyValues { get; set; }
+
         /// <summary>
         /// Unique identifier.
         /// </summary>

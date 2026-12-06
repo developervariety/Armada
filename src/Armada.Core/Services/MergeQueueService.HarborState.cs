@@ -14,9 +14,19 @@ namespace Armada.Core.Services
         {
             if (context.Vessel.GeneratedArtifacts != null)
             {
-                await TransitionEntryToFailureAsync(entry, "generated_artifacts_harbor_unsupported", token,
-                    fireRecovery: false).ConfigureAwait(false);
-                return false;
+                GeneratedArtifactLandingResult generated = GeneratedArtifactPreparer == null
+                    ? new GeneratedArtifactLandingResult { Outcome = "Failed", Reason = "generated_artifacts_preparer_unavailable" }
+                    : await GeneratedArtifactPreparer(context.Mission, entry.TargetBranch, token).ConfigureAwait(false);
+                if (generated.Outcome == "ReviewRequired")
+                {
+                    await ParkGeneratedCandidateAsync(entry, context.Mission, generated.Reason ?? "generated_candidate_review_pending", token).ConfigureAwait(false);
+                    return false;
+                }
+                if (generated.Outcome == "Failed")
+                {
+                    await TransitionEntryToFailureAsync(entry, generated.Reason ?? "generated_preparation_failed", token, fireRecovery: false).ConfigureAwait(false);
+                    return false;
+                }
             }
             if (entry.Status == MergeStatusEnum.Queued || entry.Status == MergeStatusEnum.Rebasing)
             {

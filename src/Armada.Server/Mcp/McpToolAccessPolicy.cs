@@ -128,7 +128,8 @@ namespace Armada.Server.Mcp
             if (AskToolPolicy.IsPermissionPrompt(toolName)) return AskToolPolicy.HasScope(caller) && AskToolPolicy.IsAllowed(caller, toolName);
             if (AskToolPolicy.HasScope(caller)) return AskToolPolicy.IsAllowed(caller, toolName);
             if (!String.IsNullOrEmpty(caller.MissionId))
-                return _CallerScopedTools.Contains(toolName) || _MissionReadTools.Contains(toolName);
+                return _CallerScopedTools.Contains(toolName) || _MissionReadTools.Contains(toolName)
+                    || toolName == McpMissionMailTools.ToolName;
             if (caller.IsAdmin) return true;
             if (caller.IsTenantAdmin && _TenantAdminTools.Contains(toolName)) return true;
             return _CallerScopedTools.Contains(toolName);

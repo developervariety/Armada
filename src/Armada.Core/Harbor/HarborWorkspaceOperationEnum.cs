@@ -40,5 +40,7 @@ namespace Armada.Core.Harbor
         ProbeCodexInventory,
         /// <summary>Read repository health with read-only Git commands on the owner host.</summary>
         ReadRepositoryHealth,
+        /// <summary>Prepare declared generated artifacts with an explicit host-configured regeneration key.</summary>
+        PrepareGeneratedArtifacts,
     }
 }

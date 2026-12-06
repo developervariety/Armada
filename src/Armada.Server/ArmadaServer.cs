@@ -679,6 +679,7 @@ using WatsonWebserver.Core.Routing;
                     flakeScoreAdapter,
                     new HostLoadMonitor())
                 {
+                    ProfileAdmissionDirectory = Path.Combine(Path.GetFullPath(_Settings.DataDirectory), "profile-admission"),
                     HarborSettings = _Settings.Harbor,
                     HarborCheckouts = _HarborCheckouts
                 };
@@ -1098,6 +1099,7 @@ using WatsonWebserver.Core.Routing;
             // refused; nothing falls back to a default administrative identity.
             _McpServer.Authenticator = AuthenticateMcpRequestAsync;
             _McpServer.ToolAuthorizer = McpToolAccessPolicy.IsAllowed;
+            _McpServer.MissionMailDatabase = _Database;
 
             RegisterMcpTools();
 

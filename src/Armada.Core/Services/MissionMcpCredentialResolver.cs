@@ -82,7 +82,7 @@ namespace Armada.Core.Services
                 return McpCredentialReference.MissionUnresolvedOwner;
             }
 
-            return McpCredentialReference.ForMission(issued.Token!);
+            return McpCredentialReference.ForResolvedMission(issued.Token!, ownerTenantId, ownerUserId);
         }
 
         #endregion
