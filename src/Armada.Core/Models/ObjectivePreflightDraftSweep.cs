@@ -13,6 +13,10 @@ namespace Armada.Core.Models
         public int Rejected { get; set; }
         /// <summary>Named failures in this sweep.</summary>
         public int Failed { get; set; }
+        /// <summary>Persisted stale-input refusals across the scanned objectives.</summary>
+        public int StaleTotal { get; set; }
+        /// <summary>Persisted invalid-input drafting failures across the scanned objectives.</summary>
+        public int FailedTotal { get; set; }
         /// <summary>Objective identities and failure reasons.</summary>
         public List<string> Failures { get; set; } = new List<string>();
     }

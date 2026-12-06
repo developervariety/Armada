@@ -25,7 +25,10 @@ namespace Armada.Core.Services
             Objective expected = CopyDraftObjective(objective);
             objective.Preparation ??= new ObjectivePreparation();
             if (objective.Preparation.Claims == null || objective.Preparation.Claims.Any(claim => claim == null) || objective.CheckRunIds == null)
+            {
+                await RecordPreflightRefusalAsync(auth, objective.Id, false, token).ConfigureAwait(false);
                 throw new InvalidOperationException("preflight_draft_inputs_invalid: claims and check IDs are required");
+            }
             ObjectivePreflightDraft? prior = objective.Preparation.PreflightDraft;
             if (prior?.State == "Pending") throw new InvalidOperationException("preflight_draft_pending: review or reject the existing proposal");
             string fingerprint = PreflightInputDigest(objective);
@@ -35,7 +38,8 @@ namespace Armada.Core.Services
                 CreatedBy = auth.UserId!, CreatedUtc = DateTime.UtcNow,
                 CreatedCredentialId = auth.CredentialId, CreatedPrincipalDisplay = auth.PrincipalDisplay,
                 DraftedCount = (prior?.DraftedCount ?? 0) + 1,
-                ApprovedCount = prior?.ApprovedCount ?? 0, RejectedCount = prior?.RejectedCount ?? 0
+                ApprovedCount = prior?.ApprovedCount ?? 0, RejectedCount = prior?.RejectedCount ?? 0,
+                StaleCount = prior?.StaleCount ?? 0, FailedCount = prior?.FailedCount ?? 0
             };
             for (int number = 1; number <= ObjectivePreflight.QuestionCount; number++)
                 draft.Questions.Add(new ObjectivePreflightAnswer
@@ -72,7 +76,10 @@ namespace Armada.Core.Services
             {
                 if (!objective.AutoDispatchEnabled || ObjectiveLifecycleRules.IsTerminalStatus(objective.Status)
                     || draft.InputSha256 != PreflightInputDigest(objective))
-                    throw new InvalidOperationException("preflight_draft_inputs_changed: reject and redraft or re-review");
+                {
+                    await RecordPreflightRefusalAsync(auth, objective.Id, true, token).ConfigureAwait(false);
+                    throw new InvalidOperationException("draft_inputs_stale: reject and redraft or re-review");
+                }
                 List<ObjectivePreflightAnswer> answers = request.Questions ?? new List<ObjectivePreflightAnswer>();
                 if (answers.Count != ObjectivePreflight.QuestionCount || answers.Any(answer => answer == null) || answers.Select(answer => answer.Number).Distinct().Count() != ObjectivePreflight.QuestionCount
                     || answers.Any(answer => answer.Number < 1 || answer.Number > ObjectivePreflight.QuestionCount
@@ -136,6 +143,12 @@ namespace Armada.Core.Services
                     result.Failures.Add(row.Id + ": " + exception.Message);
                 }
             }
+            foreach (Objective row in rows)
+            {
+                Objective? stored = await ReadObjectiveRowAsync(auth, row.Id, token, applyLifecycle: false).ConfigureAwait(false);
+                result.StaleTotal += stored?.Preparation?.PreflightDraft?.StaleCount ?? 0;
+                result.FailedTotal += stored?.Preparation?.PreflightDraft?.FailedCount ?? 0;
+            }
             await _Database.Events.CreateAsync(new ArmadaEvent
             {
                 TenantId = auth.TenantId, UserId = auth.UserId,
@@ -145,6 +158,37 @@ namespace Armada.Core.Services
                 Payload = JsonSerializer.Serialize(result, _JsonOptions)
             }, token).ConfigureAwait(false);
             return result;
+        }
+
+        private async Task RecordPreflightRefusalAsync(AuthContext auth, string id, bool stale, CancellationToken token)
+        {
+            // Audit-only CAS retries never copy proposed answers or alter the current dispatch authority.
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                Objective current = await ReadObjectiveRowAsync(auth, id, token, applyLifecycle: false).ConfigureAwait(false)
+                    ?? throw new ObjectiveNotFoundException();
+                Objective expected = CopyDraftObjective(current);
+                current.Preparation ??= new ObjectivePreparation();
+                current.Preparation.PreflightDraft ??= new ObjectivePreflightDraft
+                {
+                    State = "Failed", CreatedBy = auth.UserId!, CreatedUtc = DateTime.UtcNow,
+                    CreatedCredentialId = auth.CredentialId, CreatedPrincipalDisplay = auth.PrincipalDisplay
+                };
+                ObjectivePreflightDraft audit = current.Preparation.PreflightDraft;
+                if (stale) audit.StaleCount++; else audit.FailedCount++;
+                current.LastUpdateUtc = DateTime.UtcNow;
+                if (!await _Database.Objectives.TryUpdateAsync(current, expected, token).ConfigureAwait(false)) continue;
+                await WriteSnapshotAsync(auth, current, token).ConfigureAwait(false);
+                await _Database.Events.CreateAsync(new ArmadaEvent
+                {
+                    TenantId = current.TenantId, UserId = current.UserId, EntityType = "objective", EntityId = current.Id,
+                    EventType = stale ? "objective.preflight_draft.stale" : "objective.preflight_draft.failed",
+                    Message = stale ? "Preflight inputs changed; approval refused." : "Preflight inputs are invalid; drafting refused.",
+                    Payload = JsonSerializer.Serialize(audit, _JsonOptions)
+                }, token).ConfigureAwait(false);
+                return;
+            }
+            throw new InvalidOperationException("preflight_draft_audit_conflict: refusal count could not be recorded");
         }
 
         private static void RequirePreflightOperator(AuthContext auth)
@@ -178,7 +222,10 @@ namespace Armada.Core.Services
             objective.LastUpdateUtc = DateTime.UtcNow;
             ObjectiveLifecycleRules.ApplyDispatchReadiness(objective);
             if (!await _Database.Objectives.TryUpdateAsync(objective, expected, token).ConfigureAwait(false))
-                throw new InvalidOperationException("preflight_draft_inputs_changed: concurrent objective write");
+            {
+                await RecordPreflightRefusalAsync(auth, objective.Id, true, token).ConfigureAwait(false);
+                throw new InvalidOperationException("draft_inputs_stale: concurrent objective write");
+            }
             // The row contains decision identity, time and cumulative counts atomically with the answers.
             // The normal durable snapshot carries the same audit and supports objective restoration.
             await WriteSnapshotAsync(auth, objective, token).ConfigureAwait(false);

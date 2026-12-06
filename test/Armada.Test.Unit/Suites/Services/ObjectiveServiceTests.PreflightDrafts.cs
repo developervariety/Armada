@@ -37,8 +37,14 @@ namespace Armada.Test.Unit.Suites.Services
             public DateTime? DecidedUtc { get; set; }
             /// <summary>Wire contract value read from the actual HTTP response.</summary>
             public int ApprovedCount { get; set; }
+            /// <summary>Persisted proposal count.</summary>
+            public int DraftedCount { get; set; }
             /// <summary>Wire contract value read from the actual HTTP response.</summary>
             public int RejectedCount { get; set; }
+            /// <summary>Persisted refusal count.</summary>
+            public int StaleCount { get; set; }
+            /// <summary>Persisted drafting failure count.</summary>
+            public int FailedCount { get; set; }
             /// <summary>Wire contract value read from the actual HTTP response.</summary>
             public List<ObjectivePreflightAnswer> Questions { get; set; } = new List<ObjectivePreflightAnswer>();
         }
@@ -53,6 +59,10 @@ namespace Armada.Test.Unit.Suites.Services
             public int Rejected { get; set; }
             /// <summary>Wire contract value read from the actual HTTP response.</summary>
             public int Failed { get; set; }
+            /// <summary>Persisted refusal total.</summary>
+            public int StaleTotal { get; set; }
+            /// <summary>Persisted failure total.</summary>
+            public int FailedTotal { get; set; }
             /// <summary>Wire contract value read from the actual HTTP response.</summary>
             public List<string> Failures { get; set; } = new List<string>();
         }
@@ -236,10 +246,14 @@ namespace Armada.Test.Unit.Suites.Services
                         await h.Driver.Objectives.UpdateAsync(row).ConfigureAwait(false);
                         SurfaceReply stale = await h.RestAsync(HttpMethod.Post, DraftPath(row.Id) + "/decision", Decision(draft, true)).ConfigureAwait(false);
                         AssertEqual(409, stale.Status, stale.ToString());
-                        AssertContains("preflight_draft_inputs_changed", stale.Body);
+                        AssertContains("draft_inputs_stale", stale.Body);
+                        DraftWire persistedAudit = JsonSerializer.Deserialize<DraftWire>(JsonSerializer.Serialize(
+                            (await h.Driver.Objectives.ReadAsync(row.Id).ConfigureAwait(false))!.Preparation.PreflightDraft), _DraftWireJson)!;
+                        AssertEqual(1, persistedAudit.StaleCount);
                         DraftWire rejected = DraftReply(await h.RestAsync(HttpMethod.Post, DraftPath(row.Id) + "/decision", Decision(draft, false, "Inputs changed; redraft")).ConfigureAwait(false));
                         AssertEqual("Rejected", rejected.State);
                         AssertEqual(1, rejected.RejectedCount);
+                        AssertEqual(1, rejected.StaleCount);
                         row = (await h.Driver.Objectives.ReadAsync(row.Id).ConfigureAwait(false))!;
                         AssertEqual(before, JsonSerializer.Serialize(row.Preparation.Preflight));
                     }
@@ -304,6 +318,18 @@ namespace Armada.Test.Unit.Suites.Services
                     DraftSweepWire sweep = JsonSerializer.Deserialize<DraftSweepWire>(response.Body, _DraftWireJson)!;
                     AssertEqual(0, sweep.Drafted); AssertEqual(1, sweep.Failed);
                     AssertContains(row.Id + ": preflight_draft_inputs_invalid", sweep.Failures.Single());
+                    AssertEqual(1, sweep.FailedTotal);
+                    Objective persisted = (await h.Driver.Objectives.ReadAsync(row.Id).ConfigureAwait(false))!;
+                    DraftWire persistedAudit = JsonSerializer.Deserialize<DraftWire>(JsonSerializer.Serialize(persisted.Preparation.PreflightDraft), _DraftWireJson)!;
+                    AssertEqual(0, persistedAudit.ApprovedCount);
+                    AssertEqual(0, persistedAudit.DraftedCount);
+                    AssertEqual(1, persistedAudit.FailedCount);
+                    persisted.Preparation.Claims = new List<ObjectivePreparationClaim>();
+                    await h.Driver.Objectives.UpdateAsync(persisted).ConfigureAwait(false);
+                    ObjectivePreflightDraft redraft = await new ObjectiveService(h.Driver).DraftPreflightAsync(h.Caller, row.Id).ConfigureAwait(false);
+                    DraftWire reopenedAudit = JsonSerializer.Deserialize<DraftWire>(JsonSerializer.Serialize(redraft), _DraftWireJson)!;
+                    AssertEqual(1, reopenedAudit.FailedCount);
+                    AssertEqual(1, reopenedAudit.DraftedCount);
                     List<ArmadaEvent> receipts = await h.Driver.Events.EnumerateByTypeAsync("objective.preflight_draft.sweep").ConfigureAwait(false);
                     AssertContains("failed=1", receipts.Single().Message);
                     AssertFalse(ObjectivePreflightEvaluator.IsComplete((await h.Driver.Objectives.ReadAsync(row.Id).ConfigureAwait(false))!.Preparation.Preflight));

@@ -7,6 +7,8 @@ upstream integrations and excludes changes already present at that baseline.
 
 ## Unreleased
 
+- Persist preflight stale-input and invalid-input audit counts, retain them across redrafting, and name stale approval refusals `draft_inputs_stale`.
+
 - Let authenticated non-mission operators review their own preflight drafts without an admin flag, and retain credential and principal attribution with each proposal and decision.
 
 - Keep Helm CLI fixture output plain after CI terminal enrichment, so semantic count checks do not depend on host styling. Production CLI rendering is unchanged.

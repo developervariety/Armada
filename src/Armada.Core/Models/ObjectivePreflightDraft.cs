@@ -12,7 +12,7 @@ namespace Armada.Core.Models
         public string InputSha256 { get; set; } = String.Empty;
         /// <summary>Drafted answers and their evidence or unresolved reasons.</summary>
         public List<ObjectivePreflightAnswer> Questions { get; set; } = new List<ObjectivePreflightAnswer>();
-        /// <summary>Pending, Approved or Rejected.</summary>
+        /// <summary>Pending, Approved, Rejected or Failed audit.</summary>
         public string State { get; set; } = "Pending";
         /// <summary>Authenticated actor who created this proposal.</summary>
         public string CreatedBy { get; set; } = String.Empty;
@@ -38,5 +38,9 @@ namespace Armada.Core.Models
         public int ApprovedCount { get; set; }
         /// <summary>Persisted operator rejection count, not dispatches.</summary>
         public int RejectedCount { get; set; }
+        /// <summary>Persisted stale-input refusal count.</summary>
+        public int StaleCount { get; set; }
+        /// <summary>Persisted invalid-input drafting failure count.</summary>
+        public int FailedCount { get; set; }
     }
 }
