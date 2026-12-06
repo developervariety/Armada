@@ -1,5 +1,17 @@
 # Testing
 
+## Hosted SQLite CI
+
+`.github/workflows/ci.yml` runs on pushes and pull requests to `main`, and by
+manual dispatch. It restores and builds the solution in Release mode, then runs
+the shared SQLite contracts with .NET 10 on Ubuntu. The job has a 15-minute
+limit, read-only repository access and commit-pinned actions. It keeps the JSON
+result for seven days, including on test failure when the test step ran.
+
+This is a fast hosted signal, not the full four-runner Linux gate or the
+four-provider database matrix. Required delivery and deployment gates do not
+change. A hosted pass does not authorize a release, a Check adoption or landing.
+
 ## Run All Tests
 
 All commands run from the repository root. Each test project is a standalone console application.
