@@ -826,7 +826,14 @@ Line endings are normalized first. The line passes only when:
   or "cannot be met"; and
 - every sentence after the phrase, through the end of the item, is a future
   clause the future grammar accepts, the open parent objective sentence, or one
-  of the fixed process statements.
+  of the fixed process statements, or the separate operator-closeout sentence
+  defined below.
+
+The separate sentence `Operator closeout has also not run.` can follow a
+criterion whose first sentence already defers only to verified pending reviews.
+It does not make an own-duty gap acceptable or turn a foreign, cancelled,
+finished or missing review stage into a pending duty. It does not by itself
+qualify a criterion for handoff.
 
 A list item of the form `- <text> - NOT MET. <reason>` (also with an em dash,
 `--` or `:` before the phrase) is a candidate without a criterion reference; its

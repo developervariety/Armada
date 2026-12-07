@@ -7,6 +7,8 @@ upstream integrations and excludes changes already present at that baseline.
 
 ## Unreleased
 
+- Accept the separate operator-closeout sentence after a verified pending-review deferral in a report-only Worker report. Keep own-duty and unavailable-review refusals unchanged.
+
 - Remove a stopped managed API loop from liveness tracking before its stop receipt or exit callbacks can be observed; keep physical command-pin cleanup separately fenced.
 
 - Persist preflight stale-input and invalid-input audit counts, retain them across redrafting, and name stale approval refusals `draft_inputs_stale`.

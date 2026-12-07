@@ -2671,6 +2671,14 @@ namespace Armada.Test.Unit.Suites.Services
                 ["phrase-lowercase-ac"] = "ac3 is not met because the source study is unfinished.",
                 ["bullet-then-note"] = "- Criterion 3 is not met because the later reviews have not run.\n- The matrix covers every documented row.",
                 ["named-roles-revising-worker"] = "Criterion 3 is not met because the TestEngineer, Linter, revising Worker, and Judge reviews have not run.",
+                ["operator-closeout-tail"] = "Criterion 3 is not met because the TestEngineer, Linter, revising Worker, and Judge reviews have not run. Operator closeout has also not run.",
+                ["operator-closeout-foreign-middle"] = "Criterion 3 is not met because the TestEngineer, Linter, revising Worker, and Judge reviews have not run. Operator closeout has also not run.",
+                ["operator-closeout-cancelled-middle"] = "Criterion 3 is not met because the TestEngineer, Linter, revising Worker, and Judge reviews have not run. Operator closeout has also not run.",
+                ["operator-closeout-finished-middle"] = "Criterion 3 is not met because the TestEngineer, Linter, revising Worker, and Judge reviews have not run. Operator closeout has also not run.",
+                ["operator-closeout-own-gap"] = "Criterion 3 is not met because the TestEngineer, Linter, revising Worker, and Judge reviews have not run. Operator closeout has also not run. Own-stage criterion 1: NOT MET. Required source reads are unfinished.",
+                ["operator-closeout-nonexact-tail"] = "Criterion 3 is not met because the TestEngineer, Linter, revising Worker, and Judge reviews have not run. Operator closeout and current source reads have not run.",
+                ["operator-closeout-without-future"] = "Criterion 3 is not met. Operator closeout has also not run.",
+                ["operator-closeout-current-duty"] = "Own-stage criterion 3 is NOT MET. Operator closeout has also not run.",
                 ["compound-pending"] = "Criterion 3 is not met because the current Test Engineer, Linter and Judge reviews remain pending, and the additional Revising Worker stage has not run; only this Worker artifact exists.",
                 ["compound-pending-current"] = "Criterion 3 is not met because the current Test Engineer, Linter and Judge reviews remain pending, and the additional Revising Worker stage has not run; the current source study is unfinished.",
                 ["compound-pending-earlier"] = "Criterion 3 is not met because the current Test Engineer, Linter and Judge reviews remain pending, and the additional Revising Worker stage has not run; the earlier analyst omitted required source pages.",
@@ -2720,6 +2728,7 @@ namespace Armada.Test.Unit.Suites.Services
                 "bullet-then-note",
                 "compound-pending",
                 "named-roles-revising-worker",
+                "operator-closeout-tail",
                 "named-roles-revision",
                 "named-roles-revision-worker",
                 "other-roles"
@@ -2756,6 +2765,11 @@ namespace Armada.Test.Unit.Suites.Services
                         if (scenario.EndsWith("cancelled-middle", StringComparison.Ordinal))
                         {
                             futureStages[1].Status = MissionStatusEnum.Cancelled;
+                            await testDb.Driver.Missions.UpdateAsync(futureStages[1]).ConfigureAwait(false);
+                        }
+                        if (scenario == "operator-closeout-finished-middle")
+                        {
+                            futureStages[1].Status = MissionStatusEnum.Complete;
                             await testDb.Driver.Missions.UpdateAsync(futureStages[1]).ConfigureAwait(false);
                         }
                         if (scenario.EndsWith("foreign-middle", StringComparison.Ordinal))

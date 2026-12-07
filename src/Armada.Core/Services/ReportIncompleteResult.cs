@@ -786,7 +786,11 @@ namespace Armada.Core.Services
             if (tail.Length == 0) return true;
             foreach (string clause in Regex.Split(tail, @"(?<=[.!?])\s+", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))
             {
-                if (IsFutureClause(clause, obligations) || IsParentObjectiveOpen(clause) || IsProcessStatement(clause)) continue;
+                // Operator closeout is not a Worker duty. This tail is considered only after the
+                // preceding clause has proved its named reviews are owned and still pending.
+                if (IsFutureClause(clause, obligations) || IsParentObjectiveOpen(clause) || IsProcessStatement(clause)
+                    || Regex.IsMatch(clause, @"\AOperator\s+closeout\s+has\s+also\s+not\s+run[.!]?\s*\z",
+                        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1))) continue;
                 return false;
             }
             return true;
