@@ -10,7 +10,7 @@ namespace Armada.Core.Enums
     public enum VoyageStatusEnum
     {
         /// <summary>
-        /// Voyage created, missions being set up.
+        /// Voyage created and every mission persisted; missions are admitted for assignment.
         /// </summary>
         [EnumMember(Value = "Open")]
         Open,
@@ -37,6 +37,13 @@ namespace Armada.Core.Enums
         /// Voyage was cancelled.
         /// </summary>
         [EnumMember(Value = "Cancelled")]
-        Cancelled
+        Cancelled,
+
+        /// <summary>
+        /// Voyage row written while its missions are still being created. No mission of a Building voyage is
+        /// admitted for assignment; the dispatch moves the voyage to Open after every mission exists.
+        /// </summary>
+        [EnumMember(Value = "Building")]
+        Building
     }
 }

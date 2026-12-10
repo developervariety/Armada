@@ -66,6 +66,13 @@ namespace Armada.Core.Models
         public string? Mode { get; set; } = null;
 
         /// <summary>
+        /// Optional persona for this mission in a single-stage dispatch. Plumbed through to
+        /// <see cref="Mission.Persona"/> on the created mission. Omitted, the mission takes the dispatch's stage
+        /// persona. A multi-stage pipeline stamps each stage's own persona and ignores this value.
+        /// </summary>
+        public string? Persona { get; set; } = null;
+
+        /// <summary>
         /// Optional ID of a mission this mission must wait for. The dependent
         /// mission stays Pending until the referenced mission reaches a
         /// completion state. Plumbed through to <see cref="Mission.DependsOnMissionId"/>

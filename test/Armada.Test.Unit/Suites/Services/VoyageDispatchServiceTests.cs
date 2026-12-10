@@ -3128,6 +3128,9 @@ namespace Armada.Test.Unit.Suites.Services
                 return queued;
             }
 
+            public void QueueBuiltVoyageAssignments(string voyageId, string vesselId, List<string> missionIds)
+                => _Inner.QueueBuiltVoyageAssignments(voyageId, vesselId, missionIds);
+
             public Task<Mission> DispatchMissionAsync(Mission mission, CancellationToken token = default) => _Inner.DispatchMissionAsync(mission, token);
             public Task<Pipeline?> ResolvePipelineAsync(string? pipelineIdOrName, Vessel vessel, CancellationToken token = default) => _Inner.ResolvePipelineAsync(pipelineIdOrName, vessel, token);
             public Task<ArmadaStatus> GetStatusAsync(CancellationToken token = default) => _Inner.GetStatusAsync(token);

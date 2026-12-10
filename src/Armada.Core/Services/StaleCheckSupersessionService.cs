@@ -316,10 +316,10 @@ namespace Armada.Core.Services
         /// True when a voyage is still running, so its Checks are subject to supersession.
         /// </summary>
         /// <param name="status">The voyage status.</param>
-        /// <returns>True for Open and InProgress.</returns>
+        /// <returns>True for Building, Open and InProgress.</returns>
         public static bool IsLiveVoyageStatus(VoyageStatusEnum status)
         {
-            return status == VoyageStatusEnum.Open || status == VoyageStatusEnum.InProgress;
+            return status == VoyageStatusEnum.Building || status == VoyageStatusEnum.Open || status == VoyageStatusEnum.InProgress;
         }
 
         /// <summary>

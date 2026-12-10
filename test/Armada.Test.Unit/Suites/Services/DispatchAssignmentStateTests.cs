@@ -2510,6 +2510,123 @@ namespace Armada.Test.Unit.Suites.Services
                     }
                 }
             });
+
+            await RunTest("Dispatch_StoresVoyageAtOpenOnlyAfterEveryMissionExists_WithPerMissionPersonaAndMode", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())
+                {
+                    LoggingModule logging = CreateLogging();
+                    ArmadaSettings settings = CreateSettings();
+                    StubGitService git = new StubGitService();
+                    IDockService dock = new DockService(logging, testDb.Driver, settings, git);
+                    ICaptainService captainService = new CaptainService(logging, testDb.Driver, settings, git, dock);
+                    IMissionService missionService = new MissionService(logging, testDb.Driver, settings, dock, captainService, resourcePressureAdmission: TestResourcePressure.Unconstrained(settings));
+                    IVoyageService voyageService = new VoyageService(logging, testDb.Driver);
+                    AdmiralService admiral = new AdmiralService(logging, testDb.Driver, settings, captainService, missionService, voyageService, dock);
+
+                    Vessel vessel = new Vessel("building-vessel", "https://github.com/test/repo.git");
+                    vessel.DefaultBranch = "main";
+                    vessel = await testDb.Driver.Vessels.CreateAsync(vessel).ConfigureAwait(false);
+
+                    List<MissionDescription> missions = new List<MissionDescription>
+                    {
+                        new MissionDescription { Title = "Stage persona", Description = "Takes the dispatch persona." },
+                        new MissionDescription { Title = "Own persona", Description = "Names its own persona.", Persona = " Judge ", Mode = "Audit" },
+                        new MissionDescription { Title = "Third", Description = "Completes the graph." }
+                    };
+
+                    Voyage voyage = await admiral.DispatchVoyageAsync("Building voyage", "Test", vessel.Id, missions).ConfigureAwait(false);
+                    await admiral.WhenQueuedAssignmentsDrainedAsync().WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+
+                    Voyage? stored = await testDb.Driver.Voyages.ReadAsync(voyage.Id).ConfigureAwait(false);
+                    AssertEqual(VoyageStatusEnum.Open, stored!.Status, "The dispatch stores the voyage at Open once every mission exists");
+                    List<Mission> created = await testDb.Driver.Missions.EnumerateByVoyageAsync(voyage.Id).ConfigureAwait(false);
+                    AssertEqual(3, created.Count, "Every mission of the dispatch exists");
+                    Mission own = created.Single(m => m.Title == "Own persona");
+                    Mission stage = created.Single(m => m.Title == "Stage persona");
+                    AssertEqual("Judge", own.Persona, "A mission's own persona overrides the stage persona");
+                    AssertEqual(MissionModeEnum.Audit, own.Mode, "A mission's own mode is kept");
+                    AssertTrue(String.IsNullOrEmpty(stage.Persona), "A mission without a persona keeps the dispatch's stage persona, which this dispatch leaves unset");
+                    AssertEqual(MissionModeEnum.Implementation, stage.Mode);
+                }
+            });
+
+            await RunTest("TryAssign_VoyageStillBuilding_AdmitsNoMissionUntilTheVoyageIsOpen", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())
+                {
+                    LoggingModule logging = CreateLogging();
+                    ArmadaSettings settings = CreateSettings();
+                    StubGitService git = new StubGitService();
+                    IDockService dock = new DockService(logging, testDb.Driver, settings, git);
+                    ICaptainService captainService = new CaptainService(logging, testDb.Driver, settings, git, dock);
+                    MissionService missionService = new MissionService(logging, testDb.Driver, settings, dock, captainService, resourcePressureAdmission: TestResourcePressure.Unconstrained(settings));
+                    int launches = 0;
+                    captainService.OnLaunchAgent = (_, _, _) => { launches++; return Task.FromResult(4242); };
+
+                    Vessel vessel = new Vessel("building-gate-vessel", "https://github.com/test/repo.git");
+                    vessel.DefaultBranch = "main";
+                    vessel = await testDb.Driver.Vessels.CreateAsync(vessel).ConfigureAwait(false);
+                    Captain captain = new Captain("building-gate-captain");
+                    captain.State = CaptainStateEnum.Idle;
+                    captain = await testDb.Driver.Captains.CreateAsync(captain).ConfigureAwait(false);
+
+                    Voyage voyage = new Voyage("Half-built voyage");
+                    voyage.Status = VoyageStatusEnum.Building;
+                    voyage = await testDb.Driver.Voyages.CreateAsync(voyage).ConfigureAwait(false);
+                    Mission mission = await testDb.Driver.Missions.CreateAsync(new Mission("First of several", "Created before its siblings.")
+                    { VesselId = vessel.Id, VoyageId = voyage.Id, Status = MissionStatusEnum.Pending }).ConfigureAwait(false);
+
+                    AssertEqual(VoyageStatusEnum.Building, (await testDb.Driver.Voyages.ReadAsync(voyage.Id).ConfigureAwait(false))!.Status,
+                        "The Building status round-trips through the database");
+                    bool assignedWhileBuilding = await missionService.TryAssignAsync(mission, vessel).ConfigureAwait(false);
+                    AssertFalse(assignedWhileBuilding, "No mission of a Building voyage is admitted");
+                    Mission waiting = (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!;
+                    AssertEqual(MissionStatusEnum.Pending, waiting.Status, "The mission stays Pending");
+                    AssertNull(waiting.CaptainId, "No captain is taken");
+                    AssertEqual(CaptainStateEnum.Idle, (await testDb.Driver.Captains.ReadAsync(captain.Id).ConfigureAwait(false))!.State, "The captain stays Idle");
+                    AssertEqual(0, launches, "Nothing launches");
+
+                    voyage.Status = VoyageStatusEnum.Open;
+                    await testDb.Driver.Voyages.UpdateAsync(voyage).ConfigureAwait(false);
+                    bool assignedWhenOpen = await missionService.TryAssignAsync(waiting, vessel).ConfigureAwait(false);
+                    Mission readBack = (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!;
+                    AssertTrue(assignedWhenOpen, "The same mission is admitted once the voyage is Open; state=" + readBack.AssignmentState + " reason: " + (readBack.FailureReason ?? "(none)"));
+                    AssertEqual(captain.Id, readBack.CaptainId, "The idle captain takes the mission");
+                }
+            });
+
+            await RunTest("CompleteVoyageBuild_MovesOnlyABuildingVoyageToOpen", () =>
+            {
+                Voyage building = new Voyage("b") { Status = VoyageStatusEnum.Building };
+                AdmiralService.CompleteVoyageBuild(building);
+                AssertEqual(VoyageStatusEnum.Open, building.Status);
+                Voyage cancelled = new Voyage("c") { Status = VoyageStatusEnum.Cancelled };
+                AdmiralService.CompleteVoyageBuild(cancelled);
+                AssertEqual(VoyageStatusEnum.Cancelled, cancelled.Status, "A voyage cancelled during the build stays cancelled");
+                AssertEqual(VoyageStatusEnum.Building, AdmiralService.NewDispatchVoyage("n", "d", new Vessel("v", "https://github.com/test/repo.git"), null).Status,
+                    "Every dispatch starts its voyage Building");
+                AssertEqual("Worker", AdmiralService.ResolveMissionPersona("   ", "Worker"), "A blank persona takes the stage persona");
+                AssertEqual("Judge", AdmiralService.ResolveMissionPersona(" Judge ", "Worker"), "A named persona is trimmed and overrides the stage persona");
+                return Task.CompletedTask;
+            });
+
+            await RunTest("RestVoyageRequest_CarriesPerMissionPersonaAndModeIntoTheDispatch", () =>
+            {
+                Armada.Server.VoyageRequest request = new Armada.Server.VoyageRequest
+                {
+                    Title = "t",
+                    VesselId = "vessel",
+                    Missions = new List<Armada.Server.MissionRequest>
+                    {
+                        new Armada.Server.MissionRequest { Title = "a", Description = "d", Persona = "Judge", Mode = "Research" }
+                    }
+                };
+                Armada.Server.SharedVoyageDispatchRequest shared = Armada.Server.Routes.VoyageRoutes.CreateDispatchRequest(request);
+                AssertEqual("Judge", shared.Missions[0].Persona);
+                AssertEqual("Research", shared.Missions[0].Mode);
+                return Task.CompletedTask;
+            });
         }
 
         #endregion

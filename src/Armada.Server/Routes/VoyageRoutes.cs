@@ -121,6 +121,8 @@ namespace Armada.Server.Routes
                         CodeContextMode = mission.CodeContextMode,
                         CodeContextQuery = mission.CodeContextQuery,
                         PreferredModel = mission.PreferredModel,
+                        Persona = mission.Persona,
+                        Mode = mission.Mode,
                         DependsOnMissionId = mission.DependsOnMissionId,
                         Alias = mission.Alias,
                         DependsOnMissionAlias = mission.DependsOnMissionAlias,

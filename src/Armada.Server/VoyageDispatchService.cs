@@ -1426,6 +1426,7 @@ namespace Armada.Server
             }
 
             Dictionary<string, string> aliasToMsnId = new Dictionary<string, string>(StringComparer.Ordinal);
+            List<string> queuedMissionIds = new List<string>();
             bool anyAssigned = false;
 
             try
@@ -1449,7 +1450,7 @@ namespace Armada.Server
                     mission.UserId = vessel.UserId;
                     mission.VoyageId = voyage.Id;
                     mission.VesselId = vesselId;
-                    mission.Persona = AdmiralService.SingleStagePersona(pipeline);
+                    mission.Persona = AdmiralService.ResolveMissionPersona(md.Persona, AdmiralService.SingleStagePersona(pipeline));
                     mission.PrestagedFiles = ClonePrestagedFilesLocal(md.PrestagedFiles);
                     mission.PreferredModel = md.PreferredModel;
                     mission.CapabilityHint = md.CapabilityHint;
@@ -1460,6 +1461,7 @@ namespace Armada.Server
                     if (String.IsNullOrEmpty(externalDep)) mission.StartFromRef = md.StartFromRef;
 
                     mission = await _Admiral.DispatchMissionQueuedAsync(mission).ConfigureAwait(false);
+                    queuedMissionIds.Add(mission.Id);
 
                     if (mission.Status == MissionStatusEnum.Assigned || mission.Status == MissionStatusEnum.InProgress)
                         anyAssigned = true;
@@ -1523,6 +1525,7 @@ namespace Armada.Server
                         {
                             if (String.IsNullOrEmpty(externalDep)) stageMission.StartFromRef = md.StartFromRef;
                             stageMission = await _Admiral.DispatchMissionQueuedAsync(stageMission).ConfigureAwait(false);
+                            queuedMissionIds.Add(stageMission.Id);
                             if (stageMission.Status == MissionStatusEnum.Assigned || stageMission.Status == MissionStatusEnum.InProgress)
                                 anyAssigned = true;
                         }
@@ -1554,9 +1557,13 @@ namespace Armada.Server
                         aliasToMsnId[md.Alias] = lastStageMissionId;
                 }
 
-                voyage.Status = anyAssigned ? VoyageStatusEnum.InProgress : VoyageStatusEnum.Open;
+                // Every mission exists: the voyage leaves Building, and the missions refused while it was Building are
+                // queued for assignment again.
+                AdmiralService.CompleteVoyageBuild(voyage);
+                if (anyAssigned && voyage.Status == VoyageStatusEnum.Open) voyage.Status = VoyageStatusEnum.InProgress;
                 voyage.LastUpdateUtc = DateTime.UtcNow;
                 await _Database.Voyages.UpdateAsync(voyage).ConfigureAwait(false);
+                _Admiral.QueueBuiltVoyageAssignments(voyage.Id, vesselId, queuedMissionIds);
                 await PipelineStageSkip.EmitSkippedEventsAsync(_Database, _Logging, voyage, skipResult, stageSkip).ConfigureAwait(false);
                 await VoyagePipelineRecord.RecordAsync(_Database, _Logging, voyage, resolvedPipeline).ConfigureAwait(false);
                 await VoyageDispatchedEvent.EmitAsync(_Database, _Logging, voyage, vesselId, sortedMissions.Count, skipResult.SkippedStages.Count).ConfigureAwait(false);

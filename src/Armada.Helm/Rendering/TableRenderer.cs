@@ -105,6 +105,7 @@ namespace Armada.Helm.Rendering
         {
             return status switch
             {
+                VoyageStatusEnum.Building => "yellow",
                 VoyageStatusEnum.Open => "dodgerblue1",
                 VoyageStatusEnum.InProgress => "green",
                 VoyageStatusEnum.Complete => "dim",

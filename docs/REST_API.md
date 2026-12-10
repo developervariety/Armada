@@ -5861,9 +5861,11 @@ All enumerations serialize as strings in JSON (e.g., `"InProgress"`, not `2`).
 
 | Value | Description |
 |---|---|
-| `Open` | Created, missions being set up |
+| `Building` | Created while its dispatch still creates its missions; no mission is assigned yet |
+| `Open` | Every mission exists; missions are admitted for assignment |
 | `InProgress` | Has active missions in progress |
 | `Complete` | All missions completed |
+| `Failed` | Ended with one or more failed missions |
 | `Cancelled` | Voyage was cancelled |
 
 ---
@@ -6031,6 +6033,8 @@ A mission within a VoyageRequest.
 |---|---|---|---|
 | `Title` | string | yes | Mission title |
 | `Description` | string | no | Mission description/instructions |
+| `Persona` | string | no | Persona for this mission in a single-stage dispatch; omitted, the mission takes the dispatch's stage persona. A multi-stage pipeline stamps each stage's own persona and ignores it |
+| `Mode` | string | no | `Implementation` (default), `Audit` or `Research`, case-insensitive; an unrecognized value is rejected |
 
 ---
 

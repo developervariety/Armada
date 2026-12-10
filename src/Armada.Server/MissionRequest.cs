@@ -56,6 +56,18 @@ namespace Armada.Server
         public string? PreferredModel { get; set; } = null;
 
         /// <summary>
+        /// Optional persona for this mission in a single-stage dispatch. Omitted, the mission takes the dispatch's
+        /// stage persona. A multi-stage pipeline stamps each stage's own persona and ignores this value.
+        /// </summary>
+        public string? Persona { get; set; } = null;
+
+        /// <summary>
+        /// Optional mission mode: Implementation, Audit or Research, case-insensitive. Omitted, the mission is an
+        /// Implementation mission. An unrecognized value is rejected.
+        /// </summary>
+        public string? Mode { get; set; } = null;
+
+        /// <summary>
         /// Optional concrete mission dependency id.
         /// </summary>
         public string? DependsOnMissionId { get; set; } = null;

@@ -345,7 +345,7 @@ namespace Armada.Core.Services
                 mission.UserId = vessel.UserId;
                 mission.VoyageId = voyage.Id;
                 mission.VesselId = vesselId;
-                mission.Persona = stagePersona;
+                mission.Persona = ResolveMissionPersona(md.Persona, stagePersona);
                 mission.PrestagedFiles = ClonePrestagedFiles(md.PrestagedFiles);
                 mission.PreferredModel = md.PreferredModel;
                 mission.Mode = MissionModes.Parse(md.Mode);
@@ -365,8 +365,9 @@ namespace Armada.Core.Services
                 assignmentMissionIds.Add(mission.Id);
             }
 
-            // Voyage remains Open; background assignment transitions it when a mission starts.
-            _Logging.Info(_Header + "voyage " + voyage.Id + " left at Open -- assignment state transitions are deferred to background tasks");
+            // Every mission exists: the voyage leaves Building at Open, and background assignment moves it on.
+            CompleteVoyageBuild(voyage);
+            _Logging.Info(_Header + "voyage " + voyage.Id + " built at Open -- assignment state transitions are deferred to background tasks");
             voyage.LastUpdateUtc = DateTime.UtcNow;
             await _Database.Voyages.UpdateAsync(voyage, token).ConfigureAwait(false);
             await capacityAdmission.VerifyOwnershipAsync(token).ConfigureAwait(false);
@@ -559,8 +560,9 @@ namespace Armada.Core.Services
                 }
             }
 
-            // Voyage remains Open; background assignment transitions it when a mission starts.
-            _Logging.Info(_Header + "voyage " + voyage.Id + " left at Open -- assignment state transitions are deferred to background tasks");
+            // Every mission exists: the voyage leaves Building at Open, and background assignment moves it on.
+            CompleteVoyageBuild(voyage);
+            _Logging.Info(_Header + "voyage " + voyage.Id + " built at Open -- assignment state transitions are deferred to background tasks");
             voyage.LastUpdateUtc = DateTime.UtcNow;
             await _Database.Voyages.UpdateAsync(voyage, token).ConfigureAwait(false);
             await capacityAdmission.VerifyOwnershipAsync(token).ConfigureAwait(false);
@@ -672,7 +674,7 @@ namespace Armada.Core.Services
                     mission.UserId = vessel.UserId;
                     mission.VoyageId = voyage.Id;
                     mission.VesselId = vesselId;
-                    mission.Persona = SingleStagePersona(pipeline);
+                    mission.Persona = ResolveMissionPersona(md.Persona, SingleStagePersona(pipeline));
                     mission.PrestagedFiles = ClonePrestagedFiles(md.PrestagedFiles);
                     mission.PreferredModel = md.PreferredModel;
                     mission.Mode = MissionModes.Parse(md.Mode);
@@ -764,6 +766,8 @@ namespace Armada.Core.Services
                 }
             }
 
+            // Every mission exists: the voyage leaves Building at Open, and background assignment moves it on.
+            CompleteVoyageBuild(voyage);
             voyage.LastUpdateUtc = DateTime.UtcNow;
             await _Database.Voyages.UpdateAsync(voyage, token).ConfigureAwait(false);
             await capacityAdmission.VerifyOwnershipAsync(token).ConfigureAwait(false);
@@ -1004,6 +1008,12 @@ namespace Armada.Core.Services
                 _Logging.Error(_Header + "could not cancel partially created mission " + mission.Id
                     + ": " + cleanupEx.Message);
             }
+        }
+
+        /// <inheritdoc />
+        public void QueueBuiltVoyageAssignments(string voyageId, string vesselId, List<string> missionIds)
+        {
+            QueueVoyageAssignments(voyageId, vesselId, missionIds);
         }
 
         private void QueueVoyageAssignments(string? voyageId, string vesselId, List<string> missionIds)
@@ -1903,7 +1913,9 @@ namespace Armada.Core.Services
         /// Build the voyage row a dispatch creates. The per-persona captain assignments are part of the row
         /// from its first write: assignment of a voyage's first missions is queued the moment they exist and
         /// resolves each mission's requested captain from this row, so an assignment written after the
-        /// missions would miss their first assignment. Every dispatch path builds its voyage here.
+        /// missions would miss their first assignment. Every dispatch path builds its voyage here. The voyage starts
+        /// <see cref="VoyageStatusEnum.Building"/>, so no mission is admitted while the dispatch is still creating
+        /// the others; the dispatch calls <see cref="CompleteVoyageBuild"/> once every mission exists.
         /// </summary>
         /// <param name="title">Voyage title.</param>
         /// <param name="description">Voyage description.</param>
@@ -1916,9 +1928,33 @@ namespace Armada.Core.Services
             Voyage voyage = new Voyage(title, description);
             voyage.TenantId = vessel.TenantId;
             voyage.UserId = vessel.UserId;
-            voyage.Status = VoyageStatusEnum.Open;
+            voyage.Status = VoyageStatusEnum.Building;
             voyage.CaptainOverridesJson = MissionService.SerializeCaptainOverrides(captainOverrides);
             return voyage;
+        }
+
+        /// <summary>
+        /// Move a voyage out of <see cref="VoyageStatusEnum.Building"/> once every mission of its dispatch exists.
+        /// A voyage in any other state keeps that state.
+        /// </summary>
+        /// <param name="voyage">Voyage the dispatch built.</param>
+        public static void CompleteVoyageBuild(Voyage voyage)
+        {
+            if (voyage == null) throw new ArgumentNullException(nameof(voyage));
+            if (voyage.Status == VoyageStatusEnum.Building) voyage.Status = VoyageStatusEnum.Open;
+        }
+
+        /// <summary>
+        /// The persona a mission of a single-stage dispatch takes: the mission's own persona when its request names
+        /// one, otherwise the stage persona.
+        /// </summary>
+        /// <param name="requested">Persona named on the mission request, or null.</param>
+        /// <param name="stagePersona">The dispatch's stage persona, or null.</param>
+        /// <returns>The persona to stamp.</returns>
+        public static string? ResolveMissionPersona(string? requested, string? stagePersona)
+        {
+            string normalized = PersonaCatalog.NormalizeName(requested);
+            return normalized.Length > 0 ? normalized : stagePersona;
         }
 
         /// <summary>

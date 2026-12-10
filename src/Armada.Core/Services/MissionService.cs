@@ -262,8 +262,14 @@ namespace Armada.Core.Services
         private const string _CreditAuthQuarantineReason =
             "Provider credit, billing, payment, or authentication failure detected during mission execution.";
         private const string ArchitectHandoffMarker = "<!-- ARMADA:ARCHITECT-HANDOFF -->";
-        private const string ReviewFeedbackMarker = "<!-- ARMADA:REVIEW-FEEDBACK -->";
-        private const string ReviewerGuidanceMarker = "<!-- ARMADA:REVIEWER-GUIDANCE -->";
+        /// <summary>
+        /// A voyage still Building after this long names a dispatch that did not finish; assignment reports it as a
+        /// warning instead of a debug line.
+        /// </summary>
+        internal static readonly TimeSpan VoyageBuildStaleAfter = TimeSpan.FromMinutes(10);
+
+        private const string ReviewFeedbackMarker = MissionNoteRenderer.ReviewFeedbackMarker;
+        private const string ReviewerGuidanceMarker = MissionNoteRenderer.ReviewerGuidanceMarker;
         /// <summary>
         /// Reason recorded when no folder under repos/ matches a vessel name. The brief states this case
         /// as "nothing repository-specific to read"; every other reason is a fault the brief names.
@@ -673,6 +679,20 @@ namespace Armada.Core.Services
                 if (!String.IsNullOrEmpty(mission.VoyageId))
                 {
                     Voyage? voyage = await _Database.Voyages.ReadAsync(mission.VoyageId, token).ConfigureAwait(false);
+                    // A voyage still Building has missions that are not yet created; none is admitted until the
+                    // dispatch stores the voyage at Open and queues its missions again.
+                    if (voyage != null && voyage.Status == VoyageStatusEnum.Building)
+                    {
+                        TimeSpan building = DateTime.UtcNow - voyage.CreatedUtc;
+                        string buildingNote = "mission " + mission.Id + " not admitted: voyage " + voyage.Id
+                            + " is still Building (" + (int)building.TotalSeconds + " s)";
+                        if (building > VoyageBuildStaleAfter)
+                            _Logging.Warn(_Header + buildingNote + "; the dispatch that created it did not finish, so the voyage needs an operator cancel or retry");
+                        else
+                            _Logging.Debug(_Header + buildingNote);
+                        return false;
+                    }
+
                     bool? continuation = voyage == null ? null
                         : await TryAdmitTerminalContinuationAsync(mission, voyage, token).ConfigureAwait(false);
                     if (continuation == false) return false;

@@ -1,5 +1,6 @@
 namespace Armada.Core.Services.Interfaces
 {
+    using System.Collections.Generic;
     using System.Threading;
     using System.Threading.Tasks;
     using Armada.Core.Models;
@@ -15,6 +16,18 @@ namespace Armada.Core.Services.Interfaces
         /// paths that create voyages outside the admiral check this same hold before creating anything.
         /// </summary>
         Armada.Core.Services.DispatchHold? DispatchHold => null;
+
+        /// <summary>
+        /// Queue assignment of missions whose voyage has just left <see cref="Armada.Core.Enums.VoyageStatusEnum.Building"/>.
+        /// A dispatch path that writes its own voyage row calls this after the voyage is stored at Open, because an
+        /// assignment attempted while the voyage was Building did not admit the mission. The default does nothing.
+        /// </summary>
+        /// <param name="voyageId">Voyage id.</param>
+        /// <param name="vesselId">Vessel id.</param>
+        /// <param name="missionIds">Missions to assign.</param>
+        void QueueBuiltVoyageAssignments(string voyageId, string vesselId, List<string> missionIds)
+        {
+        }
 
         /// <summary>
         /// Delegate invoked when a captain needs an agent process started.

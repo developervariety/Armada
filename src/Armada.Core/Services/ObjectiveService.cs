@@ -1342,7 +1342,7 @@ namespace Armada.Core.Services
         /// </summary>
         public static bool IsActiveVoyageStatus(VoyageStatusEnum status)
         {
-            return status == VoyageStatusEnum.Open || status == VoyageStatusEnum.InProgress;
+            return status == VoyageStatusEnum.Building || status == VoyageStatusEnum.Open || status == VoyageStatusEnum.InProgress;
         }
 
         /// <summary>
