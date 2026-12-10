@@ -75,6 +75,77 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertEqual(404, sentOnClosedEvent!.StatusCode,
                     "A message sent when the closed event is published must find no session, not reach the closing socket");
             }).ConfigureAwait(false);
+
+            await RunTest("RelayWebSocketSession TryBeginClose elects exactly one close owner and refuses a late cleanup", async () =>
+            {
+                // Service shutdown, a proxy close, a remote close and the receive loop's cleanup all reach one session.
+                using (ClientWebSocket socket = new ClientWebSocket())
+                using (RemoteDashboardRelayService.RelayWebSocketSession session = new RemoteDashboardRelayService.RelayWebSocketSession("shutdown-race", socket))
+                {
+                    using (ManualResetEventSlim start = new ManualResetEventSlim(false))
+                    {
+                        Task<bool>[] contenders = Enumerable.Range(0, 32)
+                            .Select(_ => Task.Run(() =>
+                            {
+                                start.Wait();
+                                return session.TryBeginClose();
+                            }))
+                            .ToArray();
+                        start.Set();
+                        bool[] owners = await Task.WhenAll(contenders).ConfigureAwait(false);
+                        AssertEqual(1, owners.Count(owner => owner), "exactly one closer may cancel, close and dispose the session");
+                    }
+
+                    AssertFalse(session.TryBeginClose(), "a cleanup that arrives after the close finished must not close again");
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("DisposeAsync racing a proxy close of an open relay session completes on every caller without throwing", async () =>
+            {
+                LoopbackRelayHost host = await LoopbackRelayHost.StartAsync().ConfigureAwait(false);
+                try
+                {
+                    RelayEventCollector collector = new RelayEventCollector();
+                    RemoteDashboardRelayService service = new RemoteDashboardRelayService(
+                        CreateLogging(),
+                        CreateSettings(host.Port),
+                        collector.RecordAsync);
+
+                    RemoteTunnelRequestResult openResult = await TestTimeout.WithinAsync("service.HandleAsync", bounded => service.HandleAsync(
+                        RemoteTunnelProtocol.CreateRequest(
+                            "armada.ws.open",
+                            new RemoteTunnelWebSocketOpenRequest
+                            {
+                                ProxySocketId = "sock-shutdown",
+                                Path = "/ws"
+                            }),
+                        bounded)).ConfigureAwait(false);
+                    AssertEqual(200, openResult.StatusCode, "WebSocket open should succeed");
+
+                    // Eight shutdowns and a proxy close reach the one open session at once; each must return, and none
+                    // may surface a close or dispose failure.
+                    List<Task> closers = new List<Task>();
+                    for (int i = 0; i < 8; i++)
+                    {
+                        closers.Add(Task.Run(async () => await service.DisposeAsync().ConfigureAwait(false)));
+                    }
+                    closers.Add(Task.Run(async () => await service.HandleAsync(
+                        RemoteTunnelProtocol.CreateRequest(
+                            "armada.ws.close",
+                            new RemoteTunnelWebSocketCloseRequest
+                            {
+                                ProxySocketId = "sock-shutdown",
+                                Reason = "proxy closed"
+                            }),
+                        CancellationToken.None).ConfigureAwait(false)));
+                    await TestTimeout.WithinAsync("concurrent relay shutdown", _ => Task.WhenAll(closers)).ConfigureAwait(false);
+                    AssertTrue(closers.All(closer => closer.IsCompletedSuccessfully), "every shutdown caller completes without an exception");
+                }
+                finally
+                {
+                    await host.DisposeAsync().ConfigureAwait(false);
+                }
+            }).ConfigureAwait(false);
         }
 
         private static LoggingModule CreateLogging()

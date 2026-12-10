@@ -546,18 +546,28 @@ namespace Armada.Server
 
         private async Task CloseRelaySocketAsync(string proxySocketId, RelayWebSocketSession relaySession, WebSocketCloseStatus status, string reason)
         {
+            // Service shutdown, a proxy close, a remote close and the receive loop's cleanup can all reach one
+            // session, and cancelling below wakes the receive loop, whose cleanup closes the session again. One
+            // caller owns the close: it alone cancels, closes and disposes the socket; every later caller returns.
+            if (!relaySession.TryBeginClose()) return;
+
             relaySession.Cancel();
 
             try
             {
                 if (relaySession.Socket.State == WebSocketState.Open || relaySession.Socket.State == WebSocketState.CloseReceived)
                 {
-                    using CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                    await relaySession.Socket.CloseAsync(status, reason, timeout.Token).ConfigureAwait(false);
+                    using (CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2)))
+                    {
+                        await relaySession.Socket.CloseAsync(status, reason, timeout.Token).ConfigureAwait(false);
+                    }
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                // The local socket failed or timed out during the close handshake. It is disposed below either way,
+                // and a close never fails the caller, which may be service shutdown.
+                _Logging.Debug(_Header + "websocket relay close handshake did not complete for " + proxySocketId + ": " + ex.GetType().Name + ": " + ex.Message);
             }
             finally
             {
@@ -655,7 +665,10 @@ namespace Armada.Server
             }
         }
 
-        private sealed class RelayWebSocketSession : IDisposable
+        /// <summary>
+        /// One relayed WebSocket: the local socket, its send lock and the cancellation that stops its receive loop.
+        /// </summary>
+        internal sealed class RelayWebSocketSession : IDisposable
         {
             public RelayWebSocketSession(string proxySocketId, ClientWebSocket socket)
             {
@@ -677,6 +690,17 @@ namespace Armada.Server
             public Task? ReceiveTask { get; set; }
 
             private int _Disposed = 0;
+            private int _Closing = 0;
+
+            /// <summary>
+            /// Claim the close of this session. Exactly one caller receives true; every other caller, including one
+            /// that arrives after the close finished, receives false and must not cancel, close or dispose the session.
+            /// </summary>
+            /// <returns>True for the one caller that owns the close.</returns>
+            public bool TryBeginClose()
+            {
+                return Interlocked.Exchange(ref _Closing, 1) == 0;
+            }
 
             public void Cancel()
             {
@@ -684,8 +708,9 @@ namespace Armada.Server
                 {
                     Cancellation.Cancel();
                 }
-                catch
+                catch (ObjectDisposedException)
                 {
+                    // The session was already disposed, so its receive loop has nothing left to stop.
                 }
             }
 
