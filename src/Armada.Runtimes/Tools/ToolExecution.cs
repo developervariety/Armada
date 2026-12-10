@@ -27,20 +27,66 @@ namespace Armada.Runtimes.Tools
         /// <summary>Read a text file while enforcing a byte limit.</summary>
         public static async Task<string> ReadTextFileAsync(string path, CancellationToken token)
         {
-            int maximum = Math.Clamp(ToolSafetyLimits.MaxReadFileBytes, 1, 64 * 1024 * 1024);
-            using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            byte[] buffer = new byte[81920];
-            using MemoryStream content = new MemoryStream();
-            int read;
-            while ((read = await stream.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)) > 0)
+            byte[] bytes = await ReadBoundedBytesAsync(path, token).ConfigureAwait(false);
+            return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
+                .GetString(bytes);
+        }
+
+        /// <summary>
+        /// Read a text file for an edit and keep its encoding. A UTF-8 byte order mark, or a UTF-16 or UTF-32
+        /// byte order mark, selects the decoder and is kept out of the text, so an edit at the start of the file
+        /// matches and the mark is written back unchanged. A file without a mark is read as strict UTF-8.
+        /// </summary>
+        /// <param name="path">File to read.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>The decoded text and the file's encoding.</returns>
+        /// <exception cref="ToolSizeLimitException">Thrown when the file is above the read limit.</exception>
+        public static async Task<TextFileSnapshot> ReadTextFileWithEncodingAsync(string path, CancellationToken token)
+        {
+            if (path == null) throw new ArgumentNullException(nameof(path));
+            byte[] bytes = await ReadBoundedBytesAsync(path, token).ConfigureAwait(false);
+            Encoding encoding = DetectEncoding(bytes, out int preambleLength);
+            TextFileSnapshot snapshot = new TextFileSnapshot();
+            snapshot.Encoding = encoding;
+            snapshot.Content = encoding.GetString(bytes, preambleLength, bytes.Length - preambleLength);
+            return snapshot;
+        }
+
+        /// <summary>
+        /// Name the encoding a byte order mark selects. No mark selects strict UTF-8 without a mark.
+        /// </summary>
+        /// <param name="bytes">File bytes.</param>
+        /// <param name="preambleLength">Length of the byte order mark, or zero.</param>
+        /// <returns>Strict encoding whose preamble equals the mark that was found.</returns>
+        public static Encoding DetectEncoding(byte[] bytes, out int preambleLength)
+        {
+            if (bytes == null) throw new ArgumentNullException(nameof(bytes));
+            if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
             {
-                if (content.Length + read > maximum)
-                    throw new ToolSizeLimitException("File input exceeds the configured read limit of " + maximum + " bytes.");
-                content.Write(buffer, 0, read);
+                preambleLength = 3;
+                return new UTF8Encoding(true, true);
             }
 
-            return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
-                .GetString(content.ToArray());
+            if (bytes.Length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0x00 && bytes[3] == 0x00)
+            {
+                preambleLength = 4;
+                return new UTF32Encoding(false, true, true);
+            }
+
+            if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+            {
+                preambleLength = 2;
+                return new UnicodeEncoding(false, true, true);
+            }
+
+            if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+            {
+                preambleLength = 2;
+                return new UnicodeEncoding(true, true, true);
+            }
+
+            preambleLength = 0;
+            return new UTF8Encoding(false, true);
         }
 
         /// <summary>Detects the first line ending using the bounded asynchronous file reader.</summary>
@@ -83,8 +129,23 @@ namespace Armada.Runtimes.Tools
         }
 
         /// <summary>Writes UTF-8 content through a same-directory temporary file and atomically replaces the destination.</summary>
-        public static async Task AtomicWriteTextFileAsync(string path, string content, CancellationToken token)
+        public static Task AtomicWriteTextFileAsync(string path, string content, CancellationToken token)
         {
+            return AtomicWriteTextFileAsync(path, content, new UTF8Encoding(false, true), token);
+        }
+
+        /// <summary>
+        /// Write text atomically in the given encoding. The encoding's preamble is written first, so a file
+        /// read with a byte order mark keeps it.
+        /// </summary>
+        /// <param name="path">File to write.</param>
+        /// <param name="content">Text to write, without a byte order mark.</param>
+        /// <param name="encoding">Encoding to write; its preamble is written before the text.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>Task.</returns>
+        public static async Task AtomicWriteTextFileAsync(string path, string content, Encoding encoding, CancellationToken token)
+        {
+            if (encoding == null) throw new ArgumentNullException(nameof(encoding));
             string directory = Path.GetDirectoryName(path) ?? throw new IOException("The file has no parent directory.");
             Directory.CreateDirectory(directory);
             string temporary = Path.Combine(directory, ".armada-write-" + Guid.NewGuid().ToString("N") + ".tmp");
@@ -96,7 +157,11 @@ namespace Armada.Runtimes.Tools
 
             try
             {
-                byte[] bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetBytes(content);
+                byte[] preamble = encoding.GetPreamble();
+                byte[] body = encoding.GetBytes(content);
+                byte[] bytes = new byte[preamble.Length + body.Length];
+                Buffer.BlockCopy(preamble, 0, bytes, 0, preamble.Length);
+                Buffer.BlockCopy(body, 0, bytes, preamble.Length, body.Length);
                 using (FileStream stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan))
                 {
                     await stream.WriteAsync(bytes.AsMemory(), token).ConfigureAwait(false);
@@ -173,6 +238,25 @@ namespace Armada.Runtimes.Tools
                     message = callerToken.IsCancellationRequested ? "Tool execution was cancelled." : "Tool execution exceeded its time limit."
                 })
             };
+        }
+
+        private static async Task<byte[]> ReadBoundedBytesAsync(string path, CancellationToken token)
+        {
+            int maximum = Math.Clamp(ToolSafetyLimits.MaxReadFileBytes, 1, 64 * 1024 * 1024);
+            using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            using (MemoryStream content = new MemoryStream())
+            {
+                byte[] buffer = new byte[81920];
+                int read;
+                while ((read = await stream.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)) > 0)
+                {
+                    if (content.Length + read > maximum)
+                        throw new ToolSizeLimitException("File input exceeds the configured read limit of " + maximum + " bytes.");
+                    content.Write(buffer, 0, read);
+                }
+
+                return content.ToArray();
+            }
         }
     }
 

@@ -54,7 +54,7 @@ namespace Armada.Runtimes.Tools
                             old_string = new
                             {
                                 type = "string",
-                                description = "The exact string to find and replace."
+                                description = "The exact string to find and replace, as it appears in the file (without the line numbers read_file shows)."
                             },
                             new_string = new
                             {
@@ -123,7 +123,8 @@ namespace Armada.Runtimes.Tools
                     editIndex++;
                 }
 
-                string originalContent = await ToolExecution.ReadTextFileAsync(resolvedPath, operationToken).ConfigureAwait(false);
+                TextFileSnapshot snapshot = await ToolExecution.ReadTextFileWithEncodingAsync(resolvedPath, operationToken).ConfigureAwait(false);
+                string originalContent = snapshot.Content;
                 string lineEnding = DetectLineEnding(originalContent);
                 string lfContent = ExactTextMatch.NormalizeLineEndings(originalContent);
 
@@ -152,6 +153,9 @@ namespace Armada.Runtimes.Tools
                                 $"Edit at index {i}: old_string no longer found after applying previous edits.");
                         }
 
+                        if (LineNumberPrefix.OldStringHasPrefixes(workingContent, lfOldString))
+                            return Failure(toolCallId, LineNumberPrefix.ErrorCode, i, $"Edit at index {i}: " + LineNumberPrefix.Message("old_string"));
+
                         return Failure(toolCallId, "old_string_not_found", i,
                             $"Edit at index {i}: old_string was not found in the file content.");
                     }
@@ -163,12 +167,15 @@ namespace Armada.Runtimes.Tools
                             $"Edit at index {i}: old_string matches {match.MatchCount} locations {after}. Provide more context to uniquely identify the target.");
                     }
 
+                    if (LineNumberPrefix.NewTextHasPrefixes(lfContent, lfNewString))
+                        return Failure(toolCallId, LineNumberPrefix.ErrorCode, i, $"Edit at index {i}: " + LineNumberPrefix.Message("new_string"));
+
                     workingContent = ExactTextMatch.Replace(workingContent, match.FirstPosition, lfOldString.Length, lfNewString);
                 }
 
                 string outputContent = workingContent.Replace("\n", lineEnding);
                 ToolExecution.EnsureInputSize(outputContent, "result");
-                await ToolExecution.AtomicWriteTextFileAsync(resolvedPath, outputContent, operationToken).ConfigureAwait(false);
+                await ToolExecution.AtomicWriteTextFileAsync(resolvedPath, outputContent, snapshot.Encoding, operationToken).ConfigureAwait(false);
 
                 int newLineCount = workingContent.Split('\n').Length;
 

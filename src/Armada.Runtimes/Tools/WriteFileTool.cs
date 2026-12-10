@@ -2,6 +2,7 @@ namespace Armada.Runtimes.Tools
 {
     using System;
     using System.IO;
+    using System.Text;
     using System.Text.Json;
     using System.Text.Json.Serialization;
     using System.Threading;
@@ -73,10 +74,24 @@ namespace Armada.Runtimes.Tools
                 string resolvedPath = ResolvePath(filePath, workingDirectory);
 
                 string lineEnding = Environment.NewLine;
+                Encoding encoding = new UTF8Encoding(false, true);
+                string existingLfContent = String.Empty;
 
                 if (File.Exists(resolvedPath))
                 {
-                    lineEnding = await ToolExecution.DetectLineEndingAsync(resolvedPath, operationToken).ConfigureAwait(false);
+                    // An overwrite keeps the file's byte order mark, encoding and line ending. A file that is not
+                    // readable text keeps the earlier behaviour: UTF-8 without a mark and the line ending its bytes show.
+                    TextFileSnapshot? existing = await TryReadSnapshotAsync(resolvedPath, operationToken).ConfigureAwait(false);
+                    if (existing != null)
+                    {
+                        encoding = existing.Encoding;
+                        existingLfContent = existing.Content.Replace("\r\n", "\n").Replace("\r", "\n");
+                        lineEnding = DetectLineEnding(existing.Content);
+                    }
+                    else
+                    {
+                        lineEnding = await ToolExecution.DetectLineEndingAsync(resolvedPath, operationToken).ConfigureAwait(false);
+                    }
                 }
 
                 string? parentDir = Path.GetDirectoryName(resolvedPath);
@@ -86,9 +101,19 @@ namespace Armada.Runtimes.Tools
                 }
 
                 string normalizedContent = content.Replace("\r\n", "\n").Replace("\r", "\n");
+                if (LineNumberPrefix.NewTextHasPrefixes(existingLfContent, normalizedContent))
+                {
+                    return new ToolResult
+                    {
+                        ToolCallId = toolCallId,
+                        Success = false,
+                        Content = JsonSerializer.Serialize(new { success = false, error = LineNumberPrefix.ErrorCode, message = LineNumberPrefix.Message("content", "content") })
+                    };
+                }
+
                 string outputContent = normalizedContent.Replace("\n", lineEnding);
 
-                await ToolExecution.AtomicWriteTextFileAsync(resolvedPath, outputContent, operationToken).ConfigureAwait(false);
+                await ToolExecution.AtomicWriteTextFileAsync(resolvedPath, outputContent, encoding, operationToken).ConfigureAwait(false);
 
                 int lineCount = normalizedContent.Split('\n').Length;
 
@@ -137,6 +162,33 @@ namespace Armada.Runtimes.Tools
             [JsonPropertyName("file_path")]
             public string? FilePath { get; set; }
             public string? Content { get; set; }
+        }
+
+        private static async Task<TextFileSnapshot?> TryReadSnapshotAsync(string path, CancellationToken token)
+        {
+            try
+            {
+                return await ToolExecution.ReadTextFileWithEncodingAsync(path, token).ConfigureAwait(false);
+            }
+            catch (DecoderFallbackException)
+            {
+                return null;
+            }
+            catch (ToolSizeLimitException)
+            {
+                return null;
+            }
+        }
+
+        private static string DetectLineEnding(string content)
+        {
+            for (int i = 0; i < content.Length; i++)
+            {
+                if (content[i] == '\r') return i + 1 < content.Length && content[i + 1] == '\n' ? "\r\n" : "\r";
+                if (content[i] == '\n') return "\n";
+            }
+
+            return Environment.NewLine;
         }
 
         private string ResolvePath(string filePath, string workingDirectory)

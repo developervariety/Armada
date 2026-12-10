@@ -43,7 +43,7 @@ namespace Armada.Runtimes.Tools
                 old_string = new
                 {
                     type = "string",
-                    description = "The exact string to find and replace."
+                    description = "The exact string to find and replace, as it appears in the file (without the line numbers read_file shows)."
                 },
                 new_string = new
                 {
@@ -90,7 +90,8 @@ namespace Armada.Runtimes.Tools
                     };
                 }
 
-                string originalContent = await ToolExecution.ReadTextFileAsync(resolvedPath, operationToken).ConfigureAwait(false);
+                TextFileSnapshot snapshot = await ToolExecution.ReadTextFileWithEncodingAsync(resolvedPath, operationToken).ConfigureAwait(false);
+                string originalContent = snapshot.Content;
                 string lineEnding = DetectLineEnding(originalContent);
                 string lfContent = ExactTextMatch.NormalizeLineEndings(originalContent);
                 string lfOldString = ExactTextMatch.NormalizeLineEndings(oldString);
@@ -115,6 +116,16 @@ namespace Armada.Runtimes.Tools
 
                 if (match.MatchCount == 0)
                 {
+                    if (LineNumberPrefix.OldStringHasPrefixes(lfContent, lfOldString))
+                    {
+                        return new ToolResult
+                        {
+                            ToolCallId = toolCallId,
+                            Success = false,
+                            Content = JsonSerializer.Serialize(new { success = false, error = LineNumberPrefix.ErrorCode, message = LineNumberPrefix.Message("old_string") })
+                        };
+                    }
+
                     return new ToolResult
                     {
                         ToolCallId = toolCallId,
@@ -150,11 +161,21 @@ namespace Armada.Runtimes.Tools
                     };
                 }
 
+                if (LineNumberPrefix.NewTextHasPrefixes(lfContent, lfNewString))
+                {
+                    return new ToolResult
+                    {
+                        ToolCallId = toolCallId,
+                        Success = false,
+                        Content = JsonSerializer.Serialize(new { success = false, error = LineNumberPrefix.ErrorCode, message = LineNumberPrefix.Message("new_string") })
+                    };
+                }
+
                 string lfResult = ExactTextMatch.Replace(lfContent, match.FirstPosition, lfOldString.Length, lfNewString);
 
                 string outputContent = lfResult.Replace("\n", lineEnding);
                 ToolExecution.EnsureInputSize(outputContent, "result");
-                await ToolExecution.AtomicWriteTextFileAsync(resolvedPath, outputContent, operationToken).ConfigureAwait(false);
+                await ToolExecution.AtomicWriteTextFileAsync(resolvedPath, outputContent, snapshot.Encoding, operationToken).ConfigureAwait(false);
 
                 int newLineCount = lfResult.Split('\n').Length;
 

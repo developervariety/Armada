@@ -105,6 +105,41 @@ namespace Armada.Runtimes
         /// <summary>Server-supplied host-slot admission, never model output or tool arguments.</summary>
         public Func<string, string, int, CancellationToken, Task<IDisposable>>? AdmitCommandAsync { get; set; }
 
+        /// <summary>
+        /// Context window of the served model in tokens, when known. With a window, each tool result the model reads
+        /// is capped at <see cref="ToolOutputWindowPercent"/> of it (at 3.2 characters per token), never below
+        /// 24,000 bytes and never above the fixed tool-output cap. Null keeps the fixed cap.
+        /// </summary>
+        public int? ContextWindowTokens
+        {
+            get => _ContextWindowTokens;
+            set => _ContextWindowTokens = value.HasValue && value.Value > 0 ? value : null;
+        }
+
+        /// <summary>
+        /// Share of the context window one tool result may fill, in percent. Clamped to 1..50; default 12.
+        /// </summary>
+        public int ToolOutputWindowPercent
+        {
+            get => _ToolOutputWindowPercent;
+            set => _ToolOutputWindowPercent = Math.Clamp(value, 1, 50);
+        }
+
+        /// <summary>
+        /// Whether an Ollama endpoint's model is loaded with a keep-alive request before the first turn. Default true.
+        /// </summary>
+        public bool OllamaWarmupEnabled { get; set; } = true;
+
+        /// <summary>
+        /// Identical consecutive tool calls before the corrective note; the run stops at twice this number.
+        /// Clamped to 2..20; default 3.
+        /// </summary>
+        public int RepeatedToolCallLimit
+        {
+            get => _RepeatedToolCallLimit;
+            set => _RepeatedToolCallLimit = Math.Clamp(value, 2, 20);
+        }
+
 
         #endregion
 
@@ -125,6 +160,22 @@ namespace Armada.Runtimes
         /// <summary>Characters of an unspared tool result kept after compaction, plus a one-line note.
         /// The pairing stays; only the body shrinks.</summary>
         internal const int TruncatedHeadChars = 300;
+
+        /// <summary>Smallest per-result cap a known context window can set, in bytes.</summary>
+        internal const int MinimumWindowToolOutputBytes = 24_000;
+
+        /// <summary>Characters per token used to turn a context window into a byte cap.</summary>
+        internal const double CharactersPerToken = 3.2;
+
+        /// <summary>Times a cold-load or first-byte-timeout failure is sent again before it ends the run.</summary>
+        internal const int ColdLoadRetries = 2;
+
+        /// <summary>Wait before a request that failed on a cold model load is sent again.</summary>
+        internal TimeSpan ColdLoadRetryDelay { get; set; } = TimeSpan.FromSeconds(15);
+
+        private int? _ContextWindowTokens = null;
+        private int _ToolOutputWindowPercent = 12;
+        private int _RepeatedToolCallLimit = RepeatedToolCallGuard.DefaultLimit;
 
         private sealed class TrackedRun
         {
@@ -344,6 +395,7 @@ namespace Armada.Runtimes
                 string? effectiveModel = String.IsNullOrWhiteSpace(model) ? _Endpoint.Model : model;
                 if (!String.IsNullOrWhiteSpace(effectiveModel)) client.Model = effectiveModel;
                 if (_LaunchOptions.MaxTokens.HasValue) client.MaxTokens = _LaunchOptions.MaxTokens.Value;
+                await WarmOllamaModelAsync(processId, effectiveModel, token).ConfigureAwait(false);
 
                 TaskPlan taskPlan = new TaskPlan();
                 BuiltInToolRegistry registry = new BuiltInToolRegistry(taskPlan, commandToolEnabled, requireCommandLease, admitCommandAsync);
@@ -372,6 +424,11 @@ namespace Armada.Runtimes
                     : "this transport cannot mark a prompt-cache breakpoint; provider automatic caching may still apply.";
                 _Logging.Info(_Header + "process " + processId + ": " + cacheCapability);
 
+                RepeatedToolCallGuard repeatGuard = new RepeatedToolCallGuard { Limit = _RepeatedToolCallLimit };
+                int toolOutputLimit = ToolOutputLimitBytes(_ContextWindowTokens, _ToolOutputWindowPercent);
+                int corrections = 0;
+                double? correctedTemperature = null;
+                bool stopRun = false;
                 for (int iteration = 0; iteration < _MaxIterations; iteration++)
                 {
                     token.ThrowIfCancellationRequested();
@@ -382,16 +439,10 @@ namespace Armada.Runtimes
                     request.Tools = tools;
                     if (!String.IsNullOrWhiteSpace(effectiveModel)) request.Model = effectiveModel;
                     if (_LaunchOptions.MaxTokens.HasValue) request.MaxTokens = _LaunchOptions.MaxTokens;
+                    if (correctedTemperature.HasValue) request.Temperature = correctedTemperature;
+                    correctedTemperature = null;
 
-                    ToolChatStreamingResponse streamedResponse = await client.ToolChatStreamingAsync(request, token).ConfigureAwait(false);
-                    if (streamedResponse.Chunks != null)
-                    {
-                        await foreach (ToolChatStreamingChunk _ in streamedResponse.Chunks.WithCancellation(token).ConfigureAwait(false))
-                        {
-                        }
-                    }
-
-                    ToolChatStreamingResponse response = streamedResponse;
+                    ToolChatStreamingResponse response = await SendTurnAsync(processId, client, request, token).ConfigureAwait(false);
                     EnsureResponseBounds(response);
                     RuntimeTokenUsage progress = new RuntimeTokenUsage
                     {
@@ -408,6 +459,24 @@ namespace Armada.Runtimes
                     }
                     try { OnProviderProgressReceived?.Invoke(processId, progress); } catch { }
 
+                    if (!response.Success
+                        && corrections < MalformedCallCorrection.MaxRetries
+                        && iteration < _MaxIterations - 1
+                        && MalformedCallCorrection.Applies(response))
+                    {
+                        // A malformed tool call or a repetition stop is not resent unchanged: the next request carries a
+                        // corrective turn and a higher temperature. The provider error ends the run only after the retries.
+                        corrections++;
+                        correctedTemperature = MalformedCallCorrection.Temperature(null, corrections);
+                        _Logging.Warn(_Header + "process " + processId + ": malformed or repeating generation ("
+                            + (response.StatusCode.HasValue ? "HTTP " + response.StatusCode.Value + " " : String.Empty)
+                            + Truncate(response.Error ?? "no detail", 200) + "); corrective turn " + corrections + " of "
+                            + MalformedCallCorrection.MaxRetries + " at temperature "
+                            + correctedTemperature.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".");
+                        messages.Add(ChatMessage.User(MalformedCallCorrection.Message(response.Error, tools)));
+                        continue;
+                    }
+
                     if (!response.Success)
                     {
                         if (response.StatusCode.HasValue)
@@ -423,8 +492,10 @@ namespace Armada.Runtimes
                         break;
                     }
 
+                    corrections = 0;
                     if (response.ToolCalls == null)
                         response.ToolCalls = new List<ToolCall>();
+                    RecoverTextToolCalls(processId, response, tools);
 
                     // Reasoning must never reach the text a terminal marker or a Judge verdict is parsed
                     // from. PolyPrompt keeps the provider's reasoning channel out of Text already, but a
@@ -444,7 +515,7 @@ namespace Armada.Runtimes
                         exitCode = 1;
                         break;
                     }
-                    messages.Add(response.ToAssistantMessage());
+                    messages.Add(HistoryMessage(response));
 
                     if (response.ToolCalls == null || response.ToolCalls.Count == 0)
                     {
@@ -455,6 +526,18 @@ namespace Armada.Runtimes
                     foreach (ToolCall call in response.ToolCalls)
                     {
                         token.ThrowIfCancellationRequested();
+                        int repeats = repeatGuard.Observe(call);
+                        if (repeatGuard.IsExhausted(repeats))
+                        {
+                            // Twice the limit ends the run as a task failure, so escalation can choose another captain.
+                            PublishProviderError(processId, new RuntimeProviderError { ErrorType = OpenModelErrorPatterns.DegenerateOutput });
+                            Emit(processId, StructuredRuntimeLogFormatter.BuildProviderFailureRecord("api",
+                                "the model called " + call.Name + " with identical arguments " + repeats + " times in a row; the run stopped."));
+                            exitCode = 1;
+                            stopRun = true;
+                            break;
+                        }
+
                         string resultContent;
                         if (IsDisallowedToolCall(registry, mcpToolNames, call.Name))
                         {
@@ -472,8 +555,19 @@ namespace Armada.Runtimes
                                     ? await ExecuteMcpToolAsync(processId, mcpConnection.Client, call, workingDirectory, token).ConfigureAwait(false)
                                     : await ExecuteToolAsync(processId, registry, call, workingDirectory, token).ConfigureAwait(false);
                         }
+                        resultContent = ToolExecution.LimitOutput(resultContent, toolOutputLimit);
+                        string? repeatNote = repeatGuard.Note(call.Name, repeats);
+                        if (repeatNote != null)
+                        {
+                            resultContent += "\n\n" + repeatNote;
+                            _Logging.Warn(_Header + "process " + processId + ": " + call.Name + " called with identical arguments "
+                                + repeats + " times in a row; corrective note added.");
+                        }
+
                         messages.Add(ChatMessage.ToolResult(call.Id, call.Name, resultContent));
                     }
+
+                    if (stopRun) break;
 
                     if (iteration == _MaxIterations - 1)
                     {
@@ -799,6 +893,142 @@ namespace Armada.Runtimes
             }
         }
 
+        /// <summary>
+        /// The per-result cap for tool output. Without a known window it is the fixed tool-output cap. With one it is
+        /// the given share of the window at <see cref="CharactersPerToken"/>, kept between
+        /// <see cref="MinimumWindowToolOutputBytes"/> and the fixed cap, so a small window is not filled by one result.
+        /// </summary>
+        /// <param name="contextWindowTokens">Context window in tokens, or null when unknown.</param>
+        /// <param name="percent">Share of the window one result may fill.</param>
+        /// <returns>Cap in bytes.</returns>
+        internal static int ToolOutputLimitBytes(int? contextWindowTokens, int percent)
+        {
+            int fixedCap = Math.Max(MinimumWindowToolOutputBytes, ToolSafetyLimits.MaxToolOutputBytes);
+            if (!contextWindowTokens.HasValue || contextWindowTokens.Value <= 0) return fixedCap;
+            double scaled = contextWindowTokens.Value * CharactersPerToken * Math.Clamp(percent, 1, 50) / 100.0;
+            if (scaled >= fixedCap) return fixedCap;
+            return Math.Max(MinimumWindowToolOutputBytes, (int)scaled);
+        }
+
+        /// <summary>
+        /// Whether a finish reason says the reply was cut at the token limit.
+        /// </summary>
+        /// <param name="finishReason">Provider finish reason.</param>
+        /// <returns>True for a token-limit stop.</returns>
+        internal static bool IsTokenLimit(string? finishReason)
+        {
+            if (String.IsNullOrWhiteSpace(finishReason)) return false;
+            string reason = finishReason!.Trim();
+            return String.Equals(reason, "length", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(reason, "max_tokens", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(reason, "max_output_tokens", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// The assistant turn kept in the conversation. Reasoning markup that leaked into the text is not sent back to
+        /// the model; a turn whose text was only reasoning keeps its tool calls and no text.
+        /// </summary>
+        /// <param name="response">Inference response.</param>
+        /// <returns>Assistant message for the conversation.</returns>
+        internal static ChatMessage HistoryMessage(ToolChatStreamingResponse response)
+        {
+            if (response == null) throw new ArgumentNullException(nameof(response));
+            ChatMessage message = response.ToAssistantMessage();
+            if (ApiContextCompactor.HasReasoning(message.Content))
+            {
+                string stripped = StripReasoningMarkup(message.Content);
+                bool hasCalls = message.ToolCalls != null && message.ToolCalls.Count > 0;
+                message.Content = stripped.Length == 0 && hasCalls ? null : stripped;
+            }
+
+            return message;
+        }
+
+        /// <summary>
+        /// Turn tool calls an open model wrote as text into real calls. Only a successful reply with no native calls
+        /// that was not cut at the token limit is read, and only calls to offered tools are taken; the call markup is
+        /// removed from the reply text.
+        /// </summary>
+        /// <param name="response">Inference response; its calls and text are replaced in place.</param>
+        /// <param name="tools">Tools offered on the request.</param>
+        /// <returns>The parse result, or null when nothing was recovered.</returns>
+        internal static TextToolCallParseResult? RecoverTextToolCalls(ToolChatStreamingResponse response, List<PolyToolDefinition> tools)
+        {
+            if (response == null) throw new ArgumentNullException(nameof(response));
+            if (tools == null) throw new ArgumentNullException(nameof(tools));
+            if (!response.Success) return null;
+            if (response.ToolCalls != null && response.ToolCalls.Count > 0) return null;
+            if (IsTokenLimit(response.FinishReason)) return null;
+            if (String.IsNullOrWhiteSpace(response.Text)) return null;
+
+            HashSet<string> permitted = new HashSet<string>(StringComparer.Ordinal);
+            foreach (PolyToolDefinition tool in tools)
+            {
+                if (!String.IsNullOrWhiteSpace(tool.Name)) permitted.Add(tool.Name);
+            }
+
+            if (permitted.Count == 0) return null;
+            TextToolCallParseResult parsed = TextToolCallParser.Parse(StripReasoningMarkup(response.Text), permitted);
+            if (parsed.Calls.Count == 0) return null;
+            if (response.ToolCalls == null) response.ToolCalls = new List<ToolCall>();
+            response.ToolCalls.AddRange(parsed.Calls);
+            response.Text = parsed.RemainingText;
+            return parsed;
+        }
+
+        private void RecoverTextToolCalls(int processId, ToolChatStreamingResponse response, List<PolyToolDefinition> tools)
+        {
+            TextToolCallParseResult? parsed = RecoverTextToolCalls(response, tools);
+            if (parsed == null) return;
+            List<string> names = new List<string>();
+            foreach (ToolCall call in parsed.Calls) names.Add(call.Name);
+            _Logging.Info(_Header + "process " + processId + ": recovered " + parsed.Calls.Count + " tool call(s) the model wrote as text ("
+                + (parsed.Format ?? "unknown") + "): " + String.Join(", ", names));
+        }
+
+        private async Task<ToolChatStreamingResponse> SendTurnAsync(int processId, CompletionClientBase client, ToolChatRequest request, CancellationToken token)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                ToolChatStreamingResponse streamed = await client.ToolChatStreamingAsync(request, token).ConfigureAwait(false);
+                if (streamed.Chunks != null)
+                {
+                    await foreach (ToolChatStreamingChunk _ in streamed.Chunks.WithCancellation(token).ConfigureAwait(false))
+                    {
+                    }
+                }
+
+                if (streamed.Success || attempt >= ColdLoadRetries || !OpenModelErrorPatterns.IsColdLoad(streamed.StatusCode, streamed.Error))
+                    return streamed;
+
+                // A model that is still loading, or a proxy that timed out before the first byte, is not a model
+                // failure: the same request is sent again after a wait.
+                _Logging.Warn(_Header + "process " + processId + ": the model was not ready ("
+                    + (streamed.StatusCode.HasValue ? "HTTP " + streamed.StatusCode.Value + " " : String.Empty)
+                    + Truncate(streamed.Error ?? "no detail", 200) + "); sending the request again, attempt " + (attempt + 2)
+                    + " of " + (ColdLoadRetries + 1) + ".");
+                if (ColdLoadRetryDelay > TimeSpan.Zero) await Task.Delay(ColdLoadRetryDelay, token).ConfigureAwait(false);
+            }
+        }
+
+        private async Task WarmOllamaModelAsync(int processId, string? model, CancellationToken token)
+        {
+            if (!OllamaWarmupEnabled || _Endpoint.Provider != ModelProviderEnum.Ollama) return;
+            HttpClient? transport = _TransportClient;
+            if (transport == null) return;
+
+            OllamaWarmupResult warmup = await OllamaModelWarmup.WarmAsync(transport, _Endpoint.BaseUrl, model, OllamaModelWarmup.DefaultTimeout, token).ConfigureAwait(false);
+            if (warmup.Succeeded)
+            {
+                _Logging.Info(_Header + "process " + processId + ": model loaded before the first turn in " + warmup.ElapsedMs + " ms.");
+            }
+            else
+            {
+                _Logging.Warn(_Header + "process " + processId + ": model warm-up did not finish (" + (warmup.Reason ?? "no detail")
+                    + "); the first turn waits for the load.");
+            }
+        }
+
         private static void EnsureResponseBounds(ToolChatStreamingResponse response)
         {
             const int maximumResponseBytes = 4 * 1024 * 1024;
@@ -866,7 +1096,7 @@ namespace Armada.Runtimes
         /// <param name="messages">Conversation so far; mutated in place when it is compacted.</param>
         /// <param name="sparedIndices">Null for the ceiling override; otherwise the ordinary pass.</param>
         /// <param name="record">Record that receives the replaced count and the removed bytes per tool, or null.</param>
-        /// <returns>Number of tool results whose content was replaced, or zero when nothing was compacted.</returns>
+        /// <returns>Number of tool results replaced plus assistant turns shrunk, or zero when nothing was compacted.</returns>
         private static int CompactConversation(List<ChatMessage> messages, IReadOnlyCollection<int>? sparedIndices, RuntimeContextCompaction? record)
         {
             if (messages == null || messages.Count <= RecentMessagesKeptWhole) return 0;
@@ -899,6 +1129,20 @@ namespace Armada.Runtimes
                     record.DroppedBytes += removed;
                     record.DroppedBytesByTool.TryGetValue(toolName, out long priorRemoved);
                     record.DroppedBytesByTool[toolName] = priorRemoved + removed;
+                }
+            }
+
+            // Old assistant turns shrink too: the file text of an earlier write or edit call, which the file on disk
+            // already holds, and reasoning markup that leaked into earlier text.
+            Dictionary<string, long> removedByKey = new Dictionary<string, long>(StringComparer.Ordinal);
+            compacted += ApiContextCompactor.CompactAssistantTurns(messages, lastProtected, removedByKey);
+            if (record != null)
+            {
+                foreach (KeyValuePair<string, long> removed in removedByKey)
+                {
+                    record.DroppedBytes += removed.Value;
+                    record.DroppedBytesByTool.TryGetValue(removed.Key, out long priorRemoved);
+                    record.DroppedBytesByTool[removed.Key] = priorRemoved + removed.Value;
                 }
             }
 

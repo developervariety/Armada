@@ -936,8 +936,14 @@ namespace Armada.Test.Unit.Suites.Services
                         bool matches = await service.RemoteTargetMatchesAsync(repos.BareDir, "main", remoteMain, default).ConfigureAwait(false);
                         AssertTrue(matches, "Remote already at the integration head must be reported as a match");
 
+                        // The check fetches only the target branch, so the captain branch is not copied into the clone.
+                        string fetchedRefs = await RunGitAsync(repos.BareDir, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/").ConfigureAwait(false);
+                        AssertTrue(fetchedRefs.Contains("refs/remotes/origin/main", StringComparison.Ordinal), "the target branch is fetched");
+                        AssertFalse(fetchedRefs.Contains("refs/remotes/origin/" + repos.CaptainBranch, StringComparison.Ordinal),
+                            "other branches are not fetched by the target check");
+
                         // A genuine failure: the remote does not hold that commit. Rollback stays available.
-                        string captainHead = (await RunGitAsync(repos.BareDir, "rev-parse", "origin/" + repos.CaptainBranch).ConfigureAwait(false)).Trim();
+                        string captainHead = (await RunGitAsync(repos.RemoteDir, "rev-parse", repos.CaptainBranch).ConfigureAwait(false)).Trim();
                         AssertFalse(String.Equals(captainHead, remoteMain, StringComparison.OrdinalIgnoreCase),
                             "Precondition: captain head must differ from main");
                         bool mismatched = await service.RemoteTargetMatchesAsync(repos.BareDir, "main", captainHead, default).ConfigureAwait(false);

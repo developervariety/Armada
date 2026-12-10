@@ -2,6 +2,8 @@ namespace Armada.Test.Runtimes.Suites
 {
     using System;
     using System.Collections.Generic;
+    using System.IO;
+    using System.Text.Json;
     using System.Threading;
     using System.Threading.Tasks;
     using Armada.Core.Models;
@@ -149,6 +151,61 @@ namespace Armada.Test.Runtimes.Suites
                 await AssertThrowsAsync<InvalidDataException>(
                     () => runtime.EnsureConversationBoundsAsync(1, messages, "launch prompt", CancellationToken.None),
                     "the hard ceiling still stops a conversation that cannot be compacted back").ConfigureAwait(false);
+            });
+
+            await RunTest("Old write and edit arguments shrink to the path and a size note during compaction", async () =>
+            {
+                List<ChatMessage> messages = BuildConversation(60, 64 * 1024);
+                string body = new string('e', 4096);
+                string editArgs = JsonSerializer.Serialize(new Dictionary<string, string> { { "file_path", "src/a.cs" }, { "old_string", body }, { "new_string", body } });
+                messages[2] = ChatMessage.AssistantToolCalls(new List<ToolCall>
+                {
+                    new ToolCall { Id = "call_0", Name = "edit_file", ArgumentsJson = editArgs },
+                });
+                string readArgs = "{\"file_path\":\"" + new string('r', 800) + "\"}";
+                messages[4] = ChatMessage.AssistantToolCalls(new List<ToolCall>
+                {
+                    new ToolCall { Id = "call_1", Name = "read_file", ArgumentsJson = readArgs },
+                });
+                int recent = messages.Count - 2;
+                messages[recent] = ChatMessage.AssistantToolCalls(new List<ToolCall>
+                {
+                    new ToolCall { Id = "call_59", Name = "write_file", ArgumentsJson = JsonSerializer.Serialize(new Dictionary<string, string> { { "file_path", "b.cs" }, { "content", body } }) },
+                });
+
+                ApiAgentRuntime runtime = BuildRuntime();
+                List<RuntimeContextCompaction> records = new List<RuntimeContextCompaction>();
+                runtime.OnContextCompacted += (processId, record) => records.Add(record);
+                await runtime.EnsureConversationBoundsAsync(1, messages, "launch prompt", CancellationToken.None).ConfigureAwait(false);
+
+                string compacted = messages[2].ToolCalls![0].ArgumentsJson;
+                AssertContains(ApiContextCompactor.CompactedArgumentsMarker, compacted, "the old edit's file text is replaced");
+                AssertContains("src/a.cs", compacted, "the path is kept");
+                AssertTrue(compacted.Length < 1024, "the arguments are small");
+                AssertEqual("call_0", messages[2].ToolCalls![0].Id, "the call keeps its id, so its result still pairs");
+                AssertEqual(readArgs, messages[4].ToolCalls![0].ArgumentsJson, "a read call's arguments are left whole");
+                AssertFalse(messages[recent].ToolCalls![0].ArgumentsJson.Contains(ApiContextCompactor.CompactedArgumentsMarker),
+                    "a recent write keeps its text");
+                AssertTrue(records.Count >= 1 && records[0].DroppedBytesByTool.ContainsKey("edit_file"),
+                    "the removed bytes are counted under the edit tool");
+                AssertEqual(0, ApiContextCompactor.CompactArguments(messages[2].ToolCalls![0]), "a second pass removes nothing");
+            });
+
+            await RunTest("Old reasoning markup is removed from assistant text during compaction", async () =>
+            {
+                List<ChatMessage> messages = BuildConversation(60, 64 * 1024);
+                messages[2] = ChatMessage.Assistant("<think>" + new string('t', 2048) + "</think>Reading the file.");
+                messages[4] = ChatMessage.Assistant("<think>" + new string('t', 2048) + "</think>");
+                int recent = messages.Count - 2;
+                string recentText = "<think>recent plan</think>Recent answer.";
+                messages[recent] = ChatMessage.Assistant(recentText);
+
+                ApiAgentRuntime runtime = BuildRuntime();
+                await runtime.EnsureConversationBoundsAsync(1, messages, "launch prompt", CancellationToken.None).ConfigureAwait(false);
+
+                AssertEqual("Reading the file.", messages[2].Content, "the visible text of an old turn stays");
+                AssertEqual(ApiContextCompactor.CompactedReasoningNote, messages[4].Content, "a turn that was only reasoning becomes a note");
+                AssertEqual(recentText, messages[recent].Content, "a recent turn is left whole");
             });
         }
 
