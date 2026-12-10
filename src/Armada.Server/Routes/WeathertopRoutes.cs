@@ -167,15 +167,14 @@ namespace Armada.Server.Routes
         }
 
         /// <summary>
-        /// Estimate the API-equivalent cost of the token usage a query selects, without caller scoping. Callers outside
-        /// this class must admit only callers allowed to read all usage (the token_usage_summary caller class). While
+        /// Estimate the API-equivalent cost of the token usage a query selects after caller scoping. While
         /// pricing is disabled no record is read and every cost is null.
         /// </summary>
         /// <param name="query">Window and filters.</param>
         /// <param name="token">Cancellation token.</param>
         /// <returns>The estimate.</returns>
         /// <exception cref="ArgumentNullException">The query is null.</exception>
-        public async Task<UsageCostEstimateResult> EstimateQueryAsync(TokenUsageQuery query, CancellationToken token = default)
+        private async Task<UsageCostEstimateResult> EstimateQueryAsync(TokenUsageQuery query, CancellationToken token = default)
         {
             if (query == null) throw new ArgumentNullException(nameof(query));
             if (!_Pricing.Enabled) return _Pricing.BuildEstimate(new List<TokenUsageRecord>(), query.FromUtc, query.ToUtc);

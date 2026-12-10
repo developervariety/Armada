@@ -18,6 +18,9 @@ namespace Armada.Core.Harbor
         /// <summary>Refusal when a launch needs a variable that may not be sent to a runner.</summary>
         public const string ReasonEnvironmentUnsupported = "harbor_launch_environment_unsupported";
 
+        /// <summary>Refusal when launch arguments carry an Admiral-local account profile switch that may not be sent to a runner.</summary>
+        public const string ReasonArgumentUnsupported = "harbor_launch_argument_unsupported";
+
         /// <summary>Variables that may be sent to a runner.</summary>
         public static IReadOnlyCollection<string> ForwardedVariables => _Forwarded;
 
@@ -61,6 +64,25 @@ namespace Armada.Core.Harbor
                 throw new HarborLaunchException(ReasonEnvironmentUnsupported, String.Join(", ", refused));
             }
             return selected;
+        }
+
+        /// <summary>Refuse extra launch arguments that point at an Admiral-local account profile directory.</summary>
+        /// <param name="extraArguments">Extra arguments prepared for the launch.</param>
+        /// <exception cref="HarborLaunchException">An argument points at a local account profile directory.</exception>
+        public static void ValidateArguments(IReadOnlyList<string>? extraArguments)
+        {
+            if (extraArguments == null || extraArguments.Count == 0) return;
+
+            foreach (string? argument in extraArguments)
+            {
+                if (String.IsNullOrWhiteSpace(argument)) continue;
+                string trimmed = argument.Trim();
+                if (String.Equals(trimmed, CaptainAccountLaunch.AntigravityProfileArgument, StringComparison.OrdinalIgnoreCase)
+                    || trimmed.StartsWith(CaptainAccountLaunch.AntigravityProfileArgument + "=", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new HarborLaunchException(ReasonArgumentUnsupported, CaptainAccountLaunch.AntigravityProfileArgument);
+                }
+            }
         }
 
         #endregion

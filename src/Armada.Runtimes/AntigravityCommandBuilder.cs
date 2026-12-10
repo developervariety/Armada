@@ -78,7 +78,7 @@ namespace Armada.Runtimes
         public static int IndexOfPrint(IReadOnlyList<string> args)
         {
             if (args == null) return -1;
-            for (int i = 0; i < args.Count; i++)
+            for (int i = args.Count - 1; i >= 0; i--)
             {
                 string arg = args[i];
                 if (String.Equals(arg, PrintFlag, StringComparison.Ordinal)

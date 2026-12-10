@@ -8,11 +8,11 @@ namespace Armada.Test.Unit.Suites.Services
     using System.Text;
     using System.Threading;
     using System.Threading.Tasks;
+    using SyslogLogging;
     using Armada.Core.Models;
     using Armada.Core.Services.Pricing;
     using Armada.Core.Settings;
     using Armada.Test.Common;
-    using SyslogLogging;
 
     /// <summary>
     /// Weathertop API-equivalent usage cost against a stubbed rate API: off by default with no outbound request,

@@ -2,6 +2,7 @@ namespace Armada.Test.Runtimes.Suites
 {
     using System.Diagnostics;
     using System.IO;
+    using SyslogLogging;
     using Armada.Core;
     using Armada.Core.Enums;
     using Armada.Core.Harbor;
@@ -10,7 +11,6 @@ namespace Armada.Test.Runtimes.Suites
     using Armada.Runtimes;
     using Armada.Runtimes.Interfaces;
     using Armada.Test.Common;
-    using SyslogLogging;
 
     public class AntigravityRuntimeTests : TestSuite
     {
@@ -39,6 +39,9 @@ namespace Armada.Test.Runtimes.Suites
                 ApplyEnvironment(startInfo, null);
                 return startInfo;
             }
+
+            public void InsertLaunchArguments(List<string> arguments, IReadOnlyList<string> extraArguments) =>
+                AppendLaunchArguments(arguments, extraArguments);
         }
 
         private sealed class ArgumentCapturingHarborHost : IHarborProcessHost
@@ -144,15 +147,56 @@ namespace Armada.Test.Runtimes.Suites
                 BaseAgentRuntime adapter = factory.CreateLaunchPlanAdapter(AgentRuntimeEnum.Antigravity);
                 ArgumentCapturingHarborHost host = new ArgumentCapturingHarborHost();
                 HarborProcessLaunch launch = new HarborProcessLaunch { WorkingDirectory = "/runner/work" };
-                launch.ExtraArguments = new List<string> { CaptainAccountLaunch.AntigravityProfileArgument, "/accounts/example" };
+                launch.ExtraArguments = new List<string> { "--debug" };
                 await adapter.StartOnHarborAsync(host, launch, "the prompt").ConfigureAwait(false);
 
                 List<string> args = host.Arguments;
+                int extra = args.IndexOf("--debug");
+                int print = AntigravityCommandBuilder.IndexOfPrint(args);
+                AssertTrue(extra >= 0, "the non-account launch argument is passed: " + String.Join(" ", args));
+                AssertTrue(extra < print, "launch arguments come before the print flag");
+                AssertEqual("the prompt", args[args.Count - 1], "the prompt stays last");
+            });
+
+            await RunTest("HarborLaunchArguments_RefuseAntigravityProfileArgument", async () =>
+            {
+                AgentRuntimeFactory factory = new AgentRuntimeFactory(CreateLogging());
+                BaseAgentRuntime adapter = factory.CreateLaunchPlanAdapter(AgentRuntimeEnum.Antigravity);
+                foreach (List<string> profileArgs in new List<string>[]
+                {
+                    new List<string> { CaptainAccountLaunch.AntigravityProfileArgument, "/accounts/example" },
+                    new List<string> { CaptainAccountLaunch.AntigravityProfileArgument + "=/accounts/example" }
+                })
+                {
+                    ArgumentCapturingHarborHost host = new ArgumentCapturingHarborHost();
+                    HarborProcessLaunch launch = new HarborProcessLaunch { WorkingDirectory = "/runner/work", ExtraArguments = profileArgs };
+                    HarborLaunchException? refused = null;
+                    try
+                    {
+                        await adapter.StartOnHarborAsync(host, launch, "the prompt").ConfigureAwait(false);
+                    }
+                    catch (HarborLaunchException ex)
+                    {
+                        refused = ex;
+                    }
+
+                    AssertNotNull(refused, "an Admiral-local --gemini_dir argument must be refused before reaching Harbor");
+                    AssertEqual(HarborLaunchEnvironment.ReasonArgumentUnsupported, refused!.Reason);
+                    AssertEqual(0, host.Arguments.Count, "no arguments reach the Harbor runner");
+                }
+            });
+
+            await RunTest("LocalLaunchArguments_InsertAntigravityProfileBeforeThePrompt", () =>
+            {
+                InspectableAntigravityRuntime runtime = CreateRuntime();
+                List<string> args = runtime.Args("the prompt");
+                runtime.InsertLaunchArguments(args, new List<string> { CaptainAccountLaunch.AntigravityProfileArgument, "/accounts/example" });
+
                 int profile = args.IndexOf(CaptainAccountLaunch.AntigravityProfileArgument);
                 int print = AntigravityCommandBuilder.IndexOfPrint(args);
-                AssertTrue(profile >= 0, "the account profile argument is passed: " + String.Join(" ", args));
+                AssertTrue(profile >= 0, "the local account profile argument is inserted: " + String.Join(" ", args));
                 AssertEqual("/accounts/example", args[profile + 1]);
-                AssertTrue(profile < print, "launch arguments come before the print flag");
+                AssertTrue(profile < print, "local profile argument comes before --print");
                 AssertEqual("the prompt", args[args.Count - 1], "the prompt stays last");
             });
 

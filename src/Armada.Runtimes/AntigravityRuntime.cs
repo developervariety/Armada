@@ -4,10 +4,10 @@ namespace Armada.Runtimes
     using System.Collections.Generic;
     using System.Diagnostics;
     using System.Text;
+    using SyslogLogging;
     using Armada.Core.Enums;
     using Armada.Core.Models;
     using Armada.Core.Services;
-    using SyslogLogging;
 
     /// <summary>
     /// Agent runtime adapter for the Google Antigravity CLI (<c>agy</c>). Captains run in print mode
@@ -253,6 +253,7 @@ namespace Armada.Runtimes
         /// </summary>
         protected override void ResetFinalReplyState()
         {
+            _AssistantText.Flush();
             _StepText.Clear();
             _StepIndex = null;
             _ResultSeen = false;

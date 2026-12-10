@@ -7,9 +7,9 @@ namespace Armada.Core.Services.Pricing
     using System.Net.Http;
     using System.Threading;
     using System.Threading.Tasks;
+    using SyslogLogging;
     using Armada.Core.Models;
     using Armada.Core.Settings;
-    using SyslogLogging;
 
     /// <summary>
     /// Keeps the Weathertop rate catalog and prices token usage locally as an API-equivalent estimate. Off unless

@@ -3,7 +3,9 @@ namespace Armada.Test.Unit.Suites.Routes
     using System;
     using System.Collections.Generic;
     using System.Text.Json;
+    using System.Threading;
     using System.Threading.Tasks;
+    using SyslogLogging;
     using Armada.Core.Models;
     using Armada.Core.Services.Interfaces;
     using Armada.Core.Services.Pricing;
@@ -13,7 +15,6 @@ namespace Armada.Test.Unit.Suites.Routes
     using Armada.Test.Common;
     using Armada.Test.Unit.Suites.Services;
     using Armada.Test.Unit.TestHelpers;
-    using SyslogLogging;
 
     /// <summary>
     /// The Weathertop usage-cost routes and read-only MCP tools: window parsing, caller scoping, the permissions they
@@ -201,6 +202,7 @@ namespace Armada.Test.Unit.Suites.Routes
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())
                 {
                     await testDb.Driver.TokenUsage.CreateAsync(Usage("ten_a", "usr_a", DateTime.UtcNow.AddHours(-1)));
+                    await testDb.Driver.TokenUsage.CreateAsync(Usage("ten_b", "usr_b", DateTime.UtcNow.AddHours(-1)));
                     WeathertopPricingTests.StubWeathertopHandler stub = new WeathertopPricingTests.StubWeathertopHandler();
                     using (WeathertopPricingService pricing = new WeathertopPricingService(WeathertopPricingTests.StubSettings(true), Logging(), stub))
                     {
@@ -209,20 +211,55 @@ namespace Armada.Test.Unit.Suites.Routes
                         McpWeathertopTools.Register(capture.Register, pricing, testDb.Driver);
                         AssertEqual(2, capture.Handlers.Count);
 
-                        object status = await Capture(capture, McpWeathertopTools.StatusToolName)(null);
-                        AssertTrue(status is UsagePricingStatus, "the status tool returns the pricing status");
-                        AssertEqual("Ready", ((UsagePricingStatus)status).State);
+                        Func<JsonElement?, Task<object>> statusTool = Capture(capture, McpWeathertopTools.StatusToolName);
+                        Func<JsonElement?, Task<object>> estimateTool = Capture(capture, McpWeathertopTools.EstimateToolName);
 
-                        Func<JsonElement?, Task<object>> estimate = Capture(capture, McpWeathertopTools.EstimateToolName);
-                        object priced = await estimate(JsonSerializer.Deserialize<JsonElement>("{\"model\":\"claude-opus-5-5\"}"));
-                        AssertTrue(priced is UsageCostEstimateResult, "the estimate tool returns an estimate");
-                        AssertEqual(4m, ((UsageCostEstimateResult)priced).EstimatedCost);
+                        bool statusDenied = false;
+                        try { await statusTool(null); }
+                        catch (UnauthorizedAccessException) { statusDenied = true; }
+                        AssertTrue(statusDenied, "status refuses calls without an authenticated MCP caller");
 
-                        object refused = await estimate(JsonSerializer.Deserialize<JsonElement>("{\"fromUtc\":\"not a date\"}"));
-                        AssertContains("fromUtc", JsonSerializer.Serialize(refused), "a bad window is reported, not thrown");
+                        bool estimateDenied = false;
+                        try { await estimateTool(null); }
+                        catch (UnauthorizedAccessException) { estimateDenied = true; }
+                        AssertTrue(estimateDenied, "estimate refuses calls without an authenticated MCP caller");
 
-                        object empty = await estimate(null);
-                        AssertTrue(empty is UsageCostEstimateResult, "no arguments means the default window");
+                        using (McpCallerContext.Begin(Caller("ten_a", "usr_a", true, false)))
+                        {
+                            object status = await statusTool(null);
+                            AssertTrue(status is UsagePricingStatus, "the status tool returns the pricing status");
+                            AssertEqual("Ready", ((UsagePricingStatus)status).State);
+
+                            object adminEstimate = await estimateTool(JsonSerializer.Deserialize<JsonElement>("{\"model\":\"claude-opus-5-5\"}"));
+                            AssertTrue(adminEstimate is UsageCostEstimateResult, "an admin caller sees server-wide usage estimates");
+                            AssertEqual(2, ((UsageCostEstimateResult)adminEstimate).RecordCount);
+                            AssertEqual(8m, ((UsageCostEstimateResult)adminEstimate).EstimatedCost);
+
+                            object refused = await estimateTool(JsonSerializer.Deserialize<JsonElement>("{\"fromUtc\":\"not a date\"}"));
+                            AssertContains("fromUtc", JsonSerializer.Serialize(refused), "a bad window is reported, not thrown");
+
+                            object empty = await estimateTool(null);
+                            AssertTrue(empty is UsageCostEstimateResult, "no arguments means the default window");
+                        }
+
+                        using (McpCallerContext.Begin(Caller("ten_a", "usr_a", false, false)))
+                        {
+                            object memberEstimate = await estimateTool(null);
+                            AssertTrue(memberEstimate is UsageCostEstimateResult, "a member caller estimate succeeds within scope");
+                            AssertEqual(1, ((UsageCostEstimateResult)memberEstimate).RecordCount, "member sees only its own record");
+                            AssertEqual(4m, ((UsageCostEstimateResult)memberEstimate).EstimatedCost);
+
+                            CancellationTokenSource cts = new CancellationTokenSource();
+                            cts.Cancel();
+                            bool cancelled = false;
+                            using (McpCallerContext.BeginCall(cts.Token))
+                            {
+                                try { await estimateTool(null); }
+                                catch (OperationCanceledException) { cancelled = true; }
+                            }
+                            AssertTrue(cancelled, "pre-cancelled McpCallerContext.CallToken propagates cancellation");
+                        }
+
                         AssertEqual(1, stub.RequestCount, "the tools never send usage out");
                     }
                 }

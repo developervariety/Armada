@@ -6,6 +6,7 @@ namespace Armada.Server.Mcp.Tools
     using Armada.Core.Database;
     using Armada.Core.Models;
     using Armada.Core.Services.Pricing;
+    using Armada.Server.Mcp;
     using Armada.Server.Routes;
 
     /// <summary>
@@ -66,7 +67,11 @@ namespace Armada.Server.Mcp.Tools
                     properties = new { },
                     required = new string[] { }
                 },
-                (args) => Task.FromResult<object>(pricing.Status()));
+                (args) =>
+                {
+                    McpCallerContext.Require();
+                    return Task.FromResult<object>(pricing.Status());
+                });
 
             register(
                 EstimateToolName,
@@ -87,6 +92,7 @@ namespace Armada.Server.Mcp.Tools
                 },
                 async (args) =>
                 {
+                    AuthContext caller = McpCallerContext.Require();
                     UsageCostEstimateArgs request = args == null
                         ? new UsageCostEstimateArgs()
                         : JsonSerializer.Deserialize<UsageCostEstimateArgs>(args.Value, _JsonOptions) ?? new UsageCostEstimateArgs();
@@ -100,9 +106,7 @@ namespace Armada.Server.Mcp.Tools
                         return (object)new { error = ex.Message };
                     }
 
-                    // MCP tool authorization admits the caller before the handler runs; like token_usage_summary, the
-                    // estimate reads usage across the whole server, so the tool belongs to the same caller class.
-                    return (object)await estimator.EstimateQueryAsync(query).ConfigureAwait(false);
+                    return (object)await estimator.EstimateAsync(caller, query, McpCallerContext.CallToken).ConfigureAwait(false);
                 });
         }
 
