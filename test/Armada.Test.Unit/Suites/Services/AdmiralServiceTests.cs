@@ -59,6 +59,37 @@ namespace Armada.Test.Unit.Suites.Services
             return (bool)field!.GetValue(service)!;
         }
 
+        private static async Task<Mission> CreateRequeueMissionAsync(SqliteDatabaseDriver db, Captain captain, string title)
+        {
+            Vessel vessel = await db.Vessels.CreateAsync(new Vessel(title + " vessel", "https://github.com/test/requeue.git")).ConfigureAwait(false);
+            Voyage voyage = new Voyage(title + " voyage") { Status = VoyageStatusEnum.InProgress };
+            await db.Voyages.CreateAsync(voyage).ConfigureAwait(false);
+            Mission mission = new Mission(title)
+            {
+                VesselId = vessel.Id,
+                VoyageId = voyage.Id,
+                CaptainId = captain.Id,
+                Status = MissionStatusEnum.InProgress,
+                AssignmentState = MissionAssignmentStateEnum.Assigned,
+                StartedUtc = DateTime.UtcNow.AddMinutes(-2)
+            };
+            await db.Missions.CreateAsync(mission).ConfigureAwait(false);
+            captain.CurrentMissionId = mission.Id;
+            captain.State = CaptainStateEnum.Working;
+            await db.Captains.UpdateAsync(captain).ConfigureAwait(false);
+            return mission;
+        }
+
+        private static async Task InvokeRequeueAsync(AdmiralService service, Captain captain, Mission mission, string failureReason)
+        {
+            System.Reflection.MethodInfo? method = typeof(AdmiralService).GetMethod(
+                "RequeueTransientMissionFailureAsync",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            if (method == null) throw new InvalidOperationException("Could not find RequeueTransientMissionFailureAsync.");
+            Task task = (Task)method.Invoke(service, new object?[] { captain, mission, mission.Id, failureReason, CancellationToken.None, "transient_captain_failure" })!;
+            await task.ConfigureAwait(false);
+        }
+
         private LoggingModule CreateLogging()
         {
             LoggingModule logging = new LoggingModule();
@@ -612,6 +643,46 @@ namespace Armada.Test.Unit.Suites.Services
                         "The dock of a produced mission whose gate has no result is kept for the gate re-run");
                     AssertFalse((await testDb.Driver.Docks.ReadAsync(gatedDock.Id).ConfigureAwait(false))!.Active,
                         "The dock of a produced mission whose gate passed is reclaimed");
+                }
+            });
+
+            // A plain rate limit is backpressure from a healthy endpoint: the requeue keeps the captain available
+            // and defers the retry to the health-check pass. A spent allowance still quarantines the captain.
+            await RunTest("RequeueTransientFailure_PlainRateLimit_IsBackpressureNotQuarantine", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    AdmiralService service = CreateAdmiralService(CreateLogging(), testDb.Driver, CreateSettings(), new StubGitService());
+                    Captain captain = await testDb.Driver.Captains.CreateAsync(new Captain("backpressure-captain")).ConfigureAwait(false);
+                    Mission mission = await CreateRequeueMissionAsync(testDb.Driver, captain, "Backpressure mission").ConfigureAwait(false);
+
+                    await InvokeRequeueAsync(service, captain, mission, "API Error: 429 Too Many Requests").ConfigureAwait(false);
+
+                    Captain after = (await testDb.Driver.Captains.ReadAsync(captain.Id).ConfigureAwait(false))!;
+                    AssertNull(after.QuarantineUntilUtc, "a plain rate limit does not quarantine the captain");
+                    AssertEqual(CaptainStateEnum.Idle, after.State, "the captain stays available, not Stalled");
+                    AssertEqual(MissionStatusEnum.Pending, (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!.Status,
+                        "the mission is requeued");
+                    AssertTrue(GetRetryDispatchNeeded(service), "the retry waits for the health-check pass");
+                    AssertEqual(1, (await testDb.Driver.Events.EnumerateByTypeAsync(AdmiralService.RateLimitBackpressureEventType, 20).ConfigureAwait(false)).Count,
+                        "the backpressure decision is recorded");
+                }
+            });
+
+            await RunTest("RequeueTransientFailure_SpentUsageLimit_StillQuarantines", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    AdmiralService service = CreateAdmiralService(CreateLogging(), testDb.Driver, CreateSettings(), new StubGitService());
+                    Captain captain = await testDb.Driver.Captains.CreateAsync(new Captain("quota-captain")).ConfigureAwait(false);
+                    Mission mission = await CreateRequeueMissionAsync(testDb.Driver, captain, "Quota mission").ConfigureAwait(false);
+
+                    await InvokeRequeueAsync(service, captain, mission, "You've hit your usage limit for Codex. Try again in 3 hours.").ConfigureAwait(false);
+
+                    Captain after = (await testDb.Driver.Captains.ReadAsync(captain.Id).ConfigureAwait(false))!;
+                    AssertNotNull(after.QuarantineUntilUtc, "a spent allowance quarantines the captain");
+                    AssertEqual(0, (await testDb.Driver.Events.EnumerateByTypeAsync(AdmiralService.RateLimitBackpressureEventType, 20).ConfigureAwait(false)).Count,
+                        "a spent allowance is not recorded as backpressure");
                 }
             });
 

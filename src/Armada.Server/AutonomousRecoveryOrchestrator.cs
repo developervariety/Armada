@@ -117,6 +117,17 @@ namespace Armada.Server
         /// </summary>
         public DispatchContextPackStager? ContextPackStager { get; set; }
 
+        /// <summary>
+        /// Reads whether the Harbor runner of a captain's job is linked. The stall nudge holds a captain on an
+        /// unlinked runner as unreachable, not stalled, until the unreachable grace runs out. Null judges every captain
+        /// as local. Set by the server after construction, once Harbor is registered.
+        /// </summary>
+        public Armada.Core.Harbor.IHarborRunnerLinkProbe? HarborRunnerLinks
+        {
+            get => _StallEvaluator.HarborRunnerLinks;
+            set => _StallEvaluator.HarborRunnerLinks = value;
+        }
+
         // Missions whose withheld nudge already produced an event, so a finished captain yields one
         // event rather than one per sweep tick; every withheld nudge is still counted and logged.
         // An entry is dropped once no Working captain holds the mission.

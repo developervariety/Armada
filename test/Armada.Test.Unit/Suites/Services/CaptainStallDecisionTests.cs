@@ -241,6 +241,29 @@ namespace Armada.Test.Unit.Suites.Services
             return new FixedProcessTree(CaptainProcessTreeRead.Read(all, rootStartedUtc));
         }
 
+        private sealed class SettableHarborLinks : Armada.Core.Harbor.IHarborRunnerLinkProbe
+        {
+            public Armada.Core.Harbor.HarborRunnerLinkStateEnum State = Armada.Core.Harbor.HarborRunnerLinkStateEnum.Unlinked;
+            public int Reads = 0;
+
+            public Armada.Core.Harbor.HarborRunnerLinkStateEnum GetJobRunnerLinkState(string harborJobId)
+            {
+                Reads++;
+                return State;
+            }
+        }
+
+        // A confirmed-stall scene whose mission runs as a Harbor job: the dock worktree lives on the runner, so the
+        // Admiral host has no local copy of it.
+        private static async Task<Scene> CreateHarborStallSceneAsync(TestDatabase testDb, int processId)
+        {
+            Scene scene = await CreateConfirmedStallSceneAsync(testDb, processId).ConfigureAwait(false);
+            scene.Mission.HarborJobId = "hjb_example_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            scene.Mission = await scene.Db.Missions.UpdateAsync(scene.Mission).ConfigureAwait(false);
+            Directory.Delete(scene.Worktree, true);
+            return scene;
+        }
+
         private static CaptainStallEvaluator CreateEvaluator(Scene scene, ICaptainProcessTreeReader tree)
         {
             return new CaptainStallEvaluator(scene.Db, scene.Git, CreateLogging(), processTree: tree);
@@ -1102,6 +1125,151 @@ namespace Armada.Test.Unit.Suites.Services
                     {
                         ProcessSupervisor.UnregisterSyntheticProcess(pid);
                     }
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("HarborUnreachable_UnlinkedRunnerInsideGrace_IsHeldAsUnreachableNotStalled", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Scene scene = await CreateHarborStallSceneAsync(testDb, 0).ConfigureAwait(false);
+                    CaptainStallEvaluator evaluator = CreateEvaluator(scene, new FixedProcessTree(CaptainProcessTreeRead.Unavailable("test", null)));
+                    CaptainStallDecision local = await evaluator.EvaluateAsync(scene.Captain, scene.Mission, 10, DateTime.UtcNow).ConfigureAwait(false);
+                    AssertTrue(local.IsStalled, "without a link probe the quiet Harbor captain is judged by the normal rule");
+                    AssertContains("Harbor runner", local.DockNote ?? "", "a Harbor dock is not reported as a missing local worktree");
+
+                    SettableHarborLinks links = new SettableHarborLinks();
+                    evaluator.HarborRunnerLinks = links;
+                    DateTime start = DateTime.UtcNow;
+                    CaptainStallDecision held = await evaluator.EvaluateAsync(scene.Captain, scene.Mission, 10, start).ConfigureAwait(false);
+                    AssertFalse(held.IsStalled, "a captain whose runner is unlinked is unreachable, not stalled");
+                    AssertEqual(CaptainStallEvaluator.SignalHarborUnreachable, held.DecidingSignal, "the unreachable runner decides the outcome");
+                    AssertEqual(start, held.HarborUnlinkedSinceUtc ?? DateTime.MinValue, "the episode starts at the first check that saw the link down");
+                    CaptainStallDecision later = await evaluator.EvaluateAsync(scene.Captain, scene.Mission, 10, start.AddMinutes(59)).ConfigureAwait(false);
+                    AssertFalse(later.IsStalled, "the captain stays unreachable inside the 60-minute grace");
+                    AssertEqual(start, later.HarborUnlinkedSinceUtc ?? DateTime.MinValue, "a later check keeps the episode start");
+                    AssertContains("Harbor runner unlinked", later.DescribeEvidence(), "the evidence names the unlinked runner");
+
+                    await evaluator.RecordAsync(held, "admiral_heartbeat_stall", scene.Captain, scene.Mission).ConfigureAwait(false);
+                    List<ArmadaEvent> cleared = await StallEventsAsync(scene, ClearedEvent).ConfigureAwait(false);
+                    AssertEqual(1, cleared.Count, "the unreachable hold is recorded");
+                    AssertContains(CaptainStallEvaluator.SignalHarborUnreachable, cleared[0].Message, "the event names the unreachable runner");
+                    AssertContains("Unlinked", cleared[0].Payload ?? "", "the payload carries the link state");
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("HarborUnreachable_GraceSpentOrOff_AppliesTheNormalStallRule", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Scene scene = await CreateHarborStallSceneAsync(testDb, 0).ConfigureAwait(false);
+                    CaptainStallEvaluator evaluator = CreateEvaluator(scene, new FixedProcessTree(CaptainProcessTreeRead.Unavailable("test", null)));
+                    SettableHarborLinks links = new SettableHarborLinks();
+                    evaluator.HarborRunnerLinks = links;
+                    DateTime start = DateTime.UtcNow;
+                    await evaluator.EvaluateAsync(scene.Captain, scene.Mission, 10, start).ConfigureAwait(false);
+                    CaptainStallDecision spent = await evaluator.EvaluateAsync(scene.Captain, scene.Mission, 10, start.AddMinutes(61)).ConfigureAwait(false);
+                    AssertTrue(spent.IsStalled, "after the grace the unreachable captain is judged by the normal rule");
+                    AssertEqual(start, spent.HarborUnlinkedSinceUtc ?? DateTime.MinValue, "the confirmed stall still names when the link went down");
+
+                    evaluator.HarborUnreachableGraceMinutes = 0;
+                    CaptainStallEvaluator off = CreateEvaluator(scene, new FixedProcessTree(CaptainProcessTreeRead.Unavailable("test", null)));
+                    off.HarborRunnerLinks = links;
+                    off.HarborUnreachableGraceMinutes = 0;
+                    AssertTrue((await off.EvaluateAsync(scene.Captain, scene.Mission, 10, start).ConfigureAwait(false)).IsStalled,
+                        "a grace of 0 turns the unreachable hold off");
+                    off.HarborUnreachableGraceMinutes = 100000;
+                    AssertEqual(CaptainStallEvaluator.MaxHarborUnreachableGraceMinutes, off.HarborUnreachableGraceMinutes, "the grace is clamped");
+
+                    links.State = Armada.Core.Harbor.HarborRunnerLinkStateEnum.Unknown;
+                    CaptainStallEvaluator unknown = CreateEvaluator(scene, new FixedProcessTree(CaptainProcessTreeRead.Unavailable("test", null)));
+                    unknown.HarborRunnerLinks = links;
+                    AssertTrue((await unknown.EvaluateAsync(scene.Captain, scene.Mission, 10, start).ConfigureAwait(false)).IsStalled,
+                        "a job the coordinator does not hold is judged by the normal rule");
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("HarborUnreachable_RelinkRestartsTheStallClock", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Scene scene = await CreateHarborStallSceneAsync(testDb, 0).ConfigureAwait(false);
+                    CaptainStallEvaluator evaluator = CreateEvaluator(scene, new FixedProcessTree(CaptainProcessTreeRead.Unavailable("test", null)));
+                    SettableHarborLinks links = new SettableHarborLinks();
+                    evaluator.HarborRunnerLinks = links;
+                    DateTime start = DateTime.UtcNow;
+                    await evaluator.EvaluateAsync(scene.Captain, scene.Mission, 10, start).ConfigureAwait(false);
+
+                    links.State = Armada.Core.Harbor.HarborRunnerLinkStateEnum.Linked;
+                    DateTime relinkedAt = start.AddMinutes(20);
+                    CaptainStallDecision relinked = await evaluator.EvaluateAsync(scene.Captain, scene.Mission, 10, relinkedAt).ConfigureAwait(false);
+                    AssertFalse(relinked.IsStalled, "output the runner could not deliver while unlinked is not counted against the captain");
+                    AssertEqual(CaptainStallEvaluator.SignalHarborRelinked, relinked.DecidingSignal, "the relink decides the outcome");
+                    AssertFalse((await evaluator.EvaluateAsync(scene.Captain, scene.Mission, 10, relinkedAt.AddMinutes(9)).ConfigureAwait(false)).IsStalled,
+                        "the stall window runs from the relink");
+                    CaptainStallDecision quiet = await evaluator.EvaluateAsync(scene.Captain, scene.Mission, 10, relinkedAt.AddMinutes(11)).ConfigureAwait(false);
+                    AssertTrue(quiet.IsStalled, "a relinked captain that stays quiet for a whole window is stalled");
+                    AssertNull(quiet.HarborRelinkedUtc, "the relink no longer applies once its window passed");
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("AdmiralHeartbeatStall_HarborRunnerUnlinked_IsNotStoppedOrCharged", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    const int pid = 88110031;
+                    ProcessSupervisor.RegisterSyntheticProcess(pid);
+                    try
+                    {
+                        Scene scene = await CreateHarborStallSceneAsync(testDb, pid).ConfigureAwait(false);
+                        LoggingModule logging = CreateLogging();
+                        CaptainService captains = new CaptainService(logging, scene.Db, scene.Settings, scene.Git, new DockService(logging, scene.Db, scene.Settings, scene.Git));
+                        int stops = 0;
+                        captains.OnStopAgent = _ => { stops++; return Task.CompletedTask; };
+                        AdmiralService admiral = CreateAdmiral(scene, captains);
+                        SettableHarborLinks links = new SettableHarborLinks();
+                        admiral.HarborRunnerLinks = links;
+
+                        await admiral.HealthCheckAsync().ConfigureAwait(false);
+                        await admiral.HealthCheckAsync().ConfigureAwait(false);
+
+                        Captain after = (await scene.Db.Captains.ReadAsync(scene.Captain.Id).ConfigureAwait(false))!;
+                        Mission mission = (await scene.Db.Missions.ReadAsync(scene.Mission.Id).ConfigureAwait(false))!;
+                        AssertTrue(links.Reads >= 1, "the health check reads the runner link");
+                        AssertEqual(0, stops, "a captain on an unlinked runner is not stopped");
+                        AssertEqual(0, after.RecoveryAttempts, "no recovery attempt is charged while the runner is unlinked");
+                        AssertEqual(MissionStatusEnum.InProgress, mission.Status, "the mission keeps running");
+                        AssertEqual(0, (await StallEventsAsync(scene, ConfirmedEvent).ConfigureAwait(false)).Count, "no stall is confirmed");
+                        List<ArmadaEvent> cleared = await StallEventsAsync(scene, ClearedEvent).ConfigureAwait(false);
+                        AssertEqual(1, cleared.Count, "the unreachable hold is recorded once per window, not on every check");
+                        AssertContains(CaptainStallEvaluator.SignalHarborUnreachable, cleared[0].Message, "the event names the unreachable runner");
+                    }
+                    finally
+                    {
+                        ProcessSupervisor.UnregisterSyntheticProcess(pid);
+                    }
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("RecoveryNudge_HarborRunnerUnlinked_IsNotNudged", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Scene scene = await CreateHarborStallSceneAsync(testDb, 0).ConfigureAwait(false);
+                    AutonomousRecoveryOrchestrator orchestrator = CreateOrchestrator(scene);
+                    SettableHarborLinks links = new SettableHarborLinks();
+                    orchestrator.HarborRunnerLinks = links;
+
+                    await orchestrator.SweepAsync().ConfigureAwait(false);
+
+                    AssertTrue(links.Reads >= 1, "the nudge reads the runner link");
+                    AssertEqual(0, await CountNudgesAsync(scene).ConfigureAwait(false), "a captain on an unlinked runner is not nudged");
+                    AssertEqual(0, (await StallEventsAsync(scene, ConfirmedEvent).ConfigureAwait(false)).Count, "no stall is confirmed");
+
+                    links.State = Armada.Core.Harbor.HarborRunnerLinkStateEnum.Unknown;
+                    orchestrator.HarborRunnerLinks = links;
+                    await orchestrator.SweepAsync().ConfigureAwait(false);
+                    AssertEqual(1, await CountNudgesAsync(scene).ConfigureAwait(false), "once the job is no longer held, the quiet captain is nudged by the normal rule");
                 }
             }).ConfigureAwait(false);
 

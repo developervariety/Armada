@@ -2111,9 +2111,29 @@ namespace Armada.Core.Services
         // setting allows, so older unrelated events cannot hide a re-dispatch from the count.
         private const int _InterruptedRedispatchHistoryLimit = 1000;
 
+        private Armada.Core.Harbor.IHarborRunnerLinkProbe? _HarborRunnerLinks;
+
+        /// <summary>
+        /// Reads whether the Harbor runner of a captain's job is linked. The health check's stall rule holds a captain
+        /// on an unlinked runner as unreachable, not stalled, until the unreachable grace runs out. Null judges every
+        /// captain as local. Set by the server after construction, once Harbor is registered.
+        /// </summary>
+        public Armada.Core.Harbor.IHarborRunnerLinkProbe? HarborRunnerLinks
+        {
+            get => _HarborRunnerLinks;
+            set
+            {
+                _HarborRunnerLinks = value;
+                if (_StallEvaluator != null) _StallEvaluator.HarborRunnerLinks = value;
+            }
+        }
+
         // Created on first use so the stall rule reads the same database and git service the
         // admiral was built with.
-        private CaptainStallEvaluator StallEvaluator => _StallEvaluator ??= new CaptainStallEvaluator(_Database, _Git, _Logging, processTree: _ProcessTree);
+        private CaptainStallEvaluator StallEvaluator => _StallEvaluator ??= new CaptainStallEvaluator(_Database, _Git, _Logging, processTree: _ProcessTree)
+        {
+            HarborRunnerLinks = _HarborRunnerLinks
+        };
 
         /// <summary>
         /// Process health check for a single captain. Isolated so exceptions in one captain
@@ -4138,7 +4158,9 @@ namespace Armada.Core.Services
         /// Requeue a mission whose captain hit a transient (captain-unavailable or completion-verification)
         /// failure. The mission is reset to Pending and re-dispatched; the voyage is left running and sibling
         /// missions are untouched. The failing captain is reclaimed and marked Stalled so the immediate retry
-        /// does not select the same broken captain.
+        /// does not select the same broken captain. A spent quota quarantines the captain instead. A plain rate
+        /// limit is backpressure: the captain is released without a quarantine and the retry waits for the next
+        /// health-check pass.
         /// </summary>
         private async Task RequeueTransientMissionFailureAsync(
             Captain captain,
@@ -4181,13 +4203,29 @@ namespace Armada.Core.Services
 
             await RetainRetryDockAsync(captain, mission, token).ConfigureAwait(false);
             bool isCreditAuthFailure = ProviderQuotaLimitDetector.IsCreditAuthBenchSignal(failureReason);
-            bool shouldQuarantine = ProviderQuotaLimitDetector.IsQuotaLimitSignal(failureReason) || isCreditAuthFailure;
+            // A plain rate limit (HTTP 429 or 529, "too many requests", an overload) is backpressure from a healthy
+            // endpoint, not a spent allowance: the captain is not quarantined, and the retry waits for the next
+            // health-check pass instead of being assigned at once into the same limit.
+            bool isBackpressure = !isCreditAuthFailure && IsTransientRateLimitBackpressure(failureReason, DateTime.UtcNow);
+            bool shouldQuarantine = !isBackpressure
+                && (ProviderQuotaLimitDetector.IsQuotaLimitSignal(failureReason) || isCreditAuthFailure);
             if (shouldQuarantine)
             {
                 DateTime? retryAfterUtc = ProviderQuotaLimitDetector.ResolveQuotaRetryAfterUtc(failureReason, captain.Runtime, DateTime.UtcNow);
                 string quarantineReason = isCreditAuthFailure ? _CreditAuthQuarantineReason : failureReason;
                 await _CaptainQuarantine.QuarantineAsync(captain, quarantineReason, retryAfterUtc, token).ConfigureAwait(false);
                 _Logging.Warn(_Header + "captain " + captain.Id + " quarantined after quota failure on requeued mission " + missionId);
+            }
+            else if (isBackpressure)
+            {
+                await _Captains.ReleaseAsync(captain, token).ConfigureAwait(false);
+                _Logging.Warn(_Header + "captain " + captain.Id + " released after a transient rate limit on requeued mission " + missionId
+                    + "; not quarantined, the retry waits for the next health-check pass");
+                await EmitEventAsync(RateLimitBackpressureEventType,
+                    "Captain " + captain.Id + " hit a transient rate limit on mission " + missionId + "; the captain stays available and the retry waits for the next health-check pass: " + failureReason,
+                    entityType: "captain", entityId: captain.Id,
+                    captainId: captain.Id, missionId: mission.Id,
+                    vesselId: mission.VesselId, voyageId: mission.VoyageId, token: token).ConfigureAwait(false);
             }
             else
             {
@@ -4198,9 +4236,15 @@ namespace Armada.Core.Services
 
             Signal signal = new Signal(SignalTypeEnum.Progress,
                 "Mission " + missionId + " requeued after transient captain failure: " + failureReason +
-                (shouldQuarantine ? " (captain quarantined)" : " (captain stalled)"));
+                (shouldQuarantine ? " (captain quarantined)" : isBackpressure ? " (rate limited; captain kept available)" : " (captain stalled)"));
             signal.FromCaptainId = captain.Id;
             await _Database.Signals.CreateAsync(signal, token).ConfigureAwait(false);
+
+            if (isBackpressure)
+            {
+                _RetryDispatchNeeded = true;
+                return;
+            }
 
             // Queue reassignment using the existing helper rather than a new scheduler.
             if (!String.IsNullOrEmpty(vesselId))
@@ -4212,6 +4256,45 @@ namespace Armada.Core.Services
                 _Logging.Warn(_Header + "mission " + missionId + " requeued but has no vessel id; relying on health-check retry sweep");
                 _RetryDispatchNeeded = true;
             }
+        }
+
+        /// <summary>Event recorded when a requeued mission's rate limit is treated as backpressure rather than a quarantine.</summary>
+        public const string RateLimitBackpressureEventType = "captain.rate_limit_backpressure";
+
+        /// <summary>
+        /// Longest provider-published retry wait, in seconds, that is still backpressure. A longer wait means the
+        /// allowance is spent, so the captain is quarantined until then.
+        /// </summary>
+        public const int MaxBackpressureRetryAfterSeconds = 600;
+
+        private static readonly System.Text.RegularExpressions.Regex _RateLimitWording = new System.Text.RegularExpressions.Regex(
+            @"\brate[ _-]?limit(?:ed|s|_error|_exceeded)?\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        private static readonly System.Text.RegularExpressions.Regex _SpentAllowanceWording = new System.Text.RegularExpressions.Regex(
+            @"(?<!\bdisk\s)\bquota\b|\binsufficient[_ ]quota\b|\bresource_exhausted\b|\busage[ _]limit|\bhit your (?:usage )?limit\b|\bsession limit\b|\bspend limit\b|\bbilling\b|\bcredit",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        /// <summary>
+        /// Whether a failure is a transient rate limit: a throttle or overload (HTTP 429 or 529, "too many requests",
+        /// an overloaded server) or rate-limit wording, with no sign the allowance is spent. A quota, usage, session,
+        /// spend, credit or billing limit, or a published retry wait longer than
+        /// <see cref="MaxBackpressureRetryAfterSeconds"/>, is a spent allowance and is not backpressure.
+        /// </summary>
+        /// <param name="failureReason">Failure reason text.</param>
+        /// <param name="nowUtc">Reference time for a published retry wait.</param>
+        /// <returns>True when the failure is backpressure.</returns>
+        internal static bool IsTransientRateLimitBackpressure(string? failureReason, DateTime nowUtc)
+        {
+            if (String.IsNullOrWhiteSpace(failureReason)) return false;
+            bool rateLimited = ProviderQuotaLimitDetector.IsThrottleOrOverloadSignal(failureReason)
+                || _RateLimitWording.IsMatch(failureReason);
+            if (!rateLimited) return false;
+            if (_SpentAllowanceWording.IsMatch(failureReason)) return false;
+            if (ProviderQuotaLimitDetector.IsCreditAuthBenchSignal(failureReason)) return false;
+            if (ProviderQuotaLimitDetector.IsProviderAccountSpendLimitSignal(failureReason)) return false;
+            DateTime? retryAfterUtc = ProviderQuotaLimitDetector.TryParseRetryAfterUtc(failureReason, nowUtc);
+            return !retryAfterUtc.HasValue || retryAfterUtc.Value - nowUtc <= TimeSpan.FromSeconds(MaxBackpressureRetryAfterSeconds);
         }
 
         // A pending retry still owns its continuation. Release the failed captain without

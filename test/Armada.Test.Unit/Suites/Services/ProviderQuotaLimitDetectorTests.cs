@@ -2,6 +2,7 @@ namespace Armada.Test.Unit.Suites.Services
 {
     using System;
     using Armada.Core.Enums;
+    using Armada.Core.Models;
     using Armada.Core.Services;
     using Armada.Test.Common;
 
@@ -641,6 +642,113 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertTrue(ProviderQuotaLimitDetector.IsResetTimeLine("retry-after: 120"), "retry-after form");
                 AssertTrue(ProviderQuotaLimitDetector.IsResetTimeLine("limit resets in 3 hours"), "resets-in form");
                 AssertFalse(ProviderQuotaLimitDetector.IsResetTimeLine("compiling project"), "ordinary output");
+                return Task.CompletedTask;
+            });
+
+            await RunTest("OpenModelErrors_ServerSignaturesWithoutAStatus_AreTyped", () =>
+            {
+                AssertEqual(RuntimeProviderErrorParser.OpenModelRunnerTerminated,
+                    RuntimeProviderErrorParser.ParseStatusCue("Error: llama runner process has terminated: exit status 2")?.ErrorType,
+                    "an Ollama runner crash is a terminated runner");
+                AssertEqual(RuntimeProviderErrorParser.OpenModelRunnerTerminated,
+                    RuntimeProviderErrorParser.ParseStatusCue("vllm.engine.async_llm_engine.AsyncEngineDeadError: Background loop has errored")?.ErrorType,
+                    "a vLLM dead engine is a terminated runner");
+                AssertEqual(RuntimeProviderErrorParser.OpenModelToolCallingUnsupported,
+                    RuntimeProviderErrorParser.ParseStatusCue("registry.ollama.ai/library/gemma:2b does not support tools")?.ErrorType,
+                    "a model without tool support is named");
+                AssertEqual(RuntimeProviderErrorParser.OpenModelToolCallParseError,
+                    RuntimeProviderErrorParser.ParseStatusCue("error parsing tool call: raw='{\"name\": ' err=unexpected end of JSON input")?.ErrorType,
+                    "a malformed tool call is named");
+                AssertEqual("llm_connection_error",
+                    RuntimeProviderErrorParser.ParseStatusCue("litellm.APIConnectionError: OllamaException - connection refused")?.ErrorType,
+                    "a LiteLLM connection failure is named");
+                AssertEqual("authentication_error",
+                    RuntimeProviderErrorParser.ParseStatusCue("litellm.AuthenticationError: Invalid proxy key")?.ErrorType,
+                    "a LiteLLM authentication failure uses the shared authentication type");
+                return Task.CompletedTask;
+            });
+
+            await RunTest("OpenModelErrors_OrdinaryToolOutputWithoutAStatus_IsNotAProviderError", () =>
+            {
+                AssertNull(RuntimeProviderErrorParser.ParseStatusCue("FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory"),
+                    "a build tool out-of-memory line is not a model server error");
+                AssertNull(RuntimeProviderErrorParser.ParseStatusCue("error: file not found: model.cs"),
+                    "a missing source file is not a missing model");
+                AssertNull(RuntimeProviderErrorParser.ParseStatusCue("time=2026-01-01 level=INFO msg=\"loading model\""),
+                    "an Ollama loading log line is not an error");
+                return Task.CompletedTask;
+            });
+
+            await RunTest("OpenModelErrors_StatusCueCarriesTheServerErrorType", () =>
+            {
+                RuntimeProviderError? oom = RuntimeProviderErrorParser.ParseStatusCue("HTTP 500: model requires more system memory (12.0 GiB) than is available (4.1 GiB)");
+                AssertEqual(500, oom?.HttpStatusCode, "the status is kept");
+                AssertEqual(RuntimeProviderErrorParser.OpenModelOutOfMemory, oom?.ErrorType, "the memory failure is typed");
+
+                RuntimeProviderError? context = RuntimeProviderErrorParser.ParseStatusCue("status code 400: This model's maximum context length is 8192 tokens");
+                AssertEqual("context_limit_exceeded", context?.ErrorType, "a context overflow is typed");
+
+                RuntimeProviderError? missing = RuntimeProviderErrorParser.ParseStatusCue("HTTP 404 model \"qwen3:32b\" not found, try pulling it first");
+                AssertEqual("model_not_found", missing?.ErrorType, "a missing model is typed");
+
+                RuntimeProviderError? schema = RuntimeProviderErrorParser.ParseStatusCue("HTTP 400 invalid tool schema for function read_file");
+                AssertEqual("schema_validation_failed", schema?.ErrorType, "a 400 that names a tool schema is a schema failure");
+
+                RuntimeProviderError? plain = RuntimeProviderErrorParser.ParseStatusCue("HTTP 503 Service Unavailable");
+                AssertEqual(503, plain?.HttpStatusCode, "a plain status is kept");
+                AssertNull(plain?.ErrorType, "a plain status names no error type");
+                return Task.CompletedTask;
+            });
+
+            await RunTest("OpenModelErrors_ApiErrorFallsBackToTheMessageWhenTheBodyHasNoType", () =>
+            {
+                RuntimeProviderError? typed = RuntimeProviderErrorParser.ParseApiError("API Error: 400 {\"error\":{\"type\":\"invalid_request_error\",\"message\":\"context length exceeded\"}}");
+                AssertEqual("invalid_request_error", typed?.ErrorType, "a machine type in the body wins");
+
+                RuntimeProviderError? untyped = RuntimeProviderErrorParser.ParseApiError("API Error: 500 {\"error\":\"llama runner process has terminated: signal: killed\"}");
+                AssertEqual(500, untyped?.HttpStatusCode, "the status is kept");
+                AssertEqual(RuntimeProviderErrorParser.OpenModelRunnerTerminated, untyped?.ErrorType, "the message gives the type when the body has none");
+                return Task.CompletedTask;
+            });
+
+            await RunTest("OpenModelErrors_NewTypesAreNotQuotaOrAuthEvidence", () =>
+            {
+                string[] types = new string[]
+                {
+                    RuntimeProviderErrorParser.OpenModelRunnerTerminated,
+                    RuntimeProviderErrorParser.OpenModelOutOfMemory,
+                    RuntimeProviderErrorParser.OpenModelToolCallingUnsupported,
+                    RuntimeProviderErrorParser.OpenModelLoading,
+                    RuntimeProviderErrorParser.OpenModelToolCallParseError
+                };
+                foreach (string type in types)
+                {
+                    RuntimeProviderError evidence = new RuntimeProviderError { ErrorType = type };
+                    AssertFalse(ProviderQuotaLimitDetector.IsProviderQuotaError(evidence), type + " must not bench a captain as a quota failure");
+                    AssertFalse(ProviderQuotaLimitDetector.IsProviderAuthError(evidence), type + " must not bench a captain as an auth failure");
+                }
+                return Task.CompletedTask;
+            });
+
+            await RunTest("RateLimitBackpressure_PlainThrottle_IsBackpressure", () =>
+            {
+                DateTime now = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+                AssertTrue(AdmiralService.IsTransientRateLimitBackpressure("API Error: 429 Too Many Requests", now), "a bare 429");
+                AssertTrue(AdmiralService.IsTransientRateLimitBackpressure("rate_limit_error: please slow down", now), "a typed rate limit");
+                AssertTrue(AdmiralService.IsTransientRateLimitBackpressure("HTTP 429 rate limited; retry-after: 30", now), "a short published wait");
+                AssertTrue(AdmiralService.IsTransientRateLimitBackpressure("overloaded_error: Overloaded", now), "an overload");
+                return Task.CompletedTask;
+            });
+
+            await RunTest("RateLimitBackpressure_SpentAllowanceOrLongWait_IsNotBackpressure", () =>
+            {
+                DateTime now = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+                AssertFalse(AdmiralService.IsTransientRateLimitBackpressure("429 insufficient_quota: You exceeded your current quota", now), "a spent quota");
+                AssertFalse(AdmiralService.IsTransientRateLimitBackpressure("You've hit your usage limit for Codex", now), "a usage limit");
+                AssertFalse(AdmiralService.IsTransientRateLimitBackpressure("429 rate limited; retry-after: 3600", now), "a wait longer than the backpressure ceiling");
+                AssertFalse(AdmiralService.IsTransientRateLimitBackpressure("Daily spend limit of $50.00 reached for this user.", now), "an account spend cap");
+                AssertFalse(AdmiralService.IsTransientRateLimitBackpressure("process exited with code 1", now), "an ordinary crash");
+                AssertFalse(AdmiralService.IsTransientRateLimitBackpressure(null, now), "no reason");
                 return Task.CompletedTask;
             });
         }

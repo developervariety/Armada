@@ -8,6 +8,7 @@ namespace Armada.Core.Services
     using System.Threading;
     using System.Threading.Tasks;
     using Armada.Core.Database;
+    using Armada.Core.Harbor;
     using Armada.Core.Models;
     using Armada.Core.Services.Interfaces;
     using SyslogLogging;
@@ -61,6 +62,41 @@ namespace Armada.Core.Services
         /// <summary>Deciding signal for a confirmed stall: no signal is inside the window.</summary>
         public const string SignalNone = "no_signal";
 
+        /// <summary>
+        /// Deciding signal: the Harbor runner that runs the captain's job has no link to this Admiral, and the
+        /// unreachable grace is not spent. The job cannot report output while its runner is unlinked, so the quiet
+        /// output is not evidence of a stall.
+        /// </summary>
+        public const string SignalHarborUnreachable = "harbor_runner_unreachable";
+
+        /// <summary>
+        /// Deciding signal: the Harbor runner relinked inside the window. The stall clock restarts at the relink, so
+        /// output the runner could not deliver while it was unlinked is not counted against the captain.
+        /// </summary>
+        public const string SignalHarborRelinked = "harbor_runner_relinked";
+
+        /// <summary>Default minutes a captain on an unlinked Harbor runner is held as unreachable before the stall rule applies.</summary>
+        public const double DefaultHarborUnreachableGraceMinutes = 60;
+
+        /// <summary>Largest unreachable grace, in minutes.</summary>
+        public const double MaxHarborUnreachableGraceMinutes = 1440;
+
+        /// <summary>
+        /// Reads whether a mission's Harbor runner is linked. Null treats every captain as local, so a Harbor job's
+        /// quiet output is judged like any other.
+        /// </summary>
+        public IHarborRunnerLinkProbe? HarborRunnerLinks { get; set; } = null;
+
+        /// <summary>
+        /// Minutes a captain on an unlinked Harbor runner is held as unreachable before the normal stall rule applies.
+        /// 0 turns the grace off. Clamped to [0, <see cref="MaxHarborUnreachableGraceMinutes"/>].
+        /// </summary>
+        public double HarborUnreachableGraceMinutes
+        {
+            get => _HarborUnreachableGraceMinutes;
+            set => _HarborUnreachableGraceMinutes = Double.IsNaN(value) ? DefaultHarborUnreachableGraceMinutes : Math.Clamp(value, 0, MaxHarborUnreachableGraceMinutes);
+        }
+
         /// <summary>Default bound on dock entries one evaluation reads.</summary>
         public const int DefaultMaxDockEntries = 50000;
 
@@ -87,6 +123,14 @@ namespace Armada.Core.Services
         private readonly LoggingModule _Logging;
         private readonly int _MaxDockEntries;
         private readonly ICaptainProcessTreeReader _ProcessTree;
+        private double _HarborUnreachableGraceMinutes = DefaultHarborUnreachableGraceMinutes;
+
+        // First time each mission's Harbor runner was seen unlinked, and the time it was seen linked again. The
+        // unreachable grace runs from the first, and the stall clock restarts at the second.
+        private readonly ConcurrentDictionary<string, DateTime> _HarborUnlinkedSince =
+            new ConcurrentDictionary<string, DateTime>(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, DateTime> _HarborRelinkedUtc =
+            new ConcurrentDictionary<string, DateTime>(StringComparer.Ordinal);
 
         // Last cleared decision recorded per decision path and mission, so a quiet but working captain
         // records one event per clearing signal per stall window instead of one per sweep tick.
@@ -173,6 +217,9 @@ namespace Armada.Core.Services
                 return decision;
             }
 
+            if (ApplyHarborRunnerLink(mission, decision, cutoffUtc))
+                return decision;
+
             Dock? dock = await ReadDockAsync(captain, mission, token).ConfigureAwait(false);
             decision.DockId = dock?.Id;
             if (dock == null)
@@ -181,7 +228,9 @@ namespace Armada.Core.Services
             }
             else if (String.IsNullOrWhiteSpace(dock.WorktreePath) || !Directory.Exists(dock.WorktreePath))
             {
-                decision.DockNote = "dock worktree is missing";
+                decision.DockNote = dock.HostCheckout != null || !String.IsNullOrWhiteSpace(mission?.HarborJobId)
+                    ? "dock worktree is on its Harbor runner, not on the Admiral host"
+                    : "dock worktree is missing";
             }
             else
             {
@@ -299,7 +348,11 @@ namespace Armada.Core.Services
                     childProcessCount = decision.ChildProcessCount,
                     childProcessNames = decision.ChildProcessNames,
                     childProcessCeilingReached = decision.ChildProcessCeilingReached,
-                    childProcessNote = decision.ChildProcessNote
+                    childProcessNote = decision.ChildProcessNote,
+                    harborRunnerLink = decision.HarborRunnerLink?.ToString(),
+                    harborUnlinkedSinceUtc = decision.HarborUnlinkedSinceUtc,
+                    harborRelinkedUtc = decision.HarborRelinkedUtc,
+                    harborUnreachableGraceMinutes = decision.HarborUnreachableGraceMinutes
                 })
             };
 
@@ -452,6 +505,59 @@ namespace Armada.Core.Services
             return true;
         }
 
+        /// <summary>
+        /// Apply the Harbor runner link to a quiet captain's decision. A captain whose runner has no link is held as
+        /// unreachable until the grace runs out, measured from the first check that saw the link down; a runner that
+        /// relinks restarts the stall clock at the relink. Returns true when the link decided the outcome.
+        /// </summary>
+        private bool ApplyHarborRunnerLink(Mission? mission, CaptainStallDecision decision, DateTime cutoffUtc)
+        {
+            IHarborRunnerLinkProbe? links = HarborRunnerLinks;
+            if (links == null || mission == null || String.IsNullOrWhiteSpace(mission.HarborJobId)) return false;
+
+            HarborRunnerLinkStateEnum link = links.GetJobRunnerLinkState(mission.HarborJobId!);
+            decision.HarborRunnerLink = link;
+            if (link == HarborRunnerLinkStateEnum.Unknown)
+            {
+                // The job ended or is not held here: the normal exit and stall rules own it.
+                _HarborUnlinkedSince.TryRemove(mission.Id, out DateTime _);
+                _HarborRelinkedUtc.TryRemove(mission.Id, out DateTime _);
+                return false;
+            }
+
+            if (link == HarborRunnerLinkStateEnum.Unlinked)
+            {
+                _HarborRelinkedUtc.TryRemove(mission.Id, out DateTime _);
+                DateTime since = _HarborUnlinkedSince.GetOrAdd(mission.Id, decision.NowUtc);
+                decision.HarborUnlinkedSinceUtc = since;
+                decision.HarborUnreachableGraceMinutes = _HarborUnreachableGraceMinutes;
+                if (_HarborUnreachableGraceMinutes > 0 && decision.NowUtc - since < TimeSpan.FromMinutes(_HarborUnreachableGraceMinutes))
+                {
+                    decision.DecidingSignal = SignalHarborUnreachable;
+                    return true;
+                }
+
+                // The grace is spent: the captain is judged by the normal rule, and a confirmed stall recovers it.
+                return false;
+            }
+
+            if (_HarborUnlinkedSince.TryRemove(mission.Id, out DateTime _))
+                _HarborRelinkedUtc[mission.Id] = decision.NowUtc;
+            if (_HarborRelinkedUtc.TryGetValue(mission.Id, out DateTime relinked))
+            {
+                if (relinked >= cutoffUtc)
+                {
+                    decision.HarborRelinkedUtc = relinked;
+                    decision.DecidingSignal = SignalHarborRelinked;
+                    return true;
+                }
+
+                _HarborRelinkedUtc.TryRemove(mission.Id, out DateTime _);
+            }
+
+            return false;
+        }
+
         private async Task<Dock?> ReadDockAsync(Captain captain, Mission? mission, CancellationToken token)
         {
             string? dockId = !String.IsNullOrWhiteSpace(mission?.DockId) ? mission!.DockId : captain.CurrentDockId;
@@ -557,12 +663,33 @@ namespace Armada.Core.Services
         /// <summary>Why no descendant counted, when none did.</summary>
         public string? ChildProcessNote { get; set; } = null;
 
+        /// <summary>Link state of the mission's Harbor runner, when the mission runs on one and a probe is wired.</summary>
+        public HarborRunnerLinkStateEnum? HarborRunnerLink { get; set; } = null;
+
+        /// <summary>When the Harbor runner was first seen unlinked in this episode.</summary>
+        public DateTime? HarborUnlinkedSinceUtc { get; set; } = null;
+
+        /// <summary>When the Harbor runner was seen linked again, when that restarted the stall clock.</summary>
+        public DateTime? HarborRelinkedUtc { get; set; } = null;
+
+        /// <summary>The unreachable grace, in minutes, applied to an unlinked Harbor runner.</summary>
+        public double? HarborUnreachableGraceMinutes { get; set; } = null;
+
         /// <summary>Human-readable evidence for events and logs.</summary>
         public string DescribeEvidence()
         {
             List<string> parts = new List<string>();
             parts.Add("heartbeat " + Age(LastHeartbeatUtc));
             if (LastProviderProgressUtc.HasValue) parts.Add("provider progress " + Age(LastProviderProgressUtc));
+            if (HarborUnlinkedSinceUtc.HasValue)
+            {
+                parts.Add("Harbor runner unlinked since " + Age(HarborUnlinkedSinceUtc)
+                    + (HarborUnreachableGraceMinutes.HasValue ? " (unreachable grace " + HarborUnreachableGraceMinutes.Value.ToString("0.#") + " min)" : String.Empty));
+            }
+            else if (HarborRelinkedUtc.HasValue)
+            {
+                parts.Add("Harbor runner relinked " + Age(HarborRelinkedUtc) + "; the stall clock restarted then");
+            }
 
             if (DockNote != null)
             {
