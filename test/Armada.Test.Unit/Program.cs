@@ -127,6 +127,10 @@ namespace Armada.Test.Unit
             runner.AddSuite(new TierRoutingCharacterizationTests());
             runner.AddSuite(new TierRecordMigrationTests());
             runner.AddSuite(new CaptainAccountLaunchTests());
+            runner.AddSuite(new AntigravityAccountLaunchTests());
+            runner.AddSuite(new ClaudeCredentialRenewalServiceTests());
+            runner.AddSuite(new WeathertopPricingTests());
+            runner.AddSuite(new WeathertopRoutesTests());
             runner.AddSuite(new AccountLoginServiceTests());
             runner.AddSuite(new ReleaseVersionTests());
             runner.AddSuite(new ReleaseServiceTests());

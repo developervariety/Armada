@@ -30,13 +30,14 @@ namespace Armada.Core.Settings
         public List<string> CursorModelPrefixes { get; set; } = new List<string> { "composer-", "grok-", "cursor-grok-" };
 
         /// <summary>
-        /// Captain runtime whose login this account owns: ClaudeCode, Codex, OpenCode, or Cursor. Null keeps the
+        /// Captain runtime whose login this account owns: ClaudeCode, Codex, OpenCode, Cursor, or Antigravity. Null keeps the
         /// account usage-only, and every captain launches with the shared login.
         /// </summary>
         public AgentRuntimeEnum? Runtime { get; set; }
 
         /// <summary>
-        /// Absolute login home for ClaudeCode (CLAUDE_CONFIG_DIR), Codex (CODEX_HOME), or OpenCode (XDG_DATA_HOME).
+        /// Absolute login home for ClaudeCode (CLAUDE_CONFIG_DIR), Codex (CODEX_HOME), OpenCode (XDG_DATA_HOME), or
+        /// Antigravity (the <c>agy --gemini_dir</c> profile directory).
         /// Holds a path only; the owner logs in inside it. Null keeps the shared login.
         /// </summary>
         public string? HomeDirectory { get; set; }
@@ -54,6 +55,22 @@ namespace Armada.Core.Settings
         /// launch and never stored in settings.
         /// </summary>
         public string? LaunchCredentialFile { get; set; }
+
+        /// <summary>
+        /// ClaudeCode accounts with a login home only: renew the home's sign-in before its access token expires, so usage
+        /// measurement keeps working while no captain uses the login. Off by default. Renewal runs only while no captain
+        /// and no other renewal holds the home, because refresh tokens rotate.
+        /// </summary>
+        public bool RenewClaudeCredentials { get; set; } = false;
+
+        /// <summary>
+        /// How many minutes before the access token expires a renewal starts. Default 30, clamped to 1..1440.
+        /// </summary>
+        public int ClaudeRenewalLeadMinutes
+        {
+            get => _ClaudeRenewalLeadMinutes;
+            set => _ClaudeRenewalLeadMinutes = Math.Clamp(value, 1, 1440);
+        }
 
         /// <summary>Unique operator-defined account identifier.</summary>
         public string Id { get; set; } = String.Empty;
@@ -102,6 +119,12 @@ namespace Armada.Core.Settings
 
         /// <summary>Required future expiry for an operator override.</summary>
         public DateTime? OverrideUntilUtc { get; set; }
+
+        #endregion
+
+        #region Private-Members
+
+        private int _ClaudeRenewalLeadMinutes = 30;
 
         #endregion
     }

@@ -25,8 +25,15 @@ namespace Armada.Core.Harbor
 
         #region Private-Members
 
+        // Each forwarded variable is a fixed runtime switch, never a credential or an account home.
         private static readonly HashSet<string> _Forwarded = new HashSet<string>(
-            new[] { "CLAUDE_CODE_DISABLE_NONINTERACTIVE_HINT", "CLAUDE_CODE_ENTRYPOINT", "MAX_THINKING_TOKENS" }
+            new[]
+            {
+                "CLAUDE_CODE_DISABLE_NONINTERACTIVE_HINT",
+                "CLAUDE_CODE_ENTRYPOINT",
+                "MAX_THINKING_TOKENS",
+                CaptainAccountLaunch.AntigravityDisableAutoUpdateVariable
+            }
                 .Concat(BuildServerEnvironment.Variables.Keys),
             StringComparer.Ordinal);
 

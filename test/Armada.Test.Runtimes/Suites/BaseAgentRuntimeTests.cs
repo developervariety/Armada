@@ -383,7 +383,7 @@ namespace Armada.Test.Runtimes.Suites
                 {
                     string label = runtime.ToString();
                     Captain? captain = runtime == AgentRuntimeEnum.Mux ? muxAuto : null;
-                    if (runtime == AgentRuntimeEnum.ApiEndpoint || runtime == AgentRuntimeEnum.Custom)
+                    if (runtime == AgentRuntimeEnum.ApiEndpoint || runtime == AgentRuntimeEnum.Custom || runtime == AgentRuntimeEnum.Antigravity)
                     {
                         await AssertThrowsAsync<InvalidOperationException>(() =>
                             LaunchArgumentsAsync(runtime, NativeToolAccessEnum.ReadOnly, captain, openCode));

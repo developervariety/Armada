@@ -43,6 +43,7 @@ namespace Armada.Test.Runtimes
             runner.AddSuite(new CursorRuntimeTests());
             runner.AddSuite(new OpenCodeRuntimeTests());
             runner.AddSuite(new MuxRuntimeTests());
+            runner.AddSuite(new AntigravityRuntimeTests());
             runner.AddSuite(new ApiAgentRuntimeToolFailureTests());
             runner.AddSuite(new RunCommandToolTests());
             runner.AddSuite(new ApiAgentRuntimeCompactionTests());

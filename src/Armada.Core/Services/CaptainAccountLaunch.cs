@@ -47,6 +47,18 @@ namespace Armada.Core.Services
         /// <summary>Cursor API key switch.</summary>
         public const string CursorApiKeyVariable = "CURSOR_API_KEY";
 
+        /// <summary>Antigravity (<c>agy</c>) profile directory switch. It is a command-line flag, not a variable.</summary>
+        public const string AntigravityProfileArgument = "--gemini_dir";
+
+        /// <summary>Makes <c>agy</c> keep its sign-in in the profile's token file instead of the system keyring.</summary>
+        public const string AntigravityFileTokenStorageVariable = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
+
+        /// <summary>Stops the <c>agy</c> auto-updater, so a run never replaces the executable mid-mission.</summary>
+        public const string AntigravityDisableAutoUpdateVariable = "AGY_CLI_DISABLE_AUTO_UPDATE";
+
+        /// <summary>The <c>agy</c> sign-in token file, relative to the profile directory.</summary>
+        public static readonly string AntigravityTokenFileRelativePath = Path.Combine("antigravity-cli", "antigravity-oauth-token");
+
         #endregion
 
         #region Private-Members
@@ -62,7 +74,8 @@ namespace Armada.Core.Services
         public static bool IsSupportedRuntime(AgentRuntimeEnum runtime)
         {
             return runtime == AgentRuntimeEnum.ClaudeCode || runtime == AgentRuntimeEnum.Codex
-                || runtime == AgentRuntimeEnum.OpenCode || runtime == AgentRuntimeEnum.Cursor;
+                || runtime == AgentRuntimeEnum.OpenCode || runtime == AgentRuntimeEnum.Cursor
+                || runtime == AgentRuntimeEnum.Antigravity;
         }
 
         /// <summary>True when the account changes how its captains authenticate.</summary>
@@ -102,7 +115,7 @@ namespace Armada.Core.Services
                 UsageAccountSettings? account = FindAccount(settings, captain.Id);
                 if (HasLaunchIdentity(account))
                 {
-                    string? ready = CheckReadiness(account);
+                    string? ready = CheckReadiness(account!);
                     if (ready != null) result.Add((captain.Id, ready, account!.Id));
                     continue;
                 }
@@ -132,11 +145,14 @@ namespace Armada.Core.Services
             bool hasKeyFile = !String.IsNullOrWhiteSpace(account.LaunchCredentialFile);
             if (!account.Runtime.HasValue)
             {
+                if (account.RenewClaudeCredentials) throw new ArgumentException("Usage account " + account.Id + " renewClaudeCredentials applies only to a ClaudeCode account with a homeDirectory.");
                 if (hasHome || hasKey || hasKeyFile) throw new ArgumentException("Usage account " + account.Id + " sets a login home or key reference without a runtime.");
                 return;
             }
             AgentRuntimeEnum runtime = account.Runtime.Value;
-            if (!IsSupportedRuntime(runtime)) throw new ArgumentException("Usage account " + account.Id + " runtime must be ClaudeCode, Codex, OpenCode, or Cursor.");
+            if (account.RenewClaudeCredentials && (runtime != AgentRuntimeEnum.ClaudeCode || !hasHome))
+                throw new ArgumentException("Usage account " + account.Id + " renewClaudeCredentials applies only to a ClaudeCode account with a homeDirectory.");
+            if (!IsSupportedRuntime(runtime)) throw new ArgumentException("Usage account " + account.Id + " runtime must be ClaudeCode, Codex, OpenCode, Cursor, or Antigravity.");
             if (runtime == AgentRuntimeEnum.Cursor)
             {
                 // Replacing Cursor's home would hide git, gh, and ssh configuration; its switch is the key variable.
@@ -220,6 +236,7 @@ namespace Armada.Core.Services
                 AgentRuntimeEnum.ClaudeCode => Path.Combine(account.HomeDirectory, ".credentials.json"),
                 AgentRuntimeEnum.Codex => Path.Combine(account.HomeDirectory, "auth.json"),
                 AgentRuntimeEnum.OpenCode => Path.Combine(account.HomeDirectory, "opencode", "auth.json"),
+                AgentRuntimeEnum.Antigravity => Path.Combine(account.HomeDirectory, AntigravityTokenFileRelativePath),
                 _ => null
             };
         }
@@ -243,8 +260,33 @@ namespace Armada.Core.Services
                 case AgentRuntimeEnum.Codex: result[CodexHomeVariable] = account.HomeDirectory!; break;
                 case AgentRuntimeEnum.OpenCode: result[OpenCodeDataHomeVariable] = account.HomeDirectory!; break;
                 case AgentRuntimeEnum.Cursor: result[CursorApiKeyVariable] = ReadCursorKey(account, read) ?? throw new CaptainAccountLaunchException(ReasonCredentialUnavailable, account.Id); break;
+                case AgentRuntimeEnum.Antigravity:
+                    // The profile itself is selected by BuildArguments; the sign-in must stay in its token file.
+                    result[AntigravityFileTokenStorageVariable] = "true";
+                    result[AntigravityDisableAutoUpdateVariable] = "true";
+                    break;
                 default: throw new CaptainAccountLaunchException(ReasonRuntimeMismatch, account.Id);
             }
+            return result;
+        }
+
+        /// <summary>
+        /// Command-line arguments a captain launches with for its account. Only Antigravity selects its login by a flag
+        /// (<c>--gemini_dir &lt;home&gt;</c>); every other runtime returns an empty list, because its switch is a variable
+        /// from <see cref="BuildEnvironment"/>. Empty when the captain has no account or the account has no login binding.
+        /// </summary>
+        /// <param name="captainRuntime">The captain's runtime.</param>
+        /// <param name="account">The captain's account, or null.</param>
+        /// <returns>The arguments; never null.</returns>
+        /// <exception cref="CaptainAccountLaunchException">The account runtime differs from the captain runtime.</exception>
+        public static List<string> BuildArguments(AgentRuntimeEnum captainRuntime, UsageAccountSettings? account)
+        {
+            List<string> result = new List<string>();
+            if (!HasLaunchIdentity(account) || captainRuntime != AgentRuntimeEnum.Antigravity) return result;
+            if (account!.Runtime!.Value != captainRuntime) throw new CaptainAccountLaunchException(ReasonRuntimeMismatch, account.Id);
+            if (String.IsNullOrWhiteSpace(account.HomeDirectory)) return result;
+            result.Add(AntigravityProfileArgument);
+            result.Add(account.HomeDirectory!);
             return result;
         }
 

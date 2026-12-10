@@ -48,6 +48,14 @@ namespace Armada.Core.Services
             "low", "medium", "high", "xhigh", "max"
         };
 
+        /// <summary>
+        /// Reasoning-effort tiers the Antigravity CLI (<c>agy --effort</c>) accepts.
+        /// </summary>
+        public static readonly IReadOnlySet<string> AntigravityReasoningEfforts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "low", "medium", "high", "xhigh", "max"
+        };
+
         #endregion
 
         #region Private-Members
@@ -172,6 +180,11 @@ namespace Armada.Core.Services
                 case AgentRuntimeEnum.OpenCode:
                     if (!OpenCodeReasoningEfforts.Contains(trimmed))
                         return $"reasoningEffort '{trimmed}' is not supported for OpenCode captains. Accepted values: low, medium, high, xhigh, max.";
+                    return null;
+
+                case AgentRuntimeEnum.Antigravity:
+                    if (!AntigravityReasoningEfforts.Contains(trimmed))
+                        return $"reasoningEffort '{trimmed}' is not supported for Antigravity captains. Accepted values: low, medium, high, xhigh, max.";
                     return null;
 
                 default:

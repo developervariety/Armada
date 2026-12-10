@@ -415,6 +415,8 @@ namespace Armada.Runtimes
         /// <param name="token">Cancellation token.</param>
         /// <returns>Synthetic process identifier.</returns>
         /// <exception cref="HarborLaunchException">The launch cannot run on a runner or the runner refused it.</exception>
+        /// <exception cref="InvalidOperationException">The launch asks for read-only native tools and this runtime cannot
+        /// express them (<see cref="ReadOnlyNativeToolsRefusal"/>).</exception>
         public async Task<int> StartOnHarborAsync(
             IHarborProcessHost host,
             HarborProcessLaunch launch,
@@ -428,6 +430,8 @@ namespace Armada.Runtimes
             if (launch == null) throw new ArgumentNullException(nameof(launch));
             if (String.IsNullOrEmpty(launch.WorkingDirectory)) throw new ArgumentException("A runner working directory is required.", nameof(launch));
             if (String.IsNullOrEmpty(prompt)) throw new ArgumentNullException(nameof(prompt));
+            if (NativeToolAccess == NativeToolAccessEnum.ReadOnly && !SupportsReadOnlyNativeTools)
+                throw new InvalidOperationException(ReadOnlyNativeToolsRefusal);
 
             ResetFinalReplyCapture(!String.IsNullOrEmpty(launch.LocalFinalMessageFilePath));
 
@@ -436,7 +440,7 @@ namespace Armada.Runtimes
 
             string command = GetCommand();
             List<string> args = BuildArguments(launch.WorkingDirectory, prompt, model, null, captain);
-            args.AddRange(launch.ExtraArguments);
+            AppendLaunchArguments(args, launch.ExtraArguments);
             Dictionary<string, string> environment = HarborLaunchEnvironment.Select(CollectLaunchVariables(model, captain));
             launch.Request = new HarborLaunchRequest
             {
@@ -1422,28 +1426,44 @@ namespace Armada.Runtimes
             }
         }
 
-        private static void AppendIsolationArguments(List<string> arguments, CaptainLaunchIsolationPlan? plan)
+        /// <summary>
+        /// Add launch-plan arguments (isolation, account login, Harbor) to the runtime's own arguments. The default
+        /// appends them. A runtime whose prompt must stay the last argument inserts them before it instead.
+        /// </summary>
+        /// <param name="arguments">The runtime's arguments, modified in place.</param>
+        /// <param name="extraArguments">The launch-plan arguments to add, in order.</param>
+        protected virtual void AppendLaunchArguments(List<string> arguments, IReadOnlyList<string> extraArguments)
+        {
+            if (arguments == null) throw new ArgumentNullException(nameof(arguments));
+            if (extraArguments == null) return;
+            arguments.AddRange(extraArguments);
+        }
+
+        private void AppendIsolationArguments(List<string> arguments, CaptainLaunchIsolationPlan? plan)
         {
             if (plan == null) return;
 
+            List<string> extra = new List<string>();
             for (int i = 0; i < plan.ExtraArguments.Count; i++)
             {
                 string argument = plan.ExtraArguments[i];
                 if (String.Equals(argument, "--strict-mcp-config", StringComparison.Ordinal) &&
-                    arguments.Contains(argument))
+                    (arguments.Contains(argument) || extra.Contains(argument)))
                 {
                     continue;
                 }
 
                 if (String.Equals(argument, "--setting-sources", StringComparison.Ordinal) &&
-                    arguments.Contains(argument))
+                    (arguments.Contains(argument) || extra.Contains(argument)))
                 {
                     if (i + 1 < plan.ExtraArguments.Count) i++;
                     continue;
                 }
 
-                arguments.Add(argument);
+                extra.Add(argument);
             }
+
+            AppendLaunchArguments(arguments, extra);
         }
 
         /// <summary>

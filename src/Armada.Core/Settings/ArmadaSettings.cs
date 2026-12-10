@@ -997,6 +997,16 @@ namespace Armada.Core.Settings
         }
 
         /// <summary>
+        /// Optional API-equivalent usage cost from Weathertop public rate cards. Off by default; when on, only the public
+        /// rate cards are fetched and every cost is computed locally, so no usage leaves the server.
+        /// </summary>
+        public WeathertopSettings Weathertop
+        {
+            get => _Weathertop;
+            set => _Weathertop = value ?? new WeathertopSettings();
+        }
+
+        /// <summary>
         /// Architect captain decomposition settings.
         /// </summary>
         public ArchitectSettings Architect
@@ -1180,6 +1190,7 @@ namespace Armada.Core.Settings
         private List<AdditionalPipelineSettings> _AdditionalPipelines = new List<AdditionalPipelineSettings>();
         private ModelProvidersSettings _ModelProviders = new ModelProvidersSettings();
         private ModelEndpointCredentialSettings _ModelEndpointCredentials = new ModelEndpointCredentialSettings();
+        private WeathertopSettings _Weathertop = new WeathertopSettings();
         private string? _ClaudeCodeEntrypoint = null;
         private ArchitectSettings? _Architect;
         private AutonomousRecoverySettings _AutonomousRecovery = new AutonomousRecoverySettings();
@@ -1500,6 +1511,7 @@ namespace Armada.Core.Settings
             _ModelTier ??= new ModelTierSettings();
             _ModelProviders ??= new ModelProvidersSettings();
             _ModelEndpointCredentials ??= new ModelEndpointCredentialSettings();
+            _Weathertop ??= new WeathertopSettings();
         }
 
         private string ResolveEffectiveSqlitePath()

@@ -156,7 +156,7 @@ namespace Armada.Core.Services
 
         /// <summary>
         /// Add a captain's subscription account login switch to a launch plan: CLAUDE_CONFIG_DIR, CODEX_HOME,
-        /// XDG_DATA_HOME, or CURSOR_API_KEY. The switch is always the account's own home or key, never a scoped
+        /// XDG_DATA_HOME, CURSOR_API_KEY, or Antigravity's <c>--gemini_dir</c> profile flag with its file token store. The switch is always the account's own home or key, never a scoped
         /// directory, so the runtime keeps that account's login and provider profiles. A captain with no account, or an
         /// account with no login binding, leaves the plan unchanged.
         /// </summary>
@@ -178,6 +178,7 @@ namespace Armada.Core.Services
                 throw new CaptainAccountLaunchException(CaptainAccountLaunch.ReasonProviderCaptain, account!.Id);
             foreach (System.Collections.Generic.KeyValuePair<string, string> pair in CaptainAccountLaunch.BuildEnvironment(captain.Runtime, account, readEnvironment))
                 plan.EnvironmentOverrides[pair.Key] = pair.Value;
+            plan.ExtraArguments.AddRange(CaptainAccountLaunch.BuildArguments(captain.Runtime, account));
             return plan;
         }
 

@@ -140,6 +140,8 @@ namespace Armada.Runtimes
                     return new OpenCodeRuntime(_Logging, _OpenCodeConnection, _ModelProviders);
                 case AgentRuntimeEnum.Mux:
                     return new MuxRuntime(_Logging);
+                case AgentRuntimeEnum.Antigravity:
+                    return new AntigravityRuntime(_Logging);
                 case AgentRuntimeEnum.ApiEndpoint:
                     throw new InvalidOperationException("An API-endpoint runtime requires its tenant-owned model endpoint.");
                 case AgentRuntimeEnum.Custom:

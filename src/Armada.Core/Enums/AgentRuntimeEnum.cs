@@ -55,6 +55,12 @@ namespace Armada.Core.Enums
         /// Custom agent runtime.
         /// </summary>
         [EnumMember(Value = "Custom")]
-        Custom
+        Custom,
+
+        /// <summary>
+        /// Google Antigravity CLI (<c>agy</c>).
+        /// </summary>
+        [EnumMember(Value = "Antigravity")]
+        Antigravity
     }
 }

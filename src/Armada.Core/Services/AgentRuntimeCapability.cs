@@ -45,6 +45,7 @@ namespace Armada.Core.Services
                 case AgentRuntimeEnum.Cursor:
                 case AgentRuntimeEnum.OpenCode:
                 case AgentRuntimeEnum.Mux:
+                case AgentRuntimeEnum.Antigravity:
                 case AgentRuntimeEnum.ApiEndpoint:
                 case AgentRuntimeEnum.Custom:
                     return true;

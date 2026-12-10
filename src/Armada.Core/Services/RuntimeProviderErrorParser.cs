@@ -46,6 +46,26 @@ namespace Armada.Core.Services
             @"^Claude AI usage limit reached\|[0-9]{9,11}$",
             RegexOptions.Compiled);
 
+        // agy rejects an unknown --model before any model call with this first line (the model list follows).
+        private static readonly Regex _AntigravityInvalidModel = new Regex(
+            @"^invalid model selection \(--model ""[^""]*"" --effort ""[^""]*""\): model .+ is not recognized as a known model or custom model in settings$",
+            RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        // Whole lines agy prints for a failed sign-in or an exhausted account, each compared to the entire line.
+        private static readonly string[] _AntigravityAuthLines = new string[]
+        {
+            "authentication failed or timed out",
+            "Error: authentication required. Run 'agy' to log in, then retry.",
+            "Authentication required. Please visit the URL to log in:",
+            "Please sign in to view available models. Launch the CLI without arguments to sign in."
+        };
+
+        private static readonly string[] _AntigravityQuotaLines = new string[]
+        {
+            "You have exhausted your quota on this model.",
+            "Usage limit reached"
+        };
+
         #endregion
 
         #region Public-Methods
@@ -112,6 +132,43 @@ namespace Armada.Core.Services
         }
 
         /// <summary>
+        /// Read a failed Antigravity (<c>agy</c>) result. Only a result with status ERROR counts. The first line of its
+        /// error text is compared as a whole line to the messages agy prints for a failed sign-in
+        /// (<c>authentication_error</c>), an exhausted quota (<c>usage_limit_reached</c>) and an unknown model
+        /// (<c>model_not_found</c>); any other text is read for an explicit HTTP status or Google RPC code. Reply text is
+        /// never read.
+        /// </summary>
+        /// <param name="result">The terminal result, or null.</param>
+        /// <returns>Compact provider evidence, or null when the result succeeded or names no known cause.</returns>
+        public static RuntimeProviderError? ParseAntigravityResult(AntigravityResult? result)
+        {
+            if (result == null || !result.IsError) return null;
+            string firstLine = FirstLine(result.Error);
+            if (firstLine.Length == 0) return null;
+            string? errorType = ClassifyAntigravityLine(firstLine);
+            if (errorType != null) return new RuntimeProviderError { ErrorType = errorType };
+            return ParseStatusCue(firstLine);
+        }
+
+        /// <summary>
+        /// Read one Antigravity (<c>agy</c>) stderr line. The line, without the <c>error: </c> prefix agy adds, is compared
+        /// as a whole to the sign-in, quota and unknown-model messages of <see cref="ParseAntigravityResult"/>; otherwise it
+        /// is read for an explicit HTTP status or Google RPC code like any CLI stderr line.
+        /// </summary>
+        /// <param name="line">One raw stderr line.</param>
+        /// <returns>Compact provider evidence, or null when the line carries no recognizable provider cue.</returns>
+        public static RuntimeProviderError? ParseAntigravityStderrLine(string? line)
+        {
+            if (String.IsNullOrWhiteSpace(line)) return null;
+            string text = line.Trim();
+            if (text.StartsWith("error: ", StringComparison.Ordinal)) text = text.Substring("error: ".Length).Trim();
+            if (text.StartsWith("Error: Please sign in", StringComparison.Ordinal)) text = text.Substring("Error: ".Length).Trim();
+            string? errorType = ClassifyAntigravityLine(text);
+            if (errorType != null) return new RuntimeProviderError { ErrorType = errorType };
+            return ParseStatusCue(line);
+        }
+
+        /// <summary>
         /// Give an open-model server's error message a machine error type. Ollama, vLLM, LM Studio, llama.cpp and
         /// LiteLLM report most failures as a plain message with no error code; only the provider error text is
         /// passed in, never mission output.
@@ -172,6 +229,24 @@ namespace Armada.Core.Services
         #endregion
 
         #region Private-Methods
+
+        private static string? ClassifyAntigravityLine(string line)
+        {
+            foreach (string auth in _AntigravityAuthLines)
+                if (String.Equals(line, auth, StringComparison.Ordinal)) return "authentication_error";
+            foreach (string quota in _AntigravityQuotaLines)
+                if (String.Equals(line, quota, StringComparison.Ordinal)) return "usage_limit_reached";
+            if (_AntigravityInvalidModel.IsMatch(line)) return "model_not_found";
+            return null;
+        }
+
+        private static string FirstLine(string? text)
+        {
+            if (String.IsNullOrWhiteSpace(text)) return String.Empty;
+            string trimmed = text.Trim();
+            int newline = trimmed.IndexOfAny(new char[] { '\r', '\n' });
+            return (newline < 0 ? trimmed : trimmed.Substring(0, newline)).Trim();
+        }
 
         // Failure signatures only an open-model server or its proxy prints. Each is specific enough to read from a
         // line with no status cue.

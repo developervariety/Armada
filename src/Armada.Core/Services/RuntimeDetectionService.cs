@@ -12,7 +12,7 @@ namespace Armada.Core.Services
 
         /// <summary>
         /// Detect the first available agent runtime on the system PATH.
-        /// Checks in order: claude, codex, gemini, cursor-agent, mux.
+        /// Checks in order: claude, codex, gemini, cursor-agent, mux, agy.
         /// </summary>
         /// <returns>The detected runtime type, or null if none found.</returns>
         public static AgentRuntimeEnum? DetectDefaultRuntime()
@@ -22,6 +22,7 @@ namespace Armada.Core.Services
             if (IsCommandAvailable("gemini")) return AgentRuntimeEnum.Gemini;
             if (IsCommandAvailable("cursor-agent")) return AgentRuntimeEnum.Cursor;
             if (IsCommandAvailable("mux")) return AgentRuntimeEnum.Mux;
+            if (IsCommandAvailable("agy")) return AgentRuntimeEnum.Antigravity;
             return null;
         }
 
@@ -37,6 +38,7 @@ namespace Armada.Core.Services
             if (IsCommandAvailable("gemini")) runtimes.Add(AgentRuntimeEnum.Gemini);
             if (IsCommandAvailable("cursor-agent")) runtimes.Add(AgentRuntimeEnum.Cursor);
             if (IsCommandAvailable("mux")) runtimes.Add(AgentRuntimeEnum.Mux);
+            if (IsCommandAvailable("agy")) runtimes.Add(AgentRuntimeEnum.Antigravity);
             return runtimes;
         }
 
@@ -78,6 +80,7 @@ namespace Armada.Core.Services
                 AgentRuntimeEnum.Cursor => "See https://docs.cursor.com/cli",
                 AgentRuntimeEnum.OpenCode => "npm install -g opencode-ai",
                 AgentRuntimeEnum.Mux => "Install mux and ensure the `mux` command is on PATH",
+                AgentRuntimeEnum.Antigravity => "Install the Antigravity CLI and ensure the `agy` command is on PATH",
                 _ => "(see runtime documentation)"
             };
         }
