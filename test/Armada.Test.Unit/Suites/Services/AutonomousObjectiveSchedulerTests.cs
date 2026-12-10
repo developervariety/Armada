@@ -1640,7 +1640,7 @@ namespace Armada.Test.Unit.Suites.Services
                     "The scheduler must not add autonomous work on top of an operator's voyage.");
             }).ConfigureAwait(false);
 
-            await RunTest("Active voyage count holds only Open and InProgress voyages and refreshes while paused", async () =>
+            await RunTest("Active voyage count holds only Building, Open and InProgress voyages and refreshes while paused", async () =>
             {
                 using TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false);
 
@@ -1683,8 +1683,8 @@ namespace Armada.Test.Unit.Suites.Services
                 try
                 {
                     await scheduler.SweepAsync().ConfigureAwait(false);
-                    AssertEqual(2, scheduler.ActiveDispatchedCount,
-                        "Only the Open and the InProgress voyage are active; Complete, Failed and Cancelled voyages must not count.");
+                    AssertEqual(3, scheduler.ActiveDispatchedCount,
+                        "Only the Building, Open and InProgress voyages are active; Complete, Failed and Cancelled voyages must not count.");
 
                     Voyage ending = voyages[VoyageStatusEnum.Open];
                     ending.Status = VoyageStatusEnum.Complete;
@@ -1699,7 +1699,7 @@ namespace Armada.Test.Unit.Suites.Services
 
                     AssertEqual("paused", scheduler.LastSkipReason ?? "(null)",
                         "The refill sweep must run and skip as paused.");
-                    AssertEqual(1, scheduler.ActiveDispatchedCount,
+                    AssertEqual(2, scheduler.ActiveDispatchedCount,
                         "A paused sweep must report the active voyages of this tick, not the count from the last unpaused sweep.");
                 }
                 finally
