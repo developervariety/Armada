@@ -186,6 +186,23 @@ namespace Armada.Test.Unit.Suites.Services
                         "Completed cross-voyage dependency must not hide the real blocker.");
                 }
             }).ConfigureAwait(false);
+
+            await RunTest("LaunchFailing pending stage explains provisioning backoff instead of ready default", async () =>
+            {
+                Voyage voyage = new Voyage("Launch failing voyage") { Status = VoyageStatusEnum.Open };
+                Mission stage = Stage("Worker", 1, MissionStatusEnum.Pending);
+                stage.AssignmentState = MissionAssignmentStateEnum.LaunchFailing;
+                stage.AssignmentHoldReason = "dock creation failed; backoff 60s";
+
+                VoyageBlockerReport report = Explain(voyage, new List<Mission> { stage }, new List<CheckRun>(), null, new List<DispatchHoldSnapshot>());
+                AssertEqual(1, report.Blockers.Count);
+                AssertEqual(VoyageBlockerReasonEnum.WaitingForCapacity, report.Blockers[0].Reason);
+                AssertEqual(VoyageBlockerOwnerEnum.Admiral, report.Blockers[0].Owner);
+                AssertEqual(VoyageBlockerActionEnum.Wait, report.Blockers[0].NextAction);
+                AssertContains("failing and backing off", report.Blockers[0].Detail);
+                AssertContains("dock creation failed; backoff 60s", report.Blockers[0].Detail);
+                await Task.CompletedTask.ConfigureAwait(false);
+            }).ConfigureAwait(false);
         }
 
         #endregion

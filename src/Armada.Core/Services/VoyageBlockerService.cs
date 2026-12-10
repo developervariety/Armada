@@ -340,6 +340,10 @@ namespace Armada.Core.Services
                     Set(blocker, VoyageBlockerReasonEnum.Running, since, VoyageBlockerOwnerEnum.Admiral, mission.CaptainId,
                         VoyageBlockerActionEnum.Wait, "The stage's dock is being provisioned" + hold + ".");
                     return;
+                case MissionAssignmentStateEnum.LaunchFailing:
+                    Set(blocker, VoyageBlockerReasonEnum.WaitingForCapacity, since, VoyageBlockerOwnerEnum.Admiral, mission.AssignmentHoldEntityId,
+                        VoyageBlockerActionEnum.Wait, "The stage's launch or dock provisioning is failing and backing off" + hold + ".");
+                    return;
                 case MissionAssignmentStateEnum.WaitingForVesselMutex:
                 case MissionAssignmentStateEnum.WaitingForIdleCaptain:
                 case MissionAssignmentStateEnum.WaitingForResourcePressure:
