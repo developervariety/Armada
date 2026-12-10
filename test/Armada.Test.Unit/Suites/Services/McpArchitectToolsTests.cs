@@ -6,6 +6,8 @@ namespace Armada.Test.Unit.Suites.Services
     using System.Text.Json;
     using System.Threading;
     using System.Threading.Tasks;
+    using SyslogLogging;
+    using Armada.Core;
     using Armada.Core.Database;
     using Armada.Core.Database.Interfaces;
     using Armada.Core.Enums;
@@ -16,6 +18,7 @@ namespace Armada.Test.Unit.Suites.Services
     using Armada.Server.Mcp.Tools;
     using Armada.Test.Common;
     using Armada.Test.Unit.TestHelpers;
+    using TestResourcePressure = global::Test.Shared.Infrastructure.TestResourcePressure;
 
     /// <summary>
     /// Tests for McpArchitectTools: armada_decompose_plan and armada_parse_architect_output.
@@ -505,6 +508,104 @@ namespace Armada.Test.Unit.Suites.Services
                     {
                         if (File.Exists(specFile)) File.Delete(specFile);
                         if (File.Exists(claudeFile)) File.Delete(claudeFile);
+                    }
+                }
+            });
+
+            await RunTest("DecomposePlan_HeldVessel_RefusedByNameBeforeAnyVoyage_OtherVesselDispatches", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Vessel held = await testDb.Driver.Vessels.CreateAsync(new Vessel("arch-held", "https://github.com/test/held.git")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId
+                    }).ConfigureAwait(false);
+                    Vessel other = await testDb.Driver.Vessels.CreateAsync(new Vessel("arch-other", "https://github.com/test/other.git")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId
+                    }).ConfigureAwait(false);
+                    string specFile = Path.GetTempFileName();
+                    string claudeFile = Path.GetTempFileName();
+                    string root = Path.Combine(Path.GetTempPath(), "armada_arch_hold_" + Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        File.WriteAllText(specFile, "# Test Spec");
+                        File.WriteAllText(claudeFile, "# Project CLAUDE.md");
+
+                        string? origEnv = Environment.GetEnvironmentVariable("ARMADA_PROJECT_CLAUDE_MD");
+                        Environment.SetEnvironmentVariable("ARMADA_PROJECT_CLAUDE_MD", claudeFile);
+                        try
+                        {
+                            LoggingModule logging = new LoggingModule();
+                            logging.Settings.EnableConsole = false;
+                            ArmadaSettings settings = new ArmadaSettings
+                            {
+                                DataDirectory = root,
+                                DatabasePath = Path.Combine(root, "unused.db"),
+                                LogDirectory = Path.Combine(root, "logs"),
+                                DocksDirectory = Path.Combine(root, "docks"),
+                                ReposDirectory = Path.Combine(root, "repos")
+                            };
+                            settings.AutonomousObjectiveScheduler.MaxConcurrentVoyages = 10;
+                            settings.InitializeDirectories();
+                            StubGitService git = new StubGitService();
+                            DockService docks = new DockService(logging, testDb.Driver, settings, git);
+                            CaptainService captains = new CaptainService(logging, testDb.Driver, settings, git, docks);
+                            MissionService missions = new MissionService(logging, testDb.Driver, settings, docks, captains,
+                                resourcePressureAdmission: TestResourcePressure.Unconstrained(settings));
+                            DispatchHold hold = new DispatchHold();
+                            AdmiralService admiral = new AdmiralService(logging, testDb.Driver, settings, captains, missions,
+                                new VoyageService(logging, testDb.Driver), docks, null, null, null, null, git, hold);
+                            await hold.EngageVesselAsync(held.Id, "consumer gap open", "session-hold").ConfigureAwait(false);
+
+                            Func<JsonElement?, Task<object>>? decomposeHandler = null;
+                            McpArchitectTools.Register(
+                                (name, _, _, handler) => { if (name == "armada_decompose_plan") decomposeHandler = handler; },
+                                testDb.Driver,
+                                new ArchitectOutputParser(),
+                                admiral);
+                            AssertNotNull(decomposeHandler);
+
+                            object refused = await decomposeHandler!(JsonSerializer.SerializeToElement(new
+                            {
+                                specPath = specFile,
+                                vesselId = held.Id,
+                                codeContextMode = "off"
+                            })).ConfigureAwait(false);
+                            string refusedJson = JsonSerializer.Serialize(refused);
+                            AssertContains(DispatchHoldActiveException.VesselReasonCode, refusedJson, "the held vessel is refused by the named vessel hold");
+                            AssertContains("consumer gap open", refusedJson, "the refusal carries the hold reason");
+                            AssertEqual(0, (await testDb.Driver.Voyages.EnumerateAsync().ConfigureAwait(false)).Count,
+                                "the refusal writes no voyage row: " + refusedJson);
+                            AssertEqual(0, (await testDb.Driver.Missions.EnumerateAsync().ConfigureAwait(false)).Count,
+                                "the refusal writes no mission: " + refusedJson);
+
+                            object admitted = await decomposeHandler!(JsonSerializer.SerializeToElement(new
+                            {
+                                specPath = specFile,
+                                vesselId = other.Id,
+                                codeContextMode = "off"
+                            })).ConfigureAwait(false);
+                            string admittedJson = JsonSerializer.Serialize(admitted);
+                            AssertFalse(admittedJson.Contains("hold_active", StringComparison.Ordinal), "another vessel is not refused: " + admittedJson);
+                            AssertContains("voyageId", admittedJson, "another vessel dispatches its Architect voyage: " + admittedJson);
+                            AssertEqual(1, (await testDb.Driver.Voyages.EnumerateAsync().ConfigureAwait(false)).Count, "one voyage for the other vessel");
+                        }
+                        finally
+                        {
+                            if (origEnv == null)
+                                Environment.SetEnvironmentVariable("ARMADA_PROJECT_CLAUDE_MD", null);
+                            else
+                                Environment.SetEnvironmentVariable("ARMADA_PROJECT_CLAUDE_MD", origEnv);
+                        }
+                    }
+                    finally
+                    {
+                        if (File.Exists(specFile)) File.Delete(specFile);
+                        if (File.Exists(claudeFile)) File.Delete(claudeFile);
+                        if (Directory.Exists(root)) Directory.Delete(root, true);
                     }
                 }
             });

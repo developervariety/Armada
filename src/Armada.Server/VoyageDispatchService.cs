@@ -80,12 +80,6 @@ namespace Armada.Server
         #region Public-Methods
 
         /// <summary>
-        /// Dispatch a voyage using the shared REST and MCP orchestration path.
-        /// </summary>
-        /// <param name="request">Dispatch request.</param>
-        /// <param name="token">Cancellation token.</param>
-        /// <returns>Dispatch result.</returns>
-        /// <summary>
         /// Run every cheap, deterministic precondition a dispatch must satisfy and return the failing
         /// result, or null when the request is dispatchable. Callers that hand dispatch to a background
         /// job call this FIRST so a bad request still fails fast and specifically, instead of being
@@ -104,8 +98,9 @@ namespace Armada.Server
 
             // The hold refuses at submission, before anything is accepted. The MCP dispatch runs these
             // preconditions synchronously and only then accepts a background job, so a job is never
-            // accepted into a queue that the restart the hold announces would erase.
-            VoyageDispatchResult? held = HoldRefusalResult();
+            // accepted into a queue that the restart the hold announces would erase. The fleet-wide
+            // hold and a hold on the request's vessel refuse the same way.
+            VoyageDispatchResult? held = HoldRefusalResult(request.VesselId);
             if (held != null) return held;
 
             try
@@ -345,6 +340,12 @@ namespace Armada.Server
             return null;
         }
 
+        /// <summary>
+        /// Dispatch a voyage using the shared REST and MCP orchestration path.
+        /// </summary>
+        /// <param name="request">Dispatch request.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>Dispatch result.</returns>
         public async Task<VoyageDispatchResult> DispatchAsync(SharedVoyageDispatchRequest request, CancellationToken token = default)
         {
             if (request == null) throw new ArgumentNullException(nameof(request));
@@ -383,7 +384,7 @@ namespace Armada.Server
             // The admiral's own hold rule, checked again before admission and before either creation path:
             // a background job can start after a hold was engaged. The alias path creates its voyage row
             // directly, so waiting for the admiral would leave an empty voyage behind.
-            VoyageDispatchResult? heldAtStart = HoldRefusalResult();
+            VoyageDispatchResult? heldAtStart = HoldRefusalResult(vesselId);
             if (heldAtStart != null) return heldAtStart;
             LogDispatchInfo("dispatch step preconditions_ok elapsedMs=" + dispatchWatch.ElapsedMilliseconds);
 
@@ -433,7 +434,14 @@ namespace Armada.Server
                 VesselId = vesselId
             });
 
-            List<SelectedPlaybook> mergedPlaybooks = PlaybookMerge.MergeWithVesselDefaults(dispatchVessel.GetDefaultPlaybooks(), callerPlaybooks);
+            // A linked objective's suggested playbooks reach its voyage whichever route admits it, as the
+            // autonomous scheduler delivers them: vessel defaults first, then the objective's suggestions, then
+            // the caller's own selections. A playbook named twice is delivered once, and the caller's delivery
+            // mode wins on a collision.
+            List<SelectedPlaybook> withObjective = PlaybookMerge.MergeWithVesselDefaults(
+                dispatchVessel.GetDefaultPlaybooks(),
+                dispatchObjective?.SuggestedPlaybooks ?? new List<SelectedPlaybook>());
+            List<SelectedPlaybook> mergedPlaybooks = PlaybookMerge.MergeWithVesselDefaults(withObjective, callerPlaybooks);
 
             string? requestedPipelineId = NormalizeEmpty(request.PipelineId);
             string? requestedPipelineName = NormalizeEmpty(request.Pipeline);
@@ -1342,9 +1350,11 @@ namespace Armada.Server
             });
         }
 
-        private VoyageDispatchResult? HoldRefusalResult()
+        private VoyageDispatchResult? HoldRefusalResult(string? vesselId)
         {
-            DispatchHoldSnapshot? hold = _Admiral.DispatchHold?.Snapshot();
+            DispatchHold? dispatchHold = _Admiral.DispatchHold;
+            if (dispatchHold == null) return null;
+            DispatchHoldSnapshot? hold = dispatchHold.Snapshot() ?? dispatchHold.VesselSnapshot(vesselId);
             return hold == null ? null : VoyageDispatchResult.Conflict(DispatchHoldRefusal.From(hold));
         }
 
@@ -1395,6 +1405,11 @@ namespace Armada.Server
             PipelineStageSkipResult skipResult = PipelineStageSkip.Apply(resolvedPipeline, stageSkip);
             Pipeline? pipeline = skipResult.Pipeline;
             bool isMultiStage = AdmiralService.UsesPipelineStages(pipeline);
+
+            // This path writes its voyage row itself, before the admiral sees the first mission, so it applies
+            // the admiral's hold rule first: a hold engaged after the dispatch's own check refuses here, before
+            // any row exists, instead of leaving a cancelled empty voyage behind.
+            _Admiral.DispatchHold?.ThrowIfActive(vesselId);
 
             Voyage voyage = AdmiralService.NewDispatchVoyage(title, description, vessel, captainOverrides);
             voyage.IsEvaluation = isEvaluation;
@@ -1539,7 +1554,7 @@ namespace Armada.Server
                 await _Database.Voyages.UpdateAsync(voyage).ConfigureAwait(false);
                 await PipelineStageSkip.EmitSkippedEventsAsync(_Database, _Logging, voyage, skipResult, stageSkip).ConfigureAwait(false);
                 await VoyagePipelineRecord.RecordAsync(_Database, _Logging, voyage, resolvedPipeline).ConfigureAwait(false);
-                await VoyageDispatchedEvent.EmitAsync(_Database, _Logging, voyage, vesselId, sortedMissions.Count).ConfigureAwait(false);
+                await VoyageDispatchedEvent.EmitAsync(_Database, _Logging, voyage, vesselId, sortedMissions.Count, skipResult.SkippedStages.Count).ConfigureAwait(false);
 
                 return voyage;
             }

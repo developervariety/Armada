@@ -175,6 +175,7 @@ namespace Armada.Test.Unit.Suites.Services
             await RunSharedHoldTestAsync();
             await RunEntryPointComparisonTestAsync();
             await RunVesselHoldTestsAsync();
+            await RunVesselHoldEntryPointTestAsync();
         }
 
         private async Task RunSharedHoldTestAsync()
@@ -562,6 +563,221 @@ namespace Armada.Test.Unit.Suites.Services
                     await orchestrator.SweepAsync();
                     List<Mission> rescues = (await testDb.Driver.Missions.EnumerateByVesselAsync(heldRescue.Id)).Where(m => m.ParentMissionId == failed.Id).ToList();
                     AssertEqual(1, rescues.Count, "the deferred rescue is dispatched on the first sweep after its vessel's hold clears");
+                }
+            });
+        }
+
+        private async Task RunVesselHoldEntryPointTestAsync()
+        {
+            await RunTest("A vessel hold refuses voyage dispatch and mission create at every entry point by name before anything is written, and the same call for another vessel is admitted", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())
+                {
+                    LoggingModule logging = new LoggingModule();
+                    logging.Settings.EnableConsole = false;
+                    DispatchHold hold = new DispatchHold();
+                    AdmiralService admiral = BuildAdmiral(testDb, logging, hold, 100);
+                    AuthContext operatorCaller = McpTestCaller.Operator;
+                    ObjectiveService objectives = new ObjectiveService(testDb.Driver);
+
+                    async Task<Vessel> VesselAsync(string name)
+                    {
+                        Vessel created = await testDb.Driver.Vessels.CreateAsync(new Vessel
+                        {
+                            TenantId = Constants.DefaultTenantId,
+                            UserId = Constants.DefaultUserId,
+                            Name = name,
+                            RepoUrl = "https://git.example.com/" + name + ".git",
+                            DefaultBranch = "main"
+                        });
+                        await TestDatabaseHelper.SeedEligibleDispatchCaptainAsync(testDb, created, "Worker", "TestEngineer", "Judge", "Linter").ConfigureAwait(false);
+                        return created;
+                    }
+
+                    Vessel held = await VesselAsync("vh-ep-held");
+                    await hold.EngageVesselAsync(held.Id, "consumer gap open", "session-hold");
+
+                    LongRunningJobService jobs = new LongRunningJobService();
+                    Func<JsonElement?, Task<object>>? mcpDispatch = null;
+                    McpVoyageTools.Register(
+                        (name, _, _, handler) => { if (name == "armada_dispatch") mcpDispatch = McpTestCaller.Wrap(handler); },
+                        testDb.Driver, admiral, null, null, logging, null, objectives, jobs);
+                    AssertNotNull(mcpDispatch, "armada_dispatch must be registered");
+                    Func<JsonElement?, Task<object>>? mcpCreateMission = null;
+                    McpMissionTools.Register(
+                        (name, _, _, handler) => { if (name == "armada_create_mission") mcpCreateMission = McpTestCaller.Wrap(handler); },
+                        testDb.Driver, admiral, null, null);
+                    AssertNotNull(mcpCreateMission, "armada_create_mission must be registered");
+                    WebSocketCommandHandler ws = new WebSocketCommandHandler(admiral, testDb.Driver, null!, null, null, null,
+                        new JsonSerializerOptions { PropertyNameCaseInsensitive = true }, _ => { }, _ => { });
+                    VoyageDispatchService service = new VoyageDispatchService(testDb.Driver, admiral, logging, null, objectives);
+
+                    SharedVoyageDispatchRequest Request(Vessel vessel, bool aliased)
+                    {
+                        return new SharedVoyageDispatchRequest
+                        {
+                            Title = "vessel hold " + vessel.Name,
+                            VesselId = vessel.Id,
+                            CodeContextMode = "off",
+                            ObjectiveAuthContext = operatorCaller,
+                            Missions = aliased
+                                ? new List<MissionDescription>
+                                {
+                                    new MissionDescription("second", "d2") { Alias = "B", DependsOnMissionAlias = "A" },
+                                    new MissionDescription("first", "d1") { Alias = "A" }
+                                }
+                                : new List<MissionDescription> { new MissionDescription("only", "d") }
+                        };
+                    }
+
+                    async Task<string> McpDispatchAsync(Vessel vessel, bool aliased)
+                    {
+                        object[] missions = aliased
+                            ? new object[]
+                            {
+                                new { title = "second", description = "d2", alias = "B", dependsOnMissionAlias = "A" },
+                                new { title = "first", description = "d1", alias = "A" }
+                            }
+                            : new object[] { new { title = "only", description = "d" } };
+                        object result = await mcpDispatch!(JsonSerializer.SerializeToElement(new
+                        {
+                            title = "vessel hold mcp " + vessel.Name,
+                            vesselId = vessel.Id,
+                            codeContextMode = "off",
+                            missions = missions
+                        }));
+                        string json = JsonSerializer.Serialize(result);
+                        LongRunningJob? accepted = JsonSerializer.Deserialize<LongRunningJob>(json);
+                        if (accepted == null || String.IsNullOrEmpty(accepted.JobId)) return json;
+
+                        // An accepted job: follow it to its end so the outcome counts what it created.
+                        DateTime deadline = DateTime.UtcNow.AddSeconds(20);
+                        while (DateTime.UtcNow < deadline)
+                        {
+                            if (jobs.TryGetStatus(accepted.JobId, out LongRunningJob? status) && status != null
+                                && status.Status != LongRunningJobStatusEnum.Accepted && status.Status != LongRunningJobStatusEnum.Running)
+                                return json + " -> " + status.Status + " " + status.FailureMessage + " " + JsonSerializer.Serialize(status.Result);
+                            await Task.Delay(25);
+                        }
+                        return json + " -> still unfinished after 20 s";
+                    }
+
+                    async Task<string> WsAsync(string action, object data)
+                    {
+                        string raw = JsonSerializer.Serialize(new { Route = "command", action = action, data = data });
+                        object result = await ws.HandleCommandAsync(action, new WebSocketCommand { Action = action }, raw, operatorCaller);
+                        return JsonSerializer.Serialize(result);
+                    }
+
+                    using (VoyageRouteHost voyageRest = VoyageRouteHost.Start(testDb, admiral, objectives, logging, operatorCaller))
+                    using (MissionRouteHost missionRest = MissionRouteHost.Start(testDb, admiral, logging, operatorCaller))
+                    {
+                        async Task<string> PostAsync(HttpClient client, string path, object body)
+                        {
+                            using (StringContent content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"))
+                            using (HttpResponseMessage response = await client.PostAsync(path, content))
+                            {
+                                return "HTTP " + (int)response.StatusCode + " " + await response.Content.ReadAsStringAsync();
+                            }
+                        }
+
+                        List<KeyValuePair<string, Func<Vessel, Task<string>>>> entryPoints = new List<KeyValuePair<string, Func<Vessel, Task<string>>>>
+                        {
+                            new KeyValuePair<string, Func<Vessel, Task<string>>>("VoyageDispatchService preconditions", async vessel =>
+                            {
+                                VoyageDispatchResult? refused = await service.ValidatePreconditionsAsync(Request(vessel, false));
+                                return refused == null ? "admitted" : JsonSerializer.Serialize(refused.Value);
+                            }),
+                            new KeyValuePair<string, Func<Vessel, Task<string>>>("VoyageDispatchService dispatch", async vessel =>
+                                JsonSerializer.Serialize((await service.DispatchAsync(Request(vessel, false))).Value)),
+                            new KeyValuePair<string, Func<Vessel, Task<string>>>("VoyageDispatchService alias dispatch", async vessel =>
+                                JsonSerializer.Serialize((await service.DispatchAsync(Request(vessel, true))).Value)),
+                            new KeyValuePair<string, Func<Vessel, Task<string>>>("mcp armada_dispatch", vessel => McpDispatchAsync(vessel, false)),
+                            new KeyValuePair<string, Func<Vessel, Task<string>>>("mcp armada_dispatch alias-ordered", vessel => McpDispatchAsync(vessel, true)),
+                            new KeyValuePair<string, Func<Vessel, Task<string>>>("rest POST /api/v1/voyages", vessel => PostAsync(voyageRest.Client, "api/v1/voyages", new
+                            {
+                                Title = "vessel hold rest",
+                                VesselId = vessel.Id,
+                                CodeContextMode = "off",
+                                Missions = new[] { new { Title = "only", Description = "d" } }
+                            })),
+                            new KeyValuePair<string, Func<Vessel, Task<string>>>("websocket create_voyage", vessel => WsAsync("create_voyage", new
+                            {
+                                Title = "vessel hold ws",
+                                VesselId = vessel.Id,
+                                CodeContextMode = "off",
+                                Missions = new[] { new { Title = "only", Description = "d" } }
+                            })),
+                            new KeyValuePair<string, Func<Vessel, Task<string>>>("rest POST /api/v1/missions", vessel => PostAsync(missionRest.Client, "api/v1/missions", new
+                            {
+                                Title = "vessel hold rest mission",
+                                Description = "d",
+                                VesselId = vessel.Id
+                            })),
+                            new KeyValuePair<string, Func<Vessel, Task<string>>>("mcp armada_create_mission", async vessel => JsonSerializer.Serialize(
+                                await mcpCreateMission!(JsonSerializer.SerializeToElement(new { title = "vessel hold mcp mission", description = "d", vesselId = vessel.Id })))),
+                            new KeyValuePair<string, Func<Vessel, Task<string>>>("websocket create_mission", vessel => WsAsync("create_mission", new
+                            {
+                                Title = "vessel hold ws mission",
+                                Description = "d",
+                                VesselId = vessel.Id
+                            }))
+                        };
+
+                        async Task<EntryPointOutcome> MeasureAsync(string entryPoint, Vessel vessel, Func<Vessel, Task<string>> call)
+                        {
+                            int voyagesBefore = (await testDb.Driver.Voyages.EnumerateAsync()).Count;
+                            int missionsBefore = (await testDb.Driver.Missions.EnumerateAsync()).Count;
+                            string detail;
+                            try
+                            {
+                                detail = await call(vessel);
+                            }
+                            catch (Exception ex)
+                            {
+                                detail = "threw " + ex.GetType().Name + ": " + ex.Message;
+                            }
+                            return new EntryPointOutcome
+                            {
+                                EntryPoint = entryPoint,
+                                Refused = detail.Contains(DispatchHoldActiveException.VesselReasonCode, StringComparison.Ordinal),
+                                NamesHold = detail.Contains("consumer gap open", StringComparison.Ordinal),
+                                NamesHolder = detail.Contains("session-hold", StringComparison.Ordinal),
+                                AcceptedJob = detail.Contains("\"JobId\"", StringComparison.Ordinal),
+                                VoyagesCreated = (await testDb.Driver.Voyages.EnumerateAsync()).Count - voyagesBefore,
+                                MissionsCreated = (await testDb.Driver.Missions.EnumerateAsync()).Count - missionsBefore,
+                                Detail = detail.Length > 400 ? detail.Substring(0, 400) : detail
+                            };
+                        }
+
+                        int index = 0;
+                        foreach (KeyValuePair<string, Func<Vessel, Task<string>>> entryPoint in entryPoints)
+                        {
+                            index++;
+                            EntryPointOutcome refused = await MeasureAsync(entryPoint.Key, held, entryPoint.Value);
+                            AssertTrue(refused.Refused && refused.NamesHold && refused.NamesHolder,
+                                entryPoint.Key + " refuses the held vessel with the named vessel hold: " + refused.Signature + " :: " + refused.Detail);
+                            AssertFalse(refused.AcceptedJob, entryPoint.Key + " accepts no job for the held vessel: " + refused.Detail);
+                            AssertEqual(0, refused.VoyagesCreated, entryPoint.Key + " writes no voyage row for the held vessel: " + refused.Detail);
+                            AssertEqual(0, refused.MissionsCreated, entryPoint.Key + " writes no mission for the held vessel: " + refused.Detail);
+
+                            // A vessel of its own per entry point, so a per-vessel ceiling is never what admits or refuses it.
+                            Vessel other = await VesselAsync("vh-ep-other-" + index);
+                            EntryPointOutcome admitted = await MeasureAsync(entryPoint.Key, other, entryPoint.Value);
+                            AssertFalse(admitted.Detail.Contains("hold_active", StringComparison.Ordinal),
+                                entryPoint.Key + " is not refused for another vessel: " + admitted.Detail);
+                            if (index == 1)
+                                AssertEqual("admitted", admitted.Detail, "the preconditions admit another vessel");
+                            else
+                                AssertTrue(admitted.VoyagesCreated >= 1 || admitted.MissionsCreated >= 1,
+                                    entryPoint.Key + " creates its work for another vessel: " + admitted.Signature + " :: " + admitted.Detail);
+                        }
+
+                        AssertEqual(10, index, "every voyage dispatch and mission create entry point is measured");
+                        List<Voyage> heldVoyages = (await testDb.Driver.Voyages.EnumerateAsync())
+                            .Where(voyage => voyage.Title.Contains("vh-ep-held", StringComparison.Ordinal)).ToList();
+                        AssertEqual(0, heldVoyages.Count, "no voyage row, cancelled or not, names the held vessel");
+                    }
                 }
             });
         }
@@ -970,6 +1186,87 @@ namespace Armada.Test.Unit.Suites.Services
                 _Cancellation.Cancel();
                 try { _Server.Stop(); }
                 catch (Exception exception) { Console.WriteLine("Voyage route test server stop failed: " + exception.Message); }
+                _Server.Dispose();
+                _Cancellation.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// Serves the real mission routes on a loopback port over a real admiral, authenticating every request as one caller.
+        /// </summary>
+        private sealed class MissionRouteHost : IDisposable
+        {
+            private readonly Webserver _Server;
+            private readonly CancellationTokenSource _Cancellation;
+
+            public HttpClient Client { get; }
+
+            private MissionRouteHost(Webserver server, CancellationTokenSource cancellation, HttpClient client)
+            {
+                _Server = server;
+                _Cancellation = cancellation;
+                Client = client;
+            }
+
+            public static MissionRouteHost Start(TestDatabase database, AdmiralService admiral, LoggingModule logging, AuthContext caller)
+            {
+                int port;
+                using (TcpListener listener = new TcpListener(IPAddress.Loopback, 0))
+                {
+                    listener.Start();
+                    port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                    listener.Stop();
+                }
+
+                ArmadaSettings settings = new ArmadaSettings();
+                StubGitService git = new StubGitService();
+                DockService docks = new DockService(logging, database.Driver, settings, git);
+                CaptainService captains = new CaptainService(logging, database.Driver, settings, git, docks);
+                MissionService missionService = new MissionService(logging, database.Driver, settings, docks, captains,
+                    resourcePressureAdmission: TestResourcePressure.Unconstrained(settings));
+                WorkflowProfileService workflowProfiles = new WorkflowProfileService(database.Driver, logging);
+                VesselReadinessService readiness = new VesselReadinessService(database.Driver, workflowProfiles, logging);
+                CheckRunService checkRuns = new CheckRunService(database.Driver, workflowProfiles, readiness, logging);
+                DeploymentEnvironmentService environments = new DeploymentEnvironmentService(database.Driver, workflowProfiles, logging);
+                DeploymentService deployments = new DeploymentService(database.Driver, workflowProfiles, environments, checkRuns, logging);
+                GitHubIntegrationService gitHub = new GitHubIntegrationService(
+                    database.Driver, new ObjectiveService(database.Driver), checkRuns, deployments, settings, logging);
+                Func<string, string, string?, string?, string?, string?, string?, string?, Task> emitEvent =
+                    (_, _, _, _, _, _, _, _) => Task.CompletedTask;
+                MissionStatusTransitionService transitions = new MissionStatusTransitionService(
+                    database.Driver, admiral, missionService, git,
+                    (_, _) => Task.FromResult(false),
+                    (_, _) => Task.CompletedTask,
+                    emitEvent, logging);
+
+                WebserverSettings webserverSettings = new WebserverSettings();
+                webserverSettings.Hostname = "127.0.0.1";
+                webserverSettings.Port = port;
+                Webserver server = new Webserver(webserverSettings, async (HttpContextBase ctx) =>
+                {
+                    ctx.Response.StatusCode = 404;
+                    await ctx.Response.Send().ConfigureAwait(false);
+                });
+
+                MissionRoutes routes = new MissionRoutes(
+                    database.Driver, admiral, missionService, settings, git,
+                    new LandingService(logging, database.Driver, settings, git),
+                    new LandingPreviewService(database.Driver, logging, settings),
+                    gitHub, emitEvent, null, logging, new JsonSerializerOptions(JsonSerializerDefaults.Web), transitions);
+                routes.Register(server, ctx => Task.FromResult(caller), new AuthorizationService());
+
+                CancellationTokenSource cancellation = new CancellationTokenSource();
+                server.Start(cancellation.Token);
+                HttpClient client = new HttpClient { BaseAddress = new Uri("http://127.0.0.1:" + port + "/"), Timeout = TimeSpan.FromSeconds(30) };
+                return new MissionRouteHost(server, cancellation, client);
+            }
+
+            public void Dispose()
+            {
+                Client.Dispose();
+                _Cancellation.Cancel();
+                try { _Server.Stop(); }
+                catch (Exception exception) { Console.WriteLine("Mission route test server stop failed: " + exception.Message); }
                 _Server.Dispose();
                 _Cancellation.Dispose();
             }

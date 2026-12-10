@@ -565,7 +565,7 @@ namespace Armada.Core.Services
             await PipelineStageSkip.EmitSkippedEventsAsync(_Database, _Logging, voyage, skipResult, stageSkip, token).ConfigureAwait(false);
             await VoyagePipelineRecord.RecordAsync(_Database, _Logging, voyage, resolvedPipeline, token).ConfigureAwait(false);
 
-            await VoyageDispatchedEvent.EmitAsync(_Database, _Logging, voyage, vessel.Id, missionDescriptions.Count).ConfigureAwait(false);
+            await VoyageDispatchedEvent.EmitAsync(_Database, _Logging, voyage, vessel.Id, missionDescriptions.Count, skipResult.SkippedStages.Count).ConfigureAwait(false);
             return voyage;
             }
             catch
@@ -768,7 +768,7 @@ namespace Armada.Core.Services
             await PipelineStageSkip.EmitSkippedEventsAsync(_Database, _Logging, voyage, skipResult, stageSkip, token).ConfigureAwait(false);
             await VoyagePipelineRecord.RecordAsync(_Database, _Logging, voyage, resolvedPipeline, token).ConfigureAwait(false);
 
-            await VoyageDispatchedEvent.EmitAsync(_Database, _Logging, voyage, vessel.Id, missionDescriptions.Count).ConfigureAwait(false);
+            await VoyageDispatchedEvent.EmitAsync(_Database, _Logging, voyage, vessel.Id, missionDescriptions.Count, skipResult.SkippedStages.Count).ConfigureAwait(false);
             return voyage;
             }
             catch

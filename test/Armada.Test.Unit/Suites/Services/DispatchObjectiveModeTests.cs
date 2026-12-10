@@ -736,6 +736,183 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
+            await RunTest("Operator dispatch linked to an objective delivers its suggested playbooks with vessel defaults and caller selections, each once", async () =>
+            {
+                foreach (bool aliases in new[] { false, true })
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        ServiceHarness harness = await ServiceHarness.CreateAsync(testDb).ConfigureAwait(false);
+                        async Task<string> PlaybookAsync(string label)
+                        {
+                            Playbook playbook = await testDb.Driver.Playbooks.CreateAsync(new Playbook(label + ".md", "# " + label)
+                            {
+                                TenantId = Constants.DefaultTenantId,
+                                UserId = Constants.DefaultUserId
+                            }).ConfigureAwait(false);
+                            return playbook.Id;
+                        }
+
+                        string vesselDefault = await PlaybookAsync("vessel-default");
+                        string shared = await PlaybookAsync("shared");
+                        string suggested = await PlaybookAsync("objective-suggested");
+                        string callerOnly = await PlaybookAsync("caller-only");
+                        harness.Vessel.DefaultPlaybooks = JsonSerializer.Serialize(new List<SelectedPlaybook>
+                        {
+                            new SelectedPlaybook { PlaybookId = vesselDefault, DeliveryMode = PlaybookDeliveryModeEnum.InlineFullContent },
+                            new SelectedPlaybook { PlaybookId = shared, DeliveryMode = PlaybookDeliveryModeEnum.InlineFullContent }
+                        });
+                        await testDb.Driver.Vessels.UpdateAsync(harness.Vessel).ConfigureAwait(false);
+
+                        Objective objective = await CreateObjectiveAsync(testDb, "Objective with suggested playbooks", ObjectiveKindEnum.Feature).ConfigureAwait(false);
+                        objective.SuggestedPlaybooks = new List<SelectedPlaybook>
+                        {
+                            new SelectedPlaybook { PlaybookId = suggested, DeliveryMode = PlaybookDeliveryModeEnum.InlineFullContent },
+                            new SelectedPlaybook { PlaybookId = shared, DeliveryMode = PlaybookDeliveryModeEnum.AttachIntoWorktree }
+                        };
+                        await testDb.Driver.Objectives.UpdateAsync(objective).ConfigureAwait(false);
+
+                        VoyageDispatchResult withoutCaller = await harness.NewDispatchService().DispatchAsync(new SharedVoyageDispatchRequest
+                        {
+                            Title = "suggested only", VesselId = harness.Vessel.Id, CodeContextMode = "off",
+                            ObjectiveId = objective.Id, ObjectiveAuthContext = McpTestCaller.Operator,
+                            Missions = new List<MissionDescription> { new MissionDescription("Root", "Change.") { Alias = aliases ? "root" : null } }
+                        }).ConfigureAwait(false);
+                        AssertTrue(withoutCaller.Succeeded, JsonSerializer.Serialize(withoutCaller.Value));
+                        List<SelectedPlaybook> delivered = await testDb.Driver.Playbooks.GetVoyageSelectionsAsync(withoutCaller.Voyage!.Id).ConfigureAwait(false);
+                        AssertEqual(
+                            vesselDefault + ":InlineFullContent," + shared + ":AttachIntoWorktree," + suggested + ":InlineFullContent",
+                            String.Join(",", delivered.Select(item => item.PlaybookId + ":" + item.DeliveryMode)),
+                            "vessel defaults first, then the objective's suggestions, each playbook once (aliases=" + aliases + ")");
+
+                        Objective second = await CreateObjectiveAsync(testDb, "Objective with caller playbooks", ObjectiveKindEnum.Feature).ConfigureAwait(false);
+                        second.SuggestedPlaybooks = objective.SuggestedPlaybooks;
+                        await testDb.Driver.Objectives.UpdateAsync(second).ConfigureAwait(false);
+                        VoyageDispatchResult withCaller = await harness.NewDispatchService().DispatchAsync(new SharedVoyageDispatchRequest
+                        {
+                            Title = "suggested and caller", VesselId = harness.Vessel.Id, CodeContextMode = "off",
+                            ObjectiveId = second.Id, ObjectiveAuthContext = McpTestCaller.Operator,
+                            SelectedPlaybooks = new List<SelectedPlaybook>
+                            {
+                                new SelectedPlaybook { PlaybookId = shared, DeliveryMode = PlaybookDeliveryModeEnum.InstructionWithReference },
+                                new SelectedPlaybook { PlaybookId = callerOnly, DeliveryMode = PlaybookDeliveryModeEnum.InlineFullContent }
+                            },
+                            Missions = new List<MissionDescription> { new MissionDescription("Root", "Change.") { Alias = aliases ? "root" : null } }
+                        }).ConfigureAwait(false);
+                        AssertTrue(withCaller.Succeeded, JsonSerializer.Serialize(withCaller.Value));
+                        List<SelectedPlaybook> merged = await testDb.Driver.Playbooks.GetVoyageSelectionsAsync(withCaller.Voyage!.Id).ConfigureAwait(false);
+                        AssertEqual(
+                            vesselDefault + ":InlineFullContent," + shared + ":InstructionWithReference," + suggested + ":InlineFullContent," + callerOnly + ":InlineFullContent",
+                            String.Join(",", merged.Select(item => item.PlaybookId + ":" + item.DeliveryMode)),
+                            "the caller's delivery mode wins on a collision and its new playbook comes last (aliases=" + aliases + ")");
+                        List<Mission> missions = await testDb.Driver.Missions.EnumerateByVoyageAsync(withCaller.Voyage.Id).ConfigureAwait(false);
+                        foreach (Mission mission in missions)
+                        {
+                            List<MissionPlaybookSnapshot> snapshots = await testDb.Driver.Playbooks.GetMissionSnapshotsAsync(mission.Id).ConfigureAwait(false);
+                            AssertTrue(snapshots.Any(item => item.PlaybookId == suggested),
+                                "every mission carries the objective's suggested playbook (aliases=" + aliases + ")");
+                        }
+                    }
+                }
+            });
+
+            await RunTest("skipStages equal to the objective's confirmed stored skip is applied, not dropped, and needs no captain for a skipped role", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    ServiceHarness harness = await ServiceHarness.CreateAsync(testDb).ConfigureAwait(false);
+                    await TestDatabaseHelper.SeedEligibleDispatchCaptainAsync(testDb, harness.Vessel, "Worker", "Judge").ConfigureAwait(false);
+                    IObjectiveDispatchPreviewService preview = await harness.CreatePreviewAsync().ConfigureAwait(false);
+                    Pipeline sevenStage = await testDb.Driver.Pipelines.CreateAsync(new Pipeline("SevenStageExample")
+                    {
+                        Stages = new List<PipelineStage>
+                        {
+                            new PipelineStage(1, "Recorder"),
+                            new PipelineStage(2, "Architect"),
+                            new PipelineStage(3, PersonaCatalog.Worker),
+                            new PipelineStage(4, "TestEngineer"),
+                            new PipelineStage(5, "Linter"),
+                            new PipelineStage(6, PersonaCatalog.Worker),
+                            new PipelineStage(7, PersonaCatalog.Judge)
+                        }
+                    }).ConfigureAwait(false);
+                    string[] skipped = new[] { "Recorder", "Architect", "TestEngineer", "Linter" };
+
+                    Objective identical = await CreateObjectiveWithStoredSkipAsync(testDb, harness.Vessel, "Identical explicit skip", skipped).ConfigureAwait(false);
+                    VoyageDispatchResult result = await harness.NewDispatchService(preview).DispatchAsync(new SharedVoyageDispatchRequest
+                    {
+                        Title = "identical explicit skip", VesselId = harness.Vessel.Id, PipelineId = sevenStage.Id,
+                        CodeContextMode = "off", ObjectiveId = identical.Id, ObjectiveAuthContext = McpTestCaller.Operator,
+                        SkipStages = skipped.ToList(),
+                        Missions = new List<MissionDescription> { new MissionDescription("Change", "Change and prove.") }
+                    }).ConfigureAwait(false);
+                    AssertTrue(result.Succeeded, "an explicit skip equal to the confirmed stored skip dispatches without a Recorder captain: "
+                        + JsonSerializer.Serialize(result.Value));
+                    List<Mission> created = await testDb.Driver.Missions.EnumerateByVoyageAsync(result.Voyage!.Id).ConfigureAwait(false);
+                    AssertEqual("Worker|3|none;Worker|6|Worker;Judge|7|Worker", String.Join(";", DescribePipelineGraph(created)),
+                        "the four named stages are skipped and the remaining stages chain across the gaps");
+                    List<ArmadaEvent> skips = await testDb.Driver.Events.EnumerateByTypeAsync(PipelineStageSkip.StageSkippedEventType, 50).ConfigureAwait(false);
+                    AssertEqual(4, skips.Count(evt => evt.VoyageId == result.Voyage.Id), "each skipped stage is recorded once");
+
+                    // An explicit list replaces the stored skip: a strict subset skips only what it names, so the stage it
+                    // leaves out runs and needs its captain.
+                    Objective subset = await CreateObjectiveWithStoredSkipAsync(testDb, harness.Vessel, "Subset explicit skip", skipped).ConfigureAwait(false);
+                    VoyageDispatchResult subsetResult = await harness.NewDispatchService(preview).DispatchAsync(new SharedVoyageDispatchRequest
+                    {
+                        Title = "subset explicit skip", VesselId = harness.Vessel.Id, PipelineId = sevenStage.Id,
+                        CodeContextMode = "off", ObjectiveId = subset.Id, ObjectiveAuthContext = McpTestCaller.Operator,
+                        SkipStages = new List<string> { "Recorder", "Architect", "TestEngineer" },
+                        Missions = new List<MissionDescription> { new MissionDescription("Change", "Change and prove.") }
+                    }).ConfigureAwait(false);
+                    AssertFalse(subsetResult.Succeeded, "a subset replaces the stored skip, so the Linter stage runs and needs a Linter captain");
+                    string subsetJson = JsonSerializer.Serialize(subsetResult.Value);
+                    AssertContains("required_role_has_no_captain", subsetJson);
+                    AssertContains("Linter", subsetJson, "the refusal names the stage the subset left in");
+                }
+            });
+
+            await RunTest("The voyage.dispatched message counts every materialised stage mission and names the skipped stages", async () =>
+            {
+                foreach (bool aliases in new[] { false, true })
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        ServiceHarness harness = await ServiceHarness.CreateAsync(testDb).ConfigureAwait(false);
+                        await TestDatabaseHelper.SeedEligibleDispatchCaptainAsync(testDb, harness.Vessel, "Worker", "TestEngineer", "Judge").ConfigureAwait(false);
+                        Pipeline tested = await CreateTestedPipelineAsync(testDb).ConfigureAwait(false);
+
+                        async Task<string> DispatchedMessageAsync(string title, List<string>? skipStages)
+                        {
+                            VoyageDispatchResult result = await harness.NewDispatchService().DispatchAsync(new SharedVoyageDispatchRequest
+                            {
+                                Title = title, VesselId = harness.Vessel.Id, PipelineId = tested.Id, CodeContextMode = "off",
+                                ObjectiveAuthContext = McpTestCaller.Operator, SkipStages = skipStages,
+                                Missions = new List<MissionDescription> { new MissionDescription("Change", "Change.") { Alias = aliases ? "root" : null } }
+                            }).ConfigureAwait(false);
+                            AssertTrue(result.Succeeded, JsonSerializer.Serialize(result.Value));
+                            List<ArmadaEvent> dispatched = (await testDb.Driver.Events.EnumerateByTypeAsync(VoyageDispatchedEvent.EventType, 50).ConfigureAwait(false))
+                                .Where(evt => evt.VoyageId == result.Voyage!.Id).ToList();
+                            AssertEqual(1, dispatched.Count, "one voyage.dispatched event per voyage (aliases=" + aliases + ")");
+                            return dispatched[0].Message;
+                        }
+
+                        AssertEqual("Voyage dispatched: skipped (2 missions: Worker > Judge; 1 stage skipped)",
+                            await DispatchedMessageAsync("skipped", new List<string> { "TestEngineer" }).ConfigureAwait(false),
+                            "a skip-stage dispatch counts its Worker and Judge, not only its one root mission (aliases=" + aliases + ")");
+                        AssertEqual("Voyage dispatched: full (3 missions: Worker > TestEngineer > Judge)",
+                            await DispatchedMessageAsync("full", null).ConfigureAwait(false),
+                            "a full pipeline names every stage and no skip (aliases=" + aliases + ")");
+                    }
+                }
+
+                AssertEqual("Voyage dispatched: single (1 mission)",
+                    VoyageDispatchedEvent.BuildMessage("single", new List<Mission> { new Mission("one", "d") { Persona = "Worker" } }, 1, 0),
+                    "a single-stage mission carries no stage order, so the message names no stage list");
+                AssertEqual("Voyage dispatched: bare (0 missions)",
+                    VoyageDispatchedEvent.BuildMessage("bare", new List<Mission>(), 0, 0),
+                    "a voyage created without missions still reads as zero missions");
+            });
+
             await RunTest("Alias dispatch and a skipped whole order group chain the remaining stages across the gap", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
