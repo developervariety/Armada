@@ -17,6 +17,24 @@ namespace Armada.Core.Services
 
         private const string _SafeFetchRefspec = "+refs/heads/*:refs/remotes/origin/*";
 
+        /// <summary>
+        /// The per-clone lock every ref-writing git command (fetch, push, pull, prune, update-ref, branch and worktree
+        /// changes; see <see cref="GitRefWriteClassifier"/>) holds while it runs. Default <see cref="SharedCloneLock.Default"/>,
+        /// shared by every GitService in the process, so vessels on one clone never write its refs at the same moment.
+        /// </summary>
+        /// <exception cref="ArgumentNullException">Thrown when set to null.</exception>
+        public SharedCloneLock CloneLock
+        {
+            get
+            {
+                return _CloneLock;
+            }
+            set
+            {
+                _CloneLock = value ?? throw new ArgumentNullException(nameof(CloneLock));
+            }
+        }
+
         #endregion
 
         #region Private-Members
@@ -25,6 +43,7 @@ namespace Armada.Core.Services
             new System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim>(StringComparer.OrdinalIgnoreCase);
 
         private string _Header = "[GitService] ";
+        private SharedCloneLock _CloneLock = SharedCloneLock.Default;
 
         /// <summary>
         /// Per-stream output budget for one git process: 64 MiB. Standard output carries whole diffs to review and
@@ -1722,8 +1741,10 @@ namespace Armada.Core.Services
             if (String.IsNullOrWhiteSpace(branch) || branch.Contains(':') || branch.Any(Char.IsWhiteSpace))
                 throw new ArgumentException("One branch name is required.", nameof(branch));
             await RunGitAsync(repoPath, token, "check-ref-format", "refs/heads/" + branch).ConfigureAwait(false);
+            // Forced like the clone's own fetch refspec: a remote-tracking ref mirrors the remote, including a
+            // rewritten branch, and only this one branch is written so other vessels on the clone are untouched.
             await RunGitAsync(repoPath, token, "fetch", "--no-tags", "origin",
-                "refs/heads/" + branch + ":refs/remotes/origin/" + branch).ConfigureAwait(false);
+                "+refs/heads/" + branch + ":refs/remotes/origin/" + branch).ConfigureAwait(false);
         }
 
         /// <inheritdoc />
@@ -2442,6 +2463,21 @@ namespace Armada.Core.Services
         }
 
         private async Task<string> RunProcessAsync(string? workingDirectory, string command, CancellationToken token, params string[] args)
+        {
+            // A git command that writes refs every dock of the clone shares holds the clone lock for its whole run, so
+            // vessels on one clone never write its refs at the same moment. The lock is per process, never nested.
+            if (String.Equals(command, "git", StringComparison.OrdinalIgnoreCase))
+            {
+                using (SharedCloneLockHandle? held = await _CloneLock.AcquireForGitAsync(workingDirectory, args, token).ConfigureAwait(false))
+                {
+                    return await RunProcessCoreAsync(workingDirectory, command, token, args).ConfigureAwait(false);
+                }
+            }
+
+            return await RunProcessCoreAsync(workingDirectory, command, token, args).ConfigureAwait(false);
+        }
+
+        private async Task<string> RunProcessCoreAsync(string? workingDirectory, string command, CancellationToken token, params string[] args)
         {
             bool isGit = string.Equals(command, "git", StringComparison.OrdinalIgnoreCase);
             ProcessStartInfo startInfo;

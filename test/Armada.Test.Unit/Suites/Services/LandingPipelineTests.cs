@@ -436,6 +436,93 @@ namespace Armada.Test.Unit.Suites.Services
                 finally { if (Directory.Exists(rootDir)) Directory.Delete(rootDir, true); }
             }).ConfigureAwait(false);
 
+            await RunTest("Admiral crash after a LocalMerge landing starts is landed by the interrupted-landing resumer", async () =>
+            {
+                string rootDir = Path.Combine(Path.GetTempPath(), "armada_landing_crash_" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(rootDir);
+                try
+                {
+                    string source = Path.Combine(rootDir, "source");
+                    string branch = "armada/crash-source";
+                    string initial = await InitNoOpRepoAsync(source, branch).ConfigureAwait(false);
+                    await RunGitAsync(source, "checkout", branch).ConfigureAwait(false);
+                    await File.WriteAllTextAsync(Path.Combine(source, "work.txt"), "delivered work\n").ConfigureAwait(false);
+                    await RunGitAsync(source, "add", "work.txt").ConfigureAwait(false);
+                    await RunGitAsync(source, "commit", "-m", "Deliver selected work").ConfigureAwait(false);
+                    string captured = (await RunGitAsync(source, "rev-parse", "HEAD").ConfigureAwait(false)).Trim();
+                    string bare = Path.Combine(rootDir, "bare.git");
+                    string working = Path.Combine(rootDir, "working");
+                    await RunGitAsync(rootDir, "clone", "--bare", source, bare).ConfigureAwait(false);
+                    await RunGitAsync(rootDir, "--git-dir=" + bare, "symbolic-ref", "HEAD", "refs/heads/main").ConfigureAwait(false);
+                    await RunGitAsync(rootDir, "clone", bare, working).ConfigureAwait(false);
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        LoggingModule logging = CreateLogging();
+                        ArmadaSettings settings = CreateSettings();
+                        settings.DocksDirectory = Path.Combine(rootDir, "docks");
+                        GitService git = new GitService(logging);
+                        LandingTestEntitiesResult entities = await CreateTestEntitiesAsync(testDb.Driver,
+                            LandingModeEnum.LocalMerge, BranchCleanupPolicyEnum.None).ConfigureAwait(false);
+                        entities.Vessel.LocalPath = bare;
+                        entities.Vessel.WorkingDirectory = working;
+                        entities.Vessel.RepoUrl = source;
+                        await testDb.Driver.Vessels.UpdateAsync(entities.Vessel).ConfigureAwait(false);
+                        entities.Dock.WorktreePath = source;
+                        entities.Dock.BranchName = branch;
+                        await testDb.Driver.Docks.UpdateAsync(entities.Dock).ConfigureAwait(false);
+                        Mission mission = entities.Mission;
+                        mission.Status = MissionStatusEnum.WorkProduced;
+                        mission.Persona = "Worker";
+                        mission.TenantId = Constants.DefaultTenantId;
+                        mission.UserId = Constants.DefaultUserId;
+                        mission.BranchName = branch;
+                        mission.CommitHash = captured;
+                        mission.DiffSnapshot = await RunGitAsync(source, "diff", "main.." + branch).ConfigureAwait(false);
+                        await testDb.Driver.Missions.UpdateAsync(mission).ConfigureAwait(false);
+                        DockService docks = new DockService(logging, testDb.Driver, settings, git);
+                        LandingService landing = new LandingService(logging, testDb.Driver, settings, git);
+                        MissionLandingHandler handler = new MissionLandingHandler(logging, testDb.Driver, settings, git,
+                            new StubMergeQueueService(), landing, new AutoLandEvaluator(), new ConventionChecker(),
+                            new CriticalTriggerEvaluator(), new MessageTemplateService(logging), null, docks,
+                            new NoOpRemoteTriggerService(), null);
+                        landing.OnPerformLanding = handler.HandleMissionCompleteAsync;
+
+                        // The Admiral dies after the landing recorded its start and before it published anything.
+                        CrashPointTestInjector crash = new CrashPointTestInjector(CrashPointNames.DirectLandingStarted);
+                        SimulatedCrashException? died = null;
+                        using (CrashPoints.Install(crash))
+                        {
+                            try { await handler.HandleMissionCompleteAsync(mission, entities.Dock).ConfigureAwait(false); }
+                            catch (SimulatedCrashException ex) { died = ex; }
+                        }
+
+                        AssertNotNull(died, "the armed crash point fires inside the real landing");
+                        AssertFalse(InterruptedLandingResumer.IsLandingInProcess(mission.Id), "a dead landing leaves no in-process registration");
+                        Mission stranded = (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!;
+                        AssertEqual(MissionStatusEnum.WorkProduced, stranded.Status, "the cut-off landing leaves the mission WorkProduced");
+                        AssertEqual(initial, (await RunGitAsync(rootDir, "--git-dir=" + bare, "rev-parse", "main").ConfigureAwait(false)).Trim(),
+                            "nothing was published before the crash");
+                        AssertEqual(1, await CountEventsAsync(testDb, mission.Id, InterruptedLandingResumer.LandingStartedEventType));
+
+                        // After the restart the health loop's resumer runs the landing again through the landing retry.
+                        InterruptedLandingResumer resumer = new InterruptedLandingResumer(testDb.Driver, logging,
+                            (missionId, ct) => landing.RetryLandingAsync(missionId, null, ct));
+                        resumer.Grace = TimeSpan.Zero;
+                        InterruptedLandingSweepResult swept = await resumer.SweepAsync().ConfigureAwait(false);
+                        AssertEqual(1, swept.Resumed, "the interrupted landing is run again");
+                        Mission landed = (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!;
+                        AssertEqual(MissionStatusEnum.Complete, landed.Status, "the resumed landing finishes the mission");
+                        AssertEqual(captured, (await RunGitAsync(rootDir, "--git-dir=" + bare, "rev-parse", "main").ConfigureAwait(false)).Trim(),
+                            "the resumed landing publishes exactly the captured commit");
+                        AssertEqual(1, await CountEventsAsync(testDb, mission.Id, InterruptedLandingResumer.LandingResumedEventType));
+
+                        InterruptedLandingSweepResult idle = await resumer.SweepAsync().ConfigureAwait(false);
+                        AssertEqual(0, idle.Resumed + idle.Exhausted, "a landed mission is never resumed again");
+                    }
+                }
+                finally { if (Directory.Exists(rootDir)) Directory.Delete(rootDir, true); }
+            }).ConfigureAwait(false);
+
             // === Local Merge Happy Path ===
 
             await RunTest("Local merge success produces correct git call sequence", async () =>

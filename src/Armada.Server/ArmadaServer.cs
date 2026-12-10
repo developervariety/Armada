@@ -132,6 +132,7 @@ using WatsonWebserver.Core.Routing;
         private IConventionChecker _ConventionChecker = null!;
         private ICriticalTriggerEvaluator _CriticalTriggerEvaluator = null!;
         private LandingService _LandingService = null!;
+        private InterruptedLandingResumer _InterruptedLandingResumer = null!;
         private IMessageTemplateService _TemplateService = null!;
         private IPromptTemplateService _PromptTemplateService = null!;
         private ICodeIndexService _CodeIndex = null!;
@@ -715,6 +716,9 @@ using WatsonWebserver.Core.Routing;
                 return prCount + landingCount;
             };
             _LandingService.OnPerformLanding = _MissionLanding.HandleMissionCompleteAsync;
+            // A direct landing cut off by an Admiral restart is run again through the landing service's retry.
+            _InterruptedLandingResumer = new InterruptedLandingResumer(_Database, _Logging,
+                (missionId, ct) => _LandingService.RetryLandingAsync(missionId, null, ct));
             _LandingService.OnVoyageComplete = voyage => _Admiral.OnVoyageComplete?.Invoke(voyage) ?? Task.CompletedTask;
 
             // Initialize REST API (Watson7)
@@ -2602,6 +2606,17 @@ using WatsonWebserver.Core.Routing;
         {
             return new List<HealthLoopMaintenanceStep>
             {
+                // A direct landing (LocalMerge, MergeAndPush, PullRequest) cut off by an Admiral restart is run again,
+                // a bounded number of times, then marked LandingFailed. The first pass runs one grace period after start.
+                HealthLoopMaintenanceStep.EveryCycles("interrupted landing resume", () => 2, async stepToken =>
+                {
+                    InterruptedLandingSweepResult resumed = await _InterruptedLandingResumer.SweepAsync(stepToken).ConfigureAwait(false);
+                    if (resumed.Resumed > 0 || resumed.Exhausted > 0)
+                    {
+                        _Logging.Info(_Header + "interrupted landings resumed=" + resumed.Resumed + " exhausted=" + resumed.Exhausted);
+                    }
+                }),
+
                 // Close objective dispatch attempts whose process stopped between voyage creation and linking.
                 HealthLoopMaintenanceStep.EveryCycles("dispatch attempt reconciliation", () => 1, async stepToken =>
                 {

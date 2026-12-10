@@ -305,6 +305,19 @@ namespace Armada.Server
         /// </summary>
         public async Task HandleMissionCompleteAsync(Mission mission, Dock dock)
         {
+            if (mission == null) throw new ArgumentNullException(nameof(mission));
+            if (dock == null) throw new ArgumentNullException(nameof(dock));
+
+            // The landing is registered for its whole run, so the interrupted-landing resumer never runs it a second
+            // time while it is still in progress here; only a landing the process died in stays unregistered.
+            using (InterruptedLandingResumer.TrackLanding(mission.Id))
+            {
+                await HandleMissionCompleteCoreAsync(mission, dock).ConfigureAwait(false);
+            }
+        }
+
+        private async Task HandleMissionCompleteCoreAsync(Mission mission, Dock dock)
+        {
             using (await DirectLandingAdmission.AcquireAsync(_Database, mission.TenantId, mission.VoyageId, mission.Id).ConfigureAwait(false))
             {
                 if (await DirectLandingAdmission.IsCancelledAsync(_Database, mission).ConfigureAwait(false)) return;
@@ -436,6 +449,24 @@ namespace Armada.Server
             _Logging.Info(_Header + "acquiring merge lock for vessel " + vesselLockKey + " (mission " + mission.Id + ")");
             IDisposable vesselLock = await VesselRepositoryLock.AcquireAsync(vesselLockKey).ConfigureAwait(false);
 
+            // Vessels sharing one clone and target branch publish to the same ref, so a per-vessel lock alone lets the
+            // second of two concurrent landings be rejected as non-fast-forward. The landing target lock is taken inside
+            // the vessel lock, in that fixed order, and the per-command clone lock stays innermost.
+            string? landingTargetKey = LandingLockKey(dock, vessel?.LocalPath, vessel?.DefaultBranch);
+            SharedCloneLockHandle? landingTargetLock = null;
+            if (landingTargetKey != null)
+            {
+                try
+                {
+                    landingTargetLock = await SharedCloneLock.Default.AcquireLandingTargetAsync(landingTargetKey).ConfigureAwait(false);
+                }
+                catch
+                {
+                    vesselLock.Dispose();
+                    throw;
+                }
+            }
+
             bool landingSucceeded = false;
             bool landingAttempted = false;
             string? landingFailureReason = null;
@@ -466,6 +497,7 @@ namespace Armada.Server
                 {
                     // Push + PR flow
                     landingAttempted = true;
+                    await InterruptedLandingResumer.RecordLandingStartedAsync(_Database, mission, LandingModeEnum.PullRequest.ToString(), _Logging).ConfigureAwait(false);
                     try
                     {
                         await RunHarborMutationAsync(dock, "mission-pr-push:" + mission.Id,
@@ -588,6 +620,11 @@ namespace Armada.Server
                     // mission markers to stdout instead). Skip merge if no changes were made.
                     // Use the DiffSnapshot (captured before handoff) and the branch existence in
                     // the bare repo as indicators -- the worktree may already be gone at this point.
+                    // Recorded before anything is published, so an Admiral restart during this landing leaves a durable
+                    // trace the interrupted-landing resumer can run again.
+                    await InterruptedLandingResumer.RecordLandingStartedAsync(_Database, mission,
+                        resolvedLandingMode?.ToString() ?? "AutoPush", _Logging).ConfigureAwait(false);
+
                     bool hasChanges = true;
                     bool branchExists = false;
                     string? branchLookupFailure = null;
@@ -996,6 +1033,7 @@ namespace Armada.Server
             }
             finally
             {
+                landingTargetLock?.Dispose();
                 vesselLock.Dispose();
                 _Logging.Info(_Header + "merge lock released for vessel " + vesselLockKey + " (mission " + mission.Id + ")");
             }
@@ -1831,6 +1869,29 @@ namespace Armada.Server
             {
                 _Logging.Warn(_Header + "failed to emit branch_cleanup_failed event for mission " + missionId + ": " + evtEx.Message);
             }
+        }
+
+        /// <summary>
+        /// The landing target key: the host, the clone and the target branch the landing publishes to. Landings with one
+        /// key share a ref and must not run at once, even from different vessels. Null when the clone or branch is not
+        /// known, in which case the per-vessel lock alone serializes the landing.
+        /// </summary>
+        /// <param name="dock">The mission's dock.</param>
+        /// <param name="localPath">The vessel's local clone on the admiral, or null.</param>
+        /// <param name="targetBranch">The branch landing publishes to, or null.</param>
+        /// <returns>The key, or null.</returns>
+        internal static string? LandingLockKey(Dock dock, string? localPath, string? targetBranch)
+        {
+            if (dock == null) throw new ArgumentNullException(nameof(dock));
+            if (String.IsNullOrWhiteSpace(targetBranch)) return null;
+            if (dock.HostCheckout != null)
+            {
+                if (String.IsNullOrWhiteSpace(dock.HostCheckout.RunnerId) || String.IsNullOrWhiteSpace(dock.HostCheckout.RepositoryFingerprint)) return null;
+                return SharedCloneLock.LandingTargetKey("harbor:" + dock.HostCheckout.RunnerId, dock.HostCheckout.RepositoryFingerprint, targetBranch);
+            }
+
+            if (String.IsNullOrWhiteSpace(localPath)) return null;
+            return SharedCloneLock.LandingTargetKey("admiral", localPath!, targetBranch);
         }
 
         #endregion

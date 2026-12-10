@@ -494,7 +494,9 @@ namespace Armada.Core.Services
 
                 try
                 {
-                    await _Git.FetchAsync(vessel.LocalPath, token).ConfigureAwait(false);
+                    // Only the target branch is read here, so only it is fetched: other vessels on the same clone may be
+                    // landing their own branches right now.
+                    await TargetBranchFetch.FetchAsync(_Git, vessel.LocalPath, targetBranch, _Logging, token).ConfigureAwait(false);
 
                     // The integration worktree is created DETACHED at the target tip. Checking out the
                     // target branch by name would make git refuse whenever any other worktree of the

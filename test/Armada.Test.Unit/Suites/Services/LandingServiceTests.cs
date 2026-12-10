@@ -26,6 +26,110 @@ namespace Armada.Test.Unit.Suites.Services
         /// <inheritdoc />
         protected override async Task RunTestsAsync()
         {
+            await RunTest("InterruptedLandingResumer_RunsAnInterruptedLandingBoundedTimesThenMarksItLandingFailed", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Mission mission = await CreateProducedMissionAsync(testDb, new string('a', 40)).ConfigureAwait(false);
+                    await StartThenCrashAsync(testDb, mission).ConfigureAwait(false);
+
+                    List<string> resumed = new List<string>();
+                    InterruptedLandingResumer resumer = CreateResumer(testDb, resumed);
+                    resumer.MaxResumes = 2;
+
+                    InterruptedLandingSweepResult first = await resumer.SweepAsync().ConfigureAwait(false);
+                    InterruptedLandingSweepResult second = await resumer.SweepAsync().ConfigureAwait(false);
+                    AssertEqual(1, first.Resumed);
+                    AssertEqual(1, second.Resumed, "a landing that dies again is run again while resumes remain");
+                    AssertEqual(2, resumed.Count);
+                    AssertEqual(MissionStatusEnum.WorkProduced, (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!.Status);
+
+                    InterruptedLandingSweepResult third = await resumer.SweepAsync().ConfigureAwait(false);
+                    AssertEqual(0, third.Resumed);
+                    AssertEqual(1, third.Exhausted, "the landing is not run a third time");
+                    AssertEqual(2, resumed.Count);
+                    Mission failed = (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!;
+                    AssertEqual(MissionStatusEnum.LandingFailed, failed.Status);
+                    AssertContains("run again 2 times", failed.FailureReason ?? String.Empty);
+                    AssertEqual(2, await CountMissionEventsAsync(testDb, mission.Id, InterruptedLandingResumer.LandingResumedEventType));
+                    AssertEqual(1, await CountMissionEventsAsync(testDb, mission.Id, InterruptedLandingResumer.LandingResumeExhaustedEventType));
+
+                    InterruptedLandingSweepResult idle = await resumer.SweepAsync().ConfigureAwait(false);
+                    AssertEqual(0, idle.Resumed + idle.Exhausted, "a LandingFailed mission is left to the operator");
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("InterruptedLandingResumer_ACrashAfterTheResumeIsRecordedStillCountsTheResume", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Mission mission = await CreateProducedMissionAsync(testDb, new string('b', 40)).ConfigureAwait(false);
+                    await StartThenCrashAsync(testDb, mission).ConfigureAwait(false);
+                    List<string> resumed = new List<string>();
+                    InterruptedLandingResumer resumer = CreateResumer(testDb, resumed);
+                    resumer.MaxResumes = 1;
+
+                    CrashPointTestInjector crash = new CrashPointTestInjector(CrashPointNames.LandingResumeRecorded);
+                    using (CrashPoints.Install(crash))
+                    {
+                        await resumer.SweepAsync().ConfigureAwait(false);
+                    }
+
+                    AssertTrue(crash.Fired, "the Admiral dies between recording the resume and running the landing");
+                    AssertEqual(0, resumed.Count, "the landing did not run before the crash");
+                    AssertEqual(1, await CountMissionEventsAsync(testDb, mission.Id, InterruptedLandingResumer.LandingResumedEventType),
+                        "the resume was recorded before the landing ran, so it still counts");
+
+                    InterruptedLandingSweepResult after = await resumer.SweepAsync().ConfigureAwait(false);
+                    AssertEqual(1, after.Exhausted, "a landing that keeps taking the Admiral down is bounded");
+                    AssertEqual(MissionStatusEnum.LandingFailed, (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!.Status);
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("InterruptedLandingResumer_LeavesRunningUnstartedChangedAndRecentLandingsAlone", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Mission unstarted = await CreateProducedMissionAsync(testDb, new string('c', 40)).ConfigureAwait(false);
+
+                    Mission running = await CreateProducedMissionAsync(testDb, new string('d', 40)).ConfigureAwait(false);
+                    await InterruptedLandingResumer.RecordLandingStartedAsync(testDb.Driver, running, "LocalMerge", null).ConfigureAwait(false);
+
+                    Mission changed = await CreateProducedMissionAsync(testDb, new string('e', 40)).ConfigureAwait(false);
+                    await InterruptedLandingResumer.RecordLandingStartedAsync(testDb.Driver, changed, "LocalMerge", null).ConfigureAwait(false);
+                    changed.CommitHash = new string('f', 40);
+                    await testDb.Driver.Missions.UpdateAsync(changed).ConfigureAwait(false);
+
+                    Mission held = await CreateProducedMissionAsync(testDb, new string('9', 40)).ConfigureAwait(false);
+                    await InterruptedLandingResumer.RecordLandingStartedAsync(testDb.Driver, held, "PullRequest", null).ConfigureAwait(false);
+                    held.HeldForOperatorReview = true;
+                    held.HeldForOperatorReviewReason = "operator hold";
+                    await testDb.Driver.Missions.UpdateAsync(held).ConfigureAwait(false);
+
+                    List<string> resumed = new List<string>();
+                    InterruptedLandingResumer resumer = CreateResumer(testDb, resumed);
+                    using (InterruptedLandingResumer.TrackLanding(running.Id))
+                    {
+                        InterruptedLandingSweepResult swept = await resumer.SweepAsync().ConfigureAwait(false);
+                        AssertEqual(0, swept.Resumed + swept.Exhausted);
+                    }
+
+                    AssertEqual(0, resumed.Count, "no started-and-still-current landing outside this process exists");
+
+                    InterruptedLandingResumer patient = CreateResumer(testDb, resumed);
+                    patient.Grace = TimeSpan.FromMinutes(5);
+                    InterruptedLandingSweepResult recent = await patient.SweepAsync().ConfigureAwait(false);
+                    AssertEqual(0, recent.Resumed, "a landing start younger than the grace is not treated as interrupted");
+
+                    InterruptedLandingSweepResult released = await resumer.SweepAsync().ConfigureAwait(false);
+                    AssertEqual(1, released.Resumed, "once the in-process landing ends without an outcome it is resumed");
+                    AssertEqual(running.Id, resumed.Single());
+                    AssertEqual(0, await CountMissionEventsAsync(testDb, unstarted.Id, InterruptedLandingResumer.LandingResumedEventType));
+                    AssertEqual(0, await CountMissionEventsAsync(testDb, changed.Id, InterruptedLandingResumer.LandingResumedEventType));
+                    AssertEqual(0, await CountMissionEventsAsync(testDb, held.Id, InterruptedLandingResumer.LandingResumedEventType));
+                }
+            }).ConfigureAwait(false);
+
             // The retry event belongs to the mission owner. Scoped operator reads filter by tenant and user,
             // so an event written without them is invisible to every non-admin reader of the mission.
             await RunTest("RetryLandingAsync_RecordsRetryEventInTheMissionOwnersScope", async () =>
@@ -1374,6 +1478,67 @@ namespace Armada.Test.Unit.Suites.Services
             LoggingModule logging = new LoggingModule();
             logging.Settings.EnableConsole = false;
             return logging;
+        }
+
+        private static async Task<Mission> CreateProducedMissionAsync(TestDatabase testDb, string commit)
+        {
+            Vessel vessel = new Vessel("resume-vessel-" + commit.Substring(0, 4), "https://github.com/test/resume.git");
+            vessel.TenantId = Armada.Core.Constants.DefaultTenantId;
+            vessel.UserId = Armada.Core.Constants.DefaultUserId;
+            vessel.DefaultBranch = "main";
+            vessel = await testDb.Driver.Vessels.CreateAsync(vessel).ConfigureAwait(false);
+
+            Mission mission = new Mission("interrupted landing " + commit.Substring(0, 4), "land");
+            mission.TenantId = Armada.Core.Constants.DefaultTenantId;
+            mission.UserId = Armada.Core.Constants.DefaultUserId;
+            mission.VesselId = vessel.Id;
+            mission.Persona = "Worker";
+            mission.BranchName = "armada/resume/" + commit.Substring(0, 8);
+            mission.CommitHash = commit;
+            mission.Status = MissionStatusEnum.WorkProduced;
+            return await testDb.Driver.Missions.CreateAsync(mission).ConfigureAwait(false);
+        }
+
+        // The landing records its start, then the Admiral dies before anything is published.
+        private static async Task StartThenCrashAsync(TestDatabase testDb, Mission mission)
+        {
+            CrashPointTestInjector crash = new CrashPointTestInjector(CrashPointNames.DirectLandingStarted);
+            using (CrashPoints.Install(crash))
+            {
+                try
+                {
+                    using (InterruptedLandingResumer.TrackLanding(mission.Id))
+                    {
+                        await InterruptedLandingResumer.RecordLandingStartedAsync(testDb.Driver, mission, "MergeAndPush", null).ConfigureAwait(false);
+                    }
+                }
+                catch (SimulatedCrashException)
+                {
+                }
+            }
+
+            if (!crash.Fired) throw new InvalidOperationException("the landing start crash point did not fire");
+        }
+
+        private static InterruptedLandingResumer CreateResumer(TestDatabase testDb, List<string> resumed)
+        {
+            LoggingModule logging = new LoggingModule();
+            logging.Settings.EnableConsole = false;
+            InterruptedLandingResumer resumer = new InterruptedLandingResumer(testDb.Driver, logging, (missionId, token) =>
+            {
+                // Stands for a landing that is cut off again: it records nothing and leaves the mission WorkProduced.
+                lock (resumed) resumed.Add(missionId);
+                return Task.FromResult(false);
+            });
+            resumer.Grace = TimeSpan.Zero;
+            return resumer;
+        }
+
+        private static async Task<int> CountMissionEventsAsync(TestDatabase testDb, string missionId, string eventType)
+        {
+            EnumerationResult<ArmadaEvent> events = await testDb.Driver.Events.EnumerateAsync(
+                new EnumerationQuery { MissionId = missionId, EventType = eventType }).ConfigureAwait(false);
+            return events.Objects.Count;
         }
 
         private static ArmadaSettings CreateSettings()

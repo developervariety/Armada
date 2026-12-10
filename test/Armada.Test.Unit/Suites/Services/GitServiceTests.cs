@@ -25,6 +25,156 @@ namespace Armada.Test.Unit.Suites.Services
 
         protected override async Task RunTestsAsync()
         {
+            await RunTest("GitRefWriteClassifier_LocksSharedRefWritesAndLeavesReadsAndDockCommitsUnlocked", () =>
+            {
+                AssertTrue(GitRefWriteClassifier.WritesSharedRefs(new[] { "fetch", "--all", "--prune" }), "fetch writes remote-tracking refs");
+                AssertTrue(GitRefWriteClassifier.WritesSharedRefs(new[] { "push", "origin", "main" }), "push writes remote-tracking refs");
+                AssertTrue(GitRefWriteClassifier.WritesSharedRefs(new[] { "-c", "core.quotepath=false", "update-ref", "refs/heads/x", "abc" }), "global options are skipped");
+                AssertTrue(GitRefWriteClassifier.WritesSharedRefs(new[] { "worktree", "add", "/tmp/x" }), "worktree add registers a worktree");
+                AssertTrue(GitRefWriteClassifier.WritesSharedRefs(new[] { "branch", "-D", "feature" }), "branch deletion writes a shared ref");
+                AssertTrue(GitRefWriteClassifier.WritesSharedRefs(new[] { "checkout", "-b", "feature" }), "checkout -b creates a shared ref");
+                AssertFalse(GitRefWriteClassifier.WritesSharedRefs(new[] { "branch", "--list" }), "branch --list only reads");
+                AssertFalse(GitRefWriteClassifier.WritesSharedRefs(new[] { "rev-parse", "HEAD" }), "rev-parse only reads");
+                AssertFalse(GitRefWriteClassifier.WritesSharedRefs(new[] { "commit", "-m", "x" }), "a commit moves only the dock's own branch");
+                AssertFalse(GitRefWriteClassifier.WritesSharedRefs(new[] { "worktree", "list" }), "worktree list only reads");
+                AssertFalse(GitRefWriteClassifier.WritesSharedRefs(Array.Empty<string>()), "no arguments run nothing");
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
+
+            await RunTest("SharedCloneLock_WaitTimeout_ThrowsANamedTimeoutAndKeysIgnoreTrailingSeparators", async () =>
+            {
+                SharedCloneLock locks = new SharedCloneLock();
+                locks.WaitTimeout = TimeSpan.FromSeconds(1);
+                string clone = Path.Combine(Path.GetTempPath(), "armada-clone-lock-" + Guid.NewGuid().ToString("N"));
+                AssertEqual(SharedCloneLock.NormalizeKey(clone), SharedCloneLock.NormalizeKey(clone + Path.DirectorySeparatorChar));
+                using (SharedCloneLockHandle held = await locks.AcquireAsync(clone, "git fetch").ConfigureAwait(false))
+                {
+                    AssertTrue(locks.IsHeld(clone + Path.DirectorySeparatorChar));
+                    SharedCloneLockTimeoutException? timeout = null;
+                    try
+                    {
+                        using (SharedCloneLockHandle second = await locks.AcquireAsync(clone, "git push").ConfigureAwait(false)) { }
+                    }
+                    catch (SharedCloneLockTimeoutException ex)
+                    {
+                        timeout = ex;
+                    }
+
+                    AssertNotNull(timeout, "a second command on a held clone waits, then fails with a named timeout");
+                    AssertEqual("git push", timeout!.Operation);
+                    AssertContains("shared clone", timeout.Message);
+                }
+
+                AssertFalse(locks.IsHeld(clone), "disposing the handle releases the clone");
+                ArgumentOutOfRangeException? range = null;
+                try { locks.WaitTimeout = TimeSpan.FromMilliseconds(10); }
+                catch (ArgumentOutOfRangeException ex) { range = ex; }
+                AssertNotNull(range, "a wait below one second is refused");
+            }).ConfigureAwait(false);
+
+            await RunTest("SharedCloneLock_LandingTargetKey_SeparatesHostsClonesAndBranches", async () =>
+            {
+                string clone = Path.Combine(Path.GetTempPath(), "armada-target-key-" + Guid.NewGuid().ToString("N"));
+                string key = SharedCloneLock.LandingTargetKey("admiral", clone, "main");
+                AssertEqual(key, SharedCloneLock.LandingTargetKey(null, clone + Path.DirectorySeparatorChar, "main"), "one clone and branch share one key");
+                AssertNotEqual(key, SharedCloneLock.LandingTargetKey("admiral", clone, "release"), "another branch is another key");
+                AssertNotEqual(key, SharedCloneLock.LandingTargetKey("harbor:runner-a", clone, "main"), "another host is another key");
+
+                SharedCloneLock locks = new SharedCloneLock();
+                SharedCloneLockHandle first = await locks.AcquireLandingTargetAsync(key).ConfigureAwait(false);
+                Task<SharedCloneLockHandle> second = locks.AcquireLandingTargetAsync(key);
+                await Task.Delay(100).ConfigureAwait(false);
+                AssertFalse(second.IsCompleted, "a second landing into the same clone and branch waits");
+                using (SharedCloneLockHandle other = await locks.AcquireLandingTargetAsync(SharedCloneLock.LandingTargetKey("admiral", clone, "release")).ConfigureAwait(false))
+                {
+                    AssertTrue(locks.IsLandingTargetHeld(key));
+                }
+
+                first.Dispose();
+                using (SharedCloneLockHandle handed = await second.ConfigureAwait(false))
+                {
+                    AssertTrue(locks.IsLandingTargetHeld(key), "the waiting landing holds the target once the first releases it");
+                }
+
+                AssertFalse(locks.IsLandingTargetHeld(key));
+            }).ConfigureAwait(false);
+
+            await RunTest("GitService_RefWritingCommandWaitsForTheSharedCloneLockWhileReadsDoNot", async () =>
+            {
+                string root = Path.Combine(Path.GetTempPath(), "armada-clone-lock-git-" + Guid.NewGuid().ToString("N"));
+                string origin = Path.Combine(root, "origin");
+                string bare = Path.Combine(root, "clone.git");
+                string dock = Path.Combine(root, "dock");
+                try
+                {
+                    await SeedOriginAsync(origin).ConfigureAwait(false);
+                    GitService service = CreateService();
+                    SharedCloneLock locks = new SharedCloneLock();
+                    service.CloneLock = locks;
+                    await service.CloneBareAsync(origin, bare).ConfigureAwait(false);
+                    await RunGitAsync(bare, "worktree", "add", "--detach", dock, "main").ConfigureAwait(false);
+
+                    string bareKey = SharedCloneLock.NormalizeKey(await SharedCloneLock.ResolveClonePathAsync(bare).ConfigureAwait(false));
+                    string dockKey = SharedCloneLock.NormalizeKey(await SharedCloneLock.ResolveClonePathAsync(dock).ConfigureAwait(false));
+                    AssertEqual(bareKey, dockKey, "a dock and its bare clone resolve to one clone lock");
+
+                    Task refresh;
+                    using (SharedCloneLockHandle held = await locks.AcquireAsync(bareKey, "test").ConfigureAwait(false))
+                    {
+                        refresh = service.RefreshRemoteTrackingBranchAsync(dock, "main");
+                        string? head = await service.GetHeadCommitHashAsync(dock).ConfigureAwait(false);
+                        AssertFalse(String.IsNullOrWhiteSpace(head), "a read runs while another command holds the clone");
+                        await Task.Delay(300).ConfigureAwait(false);
+                        AssertFalse(refresh.IsCompleted, "a fetch from a dock waits while the clone lock is held");
+                    }
+
+                    await refresh.ConfigureAwait(false);
+                    AssertFalse(locks.IsHeld(bareKey), "the fetch releases the clone when it ends");
+                }
+                finally
+                {
+                    if (Directory.Exists(root)) Directory.Delete(root, true);
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("TargetBranchFetch_FetchesOnlyTheTargetBranchAndFallsBackToTheFullFetch", async () =>
+            {
+                string root = Path.Combine(Path.GetTempPath(), "armada-target-fetch-" + Guid.NewGuid().ToString("N"));
+                string origin = Path.Combine(root, "origin");
+                string bare = Path.Combine(root, "clone.git");
+                try
+                {
+                    await SeedOriginAsync(origin).ConfigureAwait(false);
+                    await RunGitAsync(origin, "branch", "sibling", "main").ConfigureAwait(false);
+                    GitService service = CreateService();
+                    service.CloneLock = new SharedCloneLock();
+                    await service.CloneBareAsync(origin, bare).ConfigureAwait(false);
+                    await service.FetchAsync(bare).ConfigureAwait(false);
+                    string siblingBefore = (await RunGitAsync(bare, "rev-parse", "refs/remotes/origin/sibling").ConfigureAwait(false)).Trim();
+
+                    await CommitAsync(origin, "main", "main.txt").ConfigureAwait(false);
+                    await CommitAsync(origin, "sibling", "sibling.txt").ConfigureAwait(false);
+                    string mainTip = (await RunGitAsync(origin, "rev-parse", "main").ConfigureAwait(false)).Trim();
+                    string siblingTip = (await RunGitAsync(origin, "rev-parse", "sibling").ConfigureAwait(false)).Trim();
+
+                    bool narrow = await TargetBranchFetch.FetchAsync(service, bare, "main").ConfigureAwait(false);
+                    AssertTrue(narrow, "a known target branch is fetched alone");
+                    AssertEqual(mainTip, (await RunGitAsync(bare, "rev-parse", "refs/remotes/origin/main").ConfigureAwait(false)).Trim());
+                    AssertEqual(siblingBefore, (await RunGitAsync(bare, "rev-parse", "refs/remotes/origin/sibling").ConfigureAwait(false)).Trim(),
+                        "another vessel's branch on the same clone is not rewritten");
+
+                    bool missing = await TargetBranchFetch.FetchAsync(service, bare, "no-such-branch").ConfigureAwait(false);
+                    AssertFalse(missing, "a branch the narrow fetch cannot read falls back to the full fetch");
+                    AssertEqual(siblingTip, (await RunGitAsync(bare, "rev-parse", "refs/remotes/origin/sibling").ConfigureAwait(false)).Trim(),
+                        "the full fetch fallback refreshes every branch");
+                    AssertFalse(await TargetBranchFetch.FetchAsync(service, bare, null).ConfigureAwait(false), "an unknown target runs the full fetch");
+                }
+                finally
+                {
+                    if (Directory.Exists(root)) Directory.Delete(root, true);
+                }
+            }).ConfigureAwait(false);
+
             await RunTest("CreatePullRequestAsync_WithExplicitBase_PassesTheTargetBranchToTheConfiguredService", async () =>
             {
                 string repository = Path.Combine(Path.GetTempPath(), "armada-pr-base-" + Guid.NewGuid().ToString("N"));
@@ -2767,6 +2917,26 @@ namespace Armada.Test.Unit.Suites.Services
             string? parent = Path.GetDirectoryName(destination);
             if (!String.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
             Directory.Move(global::Test.Shared.Infrastructure.TestGitRepoHelper.CreateWorkingRepoCopy(), destination);
+        }
+
+        private static async Task SeedOriginAsync(string origin)
+        {
+            Directory.CreateDirectory(origin);
+            await RunGitAsync(origin, "init", "-b", "main").ConfigureAwait(false);
+            await RunGitAsync(origin, "config", "user.name", "Armada Tests").ConfigureAwait(false);
+            await RunGitAsync(origin, "config", "user.email", "armada-tests@example.com").ConfigureAwait(false);
+            await File.WriteAllTextAsync(Path.Combine(origin, "seed.txt"), "seed").ConfigureAwait(false);
+            await RunGitAsync(origin, "add", "seed.txt").ConfigureAwait(false);
+            await RunGitAsync(origin, "commit", "-m", "Initial").ConfigureAwait(false);
+        }
+
+        private static async Task CommitAsync(string repository, string branch, string fileName)
+        {
+            await RunGitAsync(repository, "checkout", branch).ConfigureAwait(false);
+            await File.WriteAllTextAsync(Path.Combine(repository, fileName), Guid.NewGuid().ToString("N")).ConfigureAwait(false);
+            await RunGitAsync(repository, "add", fileName).ConfigureAwait(false);
+            await RunGitAsync(repository, "commit", "-m", "Change " + fileName).ConfigureAwait(false);
+            await RunGitAsync(repository, "checkout", "main").ConfigureAwait(false);
         }
 
         internal static Task<string> RunGitAsync(string workingDirectory, params string[] args)

@@ -1806,7 +1806,7 @@ namespace Armada.Core.Services
 
             try
             {
-                await _Git.FetchAsync(repoPath, token).ConfigureAwait(false);
+                await TargetBranchFetch.FetchAsync(_Git, repoPath, entry.TargetBranch, _Logging, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -2875,7 +2875,7 @@ namespace Armada.Core.Services
         /// </summary>
         private async Task<string> CaptureRemoteTargetHeadAsync(string repoPath, string targetBranch, CancellationToken token)
         {
-            await _Git.FetchAsync(repoPath, token).ConfigureAwait(false);
+            await TargetBranchFetch.FetchAsync(_Git, repoPath, targetBranch, _Logging, token).ConfigureAwait(false);
 
             GitProcessResult result = await RunGitCapturingAsync(repoPath, token, "rev-parse", "--verify", "refs/remotes/origin/" + targetBranch).ConfigureAwait(false);
             return result.StandardOutput.Trim();
@@ -2894,7 +2894,7 @@ namespace Armada.Core.Services
         {
             try
             {
-                await _Git.FetchAsync(repoPath, token).ConfigureAwait(false);
+                await TargetBranchFetch.FetchAsync(_Git, repoPath, targetBranch, _Logging, token).ConfigureAwait(false);
                 GitProcessResult result = await RunGitCapturingAsync(
                     repoPath, token, "rev-parse", "--verify", "refs/remotes/origin/" + targetBranch).ConfigureAwait(false);
                 if (result.ExitCode != 0) return false;
@@ -2924,7 +2924,7 @@ namespace Armada.Core.Services
             string currentHead = "";
             try
             {
-                await _Git.FetchAsync(repoPath, token).ConfigureAwait(false);
+                await TargetBranchFetch.FetchAsync(_Git, repoPath, entry.TargetBranch, _Logging, token).ConfigureAwait(false);
                 GitProcessResult currentResult = await RunGitCapturingAsync(repoPath, token, "rev-parse", "--verify", "refs/remotes/origin/" + entry.TargetBranch).ConfigureAwait(false);
                 currentHead = currentResult.StandardOutput.Trim();
             }
@@ -2964,7 +2964,7 @@ namespace Armada.Core.Services
                     "origin",
                     "--force-with-lease=refs/heads/" + entry.TargetBranch + ":" + currentHead,
                     preLandRemoteTargetHead + ":refs/heads/" + entry.TargetBranch).ConfigureAwait(false);
-                await _Git.FetchAsync(repoPath, token).ConfigureAwait(false);
+                await TargetBranchFetch.FetchAsync(_Git, repoPath, entry.TargetBranch, _Logging, token).ConfigureAwait(false);
 
                 if (!await IsBranchCheckedOutInWorktreeAsync(repoPath, entry.TargetBranch, token).ConfigureAwait(false))
                 {
@@ -3050,7 +3050,7 @@ namespace Armada.Core.Services
             if (String.IsNullOrWhiteSpace(targetBranch)) throw new ArgumentNullException(nameof(targetBranch));
             if (String.IsNullOrWhiteSpace(expectedIntegrationCommit)) throw new ArgumentNullException(nameof(expectedIntegrationCommit));
 
-            await _Git.FetchAsync(repoPath, token).ConfigureAwait(false);
+            await TargetBranchFetch.FetchAsync(_Git, repoPath, targetBranch, _Logging, token).ConfigureAwait(false);
 
             string remoteRef = "refs/remotes/origin/" + targetBranch;
             string localRef = "refs/heads/" + targetBranch;
@@ -3565,6 +3565,16 @@ namespace Armada.Core.Services
         /// the raw failure signal instead of a wrapped exception message.
         /// </summary>
         private async Task<GitProcessResult> RunGitCapturingAsync(string workingDir, CancellationToken token, params string[] args)
+        {
+            // A command that writes refs every dock of the clone shares (push, fetch, update-ref, branch and worktree
+            // changes) holds the shared clone lock for its run, like every GitService command.
+            using (SharedCloneLockHandle? held = await SharedCloneLock.Default.AcquireForGitAsync(workingDir, args, token).ConfigureAwait(false))
+            {
+                return await RunGitCapturingCoreAsync(workingDir, token, args).ConfigureAwait(false);
+            }
+        }
+
+        private async Task<GitProcessResult> RunGitCapturingCoreAsync(string workingDir, CancellationToken token, params string[] args)
         {
             // Fail fast on credential prompts instead of waiting on a terminal nobody answers.
             ProcessStartInfo startInfo = GitProcessStartInfo.Create(workingDir, args);
