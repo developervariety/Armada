@@ -200,7 +200,8 @@ namespace Armada.Test.Unit.Suites.Database
                     MissionAssignmentStateEnum.Provisioning,
                     MissionAssignmentStateEnum.Assigned,
                     MissionAssignmentStateEnum.Failed,
-                    MissionAssignmentStateEnum.WaitingForProviderUsage
+                    MissionAssignmentStateEnum.WaitingForProviderUsage,
+                    MissionAssignmentStateEnum.LaunchFailing
                 };
 
                 MissionAssignmentStateEnum[] actual = Enum.GetValues<MissionAssignmentStateEnum>();
