@@ -177,7 +177,7 @@ namespace Armada.Server.Routes
                 }
                 catch (Exception ex)
                 {
-                    results.Add(new { Name = "Settings", Status = "Fail", Message = "Error checking settings: " + ex.Message });
+                    results.Add(new { Name = "Settings", Status = "Fail", Message = showHostDetails ? "Error checking settings: " + ex.Message : "Error checking settings" });
                 }
 
                 // 2. Git Availability
@@ -216,7 +216,7 @@ namespace Armada.Server.Routes
                     {
                         DatabaseSettings db = _settings.Database;
                         string target = showHostDetails
-                            ? $"{db.Type} database at {db.Hostname}:{db.Port} / {db.DatabaseName}"
+                            ? $"{db.Type} database at {db.Hostname}:{db.EffectivePort} / {db.DatabaseName}"
                             : $"{db.Type} database";
                         // Query through the Admiral's own driver so the check reflects the database it uses, and report
                         // Pass only after it answered.
@@ -232,7 +232,8 @@ namespace Armada.Server.Routes
                 }
                 catch (Exception ex)
                 {
-                    results.Add(new { Name = "Database", Status = "Fail", Message = "Error checking database: " + ex.Message });
+                    // A driver or settings error can name the database host, so only a global administrator sees it.
+                    results.Add(new { Name = "Database", Status = "Fail", Message = showHostDetails ? "Error checking database: " + ex.Message : "Error checking database" });
                 }
 
                 // 4. Admiral Server (self-check — always passes if we reach here)
@@ -252,7 +253,7 @@ namespace Armada.Server.Routes
                 }
                 catch (Exception ex)
                 {
-                    results.Add(new { Name = "Stalled Captains", Status = "Fail", Message = "Error checking captains: " + ex.Message });
+                    results.Add(new { Name = "Stalled Captains", Status = "Fail", Message = showHostDetails ? "Error checking captains: " + ex.Message : "Error checking captains" });
                 }
 
                 // 6. Failed Missions -- use count-only query to avoid hydrating all failed rows
@@ -269,36 +270,7 @@ namespace Armada.Server.Routes
                 }
                 catch (Exception ex)
                 {
-                    results.Add(new { Name = "Failed Missions", Status = "Fail", Message = "Error checking missions: " + ex.Message });
-                }
-
-                // 6b. Persona Routing: a Smart Routing persona entry that no captain matches is passed over silently at dispatch.
-                try
-                {
-                    UsageRoutingSettings routing = _settings.ModelTier.UsageRouting;
-                    if (!routing.Enabled)
-                    {
-                        results.Add(new { Name = "Persona Routing", Status = "Pass", Message = "Smart Routing is off; persona routes do not apply" });
-                    }
-                    else
-                    {
-                        List<Captain> routingCaptains = await _database.Captains.EnumerateAsync().ConfigureAwait(false);
-                        List<string> unmatched = PersonaRoutingAudit.FindUnmatched(_settings.ModelTier, routing, routingCaptains);
-                        if (unmatched.Count == 0)
-                            results.Add(new { Name = "Persona Routing", Status = "Pass", Message = "Every persona route and model-list entry matches at least one captain" });
-                        else
-                        {
-                            // Account and model names come from the Admiral's settings, so only a global administrator sees them.
-                            string summary = unmatched.Count + " persona routing entr" + (unmatched.Count == 1 ? "y matches no captain and is" : "ies match no captain and are") + " skipped at dispatch";
-                            results.Add(new { Name = "Persona Routing", Status = "Warn", Message = showHostDetails
-                                ? summary + ": " + String.Join("; ", unmatched.Take(20))
-                                : summary });
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    results.Add(new { Name = "Persona Routing", Status = "Fail", Message = "Error checking persona routing: " + ex.Message });
+                    results.Add(new { Name = "Failed Missions", Status = "Fail", Message = showHostDetails ? "Error checking missions: " + ex.Message : "Error checking missions" });
                 }
 
                 // 7. Agent Runtimes
@@ -342,12 +314,42 @@ namespace Armada.Server.Routes
                     }
                 }
 
+                // 8. Persona Routing: a Smart Routing persona entry that no captain matches is passed over silently at dispatch.
+                try
+                {
+                    UsageRoutingSettings routing = _settings.ModelTier.UsageRouting;
+                    if (!routing.Enabled)
+                    {
+                        results.Add(new { Name = "Persona Routing", Status = "Pass", Message = "Smart Routing is off; persona routes do not apply" });
+                    }
+                    else
+                    {
+                        List<Captain> routingCaptains = await _database.Captains.EnumerateAsync().ConfigureAwait(false);
+                        List<string> unmatched = PersonaRoutingAudit.FindUnmatched(_settings.ModelTier, routing, routingCaptains);
+                        if (unmatched.Count == 0)
+                            results.Add(new { Name = "Persona Routing", Status = "Pass", Message = "Every persona route and model-list entry matches at least one captain" });
+                        else
+                        {
+                            // Account and model names come from the Admiral's settings, so only a global administrator sees them.
+                            string summary = unmatched.Count + " persona routing entr" + (unmatched.Count == 1 ? "y matches no captain and is" : "ies match no captain and are") + " skipped at dispatch";
+                            results.Add(new { Name = "Persona Routing", Status = "Warn", Message = showHostDetails
+                                ? summary + ": " + String.Join("; ", unmatched.Take(20)) + (unmatched.Count > 20 ? "; and " + (unmatched.Count - 20) + " more" : String.Empty)
+                                : summary });
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // An exception from the captain query can name the database host, so only a global administrator sees it.
+                    results.Add(new { Name = "Persona Routing", Status = "Fail", Message = showHostDetails ? "Error checking persona routing: " + ex.Message : "Error checking persona routing" });
+                }
+
                 return results;
             },
             api => api
                 .WithTag("Status")
                 .WithSummary("Run system health diagnostics")
-                .WithDescription("Runs the system health checks (settings, git, database, admiral, stalled captains, failed missions, persona routing and agent runtimes) and returns results as a JSON array of Name, Status and Message.")
+                .WithDescription("Runs the system health checks (settings, git, database, admiral, stalled captains, failed missions, agent runtimes and persona routing) and returns results as a JSON array of Name, Status and Message.")
                 .WithSecurity("ApiKey"));
 
             app.Post("/api/v1/server/stop", async (ApiRequest req) =>

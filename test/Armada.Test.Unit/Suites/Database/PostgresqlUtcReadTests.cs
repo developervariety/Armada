@@ -1,16 +1,16 @@
 namespace Armada.Test.Unit.Suites.Database
 {
     using System;
-    using System.Data.Common;
     using System.Threading.Tasks;
+    using Microsoft.Data.Sqlite;
     using Armada.Core.Database;
     using Armada.Core.Database.Mysql;
     using Armada.Core.Database.Postgresql;
     using Armada.Core.Database.Sqlite;
     using Armada.Core.Database.SqlServer;
     using Armada.Core.Enums;
+    using Armada.Core.Models;
     using Armada.Test.Common;
-    using Microsoft.Data.Sqlite;
 
     /// <summary>
     /// Verifies that PostgreSQL timestamp reads return the stored UTC instant whatever the host time zone,
@@ -116,6 +116,22 @@ namespace Armada.Test.Unit.Suites.Database
                         AssertEqual(utc, bound, "a production fact bound for a native column keeps the UTC wall time");
                         AssertEqual(DateTimeKind.Utc, bound.Kind, "the native binding is marked UTC");
                     }
+                });
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
+
+            await RunTest("DataExpiryCutoffs_AClockWithNoKind_IsUtcAndNotShiftedByTheHostOffset", () =>
+            {
+                RunUnderTokyo(() =>
+                {
+                    DateTime utc = new DateTime(2026, 8, 20, 12, 0, 0, DateTimeKind.Utc);
+                    DataExpiryCutoffs fromUnspecified = DataExpiryCutoffs.FromRetention(DateTime.SpecifyKind(utc, DateTimeKind.Unspecified), 2, 3, 4);
+                    AssertEqual(utc.AddDays(-2), fromUnspecified.RecordCutoffUtc!.Value, "a run clock with no kind is already UTC");
+                    AssertEqual(DateTimeKind.Utc, fromUnspecified.RecordCutoffUtc!.Value.Kind, "the cutoff is marked UTC");
+                    AssertEqual(utc.AddDays(-3), fromUnspecified.ProductionFactCutoffUtc!.Value);
+                    AssertEqual(utc.AddDays(-4), fromUnspecified.RequestHistoryCutoffUtc!.Value);
+                    AssertEqual(utc.AddDays(-2), DataExpiryCutoffs.FromRetention(utc.ToLocalTime(), 2, 0).RecordCutoffUtc!.Value, "a local run clock converts to the same instant");
+                    AssertEqual(utc.AddDays(-2), DataExpiryCutoffs.FromRetention(utc, 2, 0).RecordCutoffUtc!.Value, "a UTC run clock is unchanged");
                 });
                 return Task.CompletedTask;
             }).ConfigureAwait(false);

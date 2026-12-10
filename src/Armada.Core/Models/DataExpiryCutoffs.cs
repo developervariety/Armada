@@ -2,6 +2,7 @@ namespace Armada.Core.Models
 {
     using System;
     using System.Collections.Generic;
+    using Armada.Core.Database;
     using Armada.Core.Services;
 
     /// <summary>
@@ -56,7 +57,7 @@ namespace Armada.Core.Models
             if (dataRetentionDays < 0) throw new ArgumentOutOfRangeException(nameof(dataRetentionDays), "Must be >= 0");
             if (productionFactRetentionDays < 0) throw new ArgumentOutOfRangeException(nameof(productionFactRetentionDays), "Must be >= 0");
             if (requestHistoryRetentionDays < 0) throw new ArgumentOutOfRangeException(nameof(requestHistoryRetentionDays), "Must be >= 0");
-            DateTime now = nowUtc.Kind == DateTimeKind.Utc ? nowUtc : DateTime.SpecifyKind(nowUtc.ToUniversalTime(), DateTimeKind.Utc);
+            DateTime now = UtcClock.ToUtc(nowUtc);
             return new DataExpiryCutoffs
             {
                 RecordCutoffUtc = dataRetentionDays > 0 ? now.AddDays(-dataRetentionDays) : null,

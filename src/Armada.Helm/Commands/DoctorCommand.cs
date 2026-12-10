@@ -41,7 +41,7 @@ namespace Armada.Helm.Commands
             if (issues < 0) throw new ArgumentOutOfRangeException(nameof(issues));
             if (warnings < 0) throw new ArgumentOutOfRangeException(nameof(warnings));
             if (issues == 0 && warnings == 0) return "All checks passed.";
-            if (issues == 0) return "No failures, " + warnings + " warning(s).";
+            if (issues == 0) return "No failures, " + warnings + " warning(s). See the WARN lines above.";
             if (warnings == 0) return issues + " issue(s) found. See suggestions above.";
             return issues + " issue(s) found and " + warnings + " warning(s). See suggestions above.";
         }
@@ -69,21 +69,23 @@ namespace Armada.Helm.Commands
         {
             if (database == null) throw new ArgumentNullException(nameof(database));
 
-            LoggingModule logging = new LoggingModule();
-            logging.Settings.EnableConsole = false;
-            DatabaseDriver driver;
-            try
+            using (LoggingModule logging = new LoggingModule())
             {
-                driver = DatabaseDriverFactory.Create(database, logging);
-            }
-            catch (Exception ex)
-            {
-                return ex.Message;
-            }
+                logging.Settings.EnableConsole = false;
+                DatabaseDriver driver;
+                try
+                {
+                    driver = DatabaseDriverFactory.Create(database, logging);
+                }
+                catch (Exception ex)
+                {
+                    return ex.Message;
+                }
 
-            using (driver)
-            {
-                return await DoctorDatabaseProbe.ProbeAsync(token => driver.GetSchemaVersionAsync(token), timeout).ConfigureAwait(false);
+                using (driver)
+                {
+                    return await DoctorDatabaseProbe.ProbeAsync(token => driver.GetSchemaVersionAsync(token), timeout).ConfigureAwait(false);
+                }
             }
         }
 
@@ -215,7 +217,7 @@ namespace Armada.Helm.Commands
 
             // A server database is queried, so PASS means it answered rather than that it is configured.
             DatabaseSettings database = settings.Database;
-            string target = database.Type + " database at " + database.Hostname + ":" + database.Port + " / " + database.DatabaseName;
+            string target = database.Type + " database at " + database.Hostname + ":" + database.EffectivePort + " / " + database.DatabaseName;
             string? failure = await ProbeServerDatabaseAsync(database, _DatabaseProbeTimeout).ConfigureAwait(false);
             if (failure == null)
             {

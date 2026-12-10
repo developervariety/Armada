@@ -46,7 +46,7 @@ namespace Armada.Core.Services
 
         /// <summary>
         /// The account home's login file is a symbolic link or reparse point. The runtime would read another file's
-        /// login through it (and could renew that login's refresh token), so the home is not probed.
+        /// login through it (and could renew that login's refresh token), so the home is neither probed nor launched.
         /// </summary>
         public const string ReasonCredentialLink = "account_login_credential_link";
 
@@ -96,12 +96,9 @@ namespace Armada.Core.Services
 
             string? loginFile = CaptainAccountLaunch.LoginFilePath(account);
             if (loginFile != null && CaptainAccountLaunch.IsLinkOrReparsePoint(new FileInfo(loginFile))) return ReasonCredentialLink;
-            if (runtime == AgentRuntimeEnum.ClaudeCode)
-            {
-                // The end of the refresh chain: past it, only a new login clears the account, whatever the CLI says now.
-                DateTime? signInEnd = ReadSignInEnd(account);
-                if (signInEnd.HasValue && signInEnd.Value <= DateTime.UtcNow) return ReasonLoginExpired;
-            }
+            // The runtime's own status command always decides readiness. The login file can be older than the login the
+            // runtime holds (a renewed access token, or a credential kept in another store), so its dates never refuse
+            // an account here.
 
             ProcessStartInfo info = new ProcessStartInfo(executable)
             {
@@ -155,8 +152,9 @@ namespace Armada.Core.Services
 
         /// <summary>
         /// When a Claude Code account's sign-in ends for good: the <c>refreshTokenExpiresAt</c> of the account home's
-        /// login file, which renewing the access token does not move. Reads the file only; never writes or renews it, and
-        /// reads no token. Null when the account is not a Claude Code login home, the file is missing, larger than 64 KB,
+        /// login file, which renewing the access token does not move. Informational only, for reporting when a sign-in
+        /// expires: <see cref="RunAsync"/> never refuses an account on it, because the runtime's status command decides
+        /// whether the login is current. Reads the file only; never writes or renews it, and reads no token. Null when the account is not a Claude Code login home, the file is missing, larger than 64 KB,
         /// a symbolic link or reparse point, not a login document, or records no such date.
         /// </summary>
         /// <param name="account">Account whose login home is read.</param>

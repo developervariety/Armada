@@ -475,7 +475,12 @@ accept billing terms.
   the settings-file watcher; a refused reload keeps the current policy.
 - A missing home, missing login file, or unset Cursor key variable makes the
   account `Exhausted` with reason `account_home_missing`,
-  `account_login_missing`, or `account_launch_credential_unavailable`. This is
+  `account_login_missing`, or `account_launch_credential_unavailable`. A login
+  file that is a symbolic link or reparse point makes it `Exhausted` with
+  `account_login_credential_link`: the runtime would read and renew another
+  file's login through it. A Cursor key file that is a link reads as
+  `account_launch_credential_unavailable`, and a usage read through a linked
+  credential file fails with `usage_credentials_link_refused`. This is
   visible in settings status and the usage preview, and removes the account's
   captains when Smart Routing is enabled. When no captain is left, the routing
   decision `reason` is the first such account code rather than
@@ -570,6 +575,11 @@ login:
 | `Codex` | `codex login status` with `CODEX_HOME` | Exit 0 is ready; `Not logged in` is `account_login_expired` |
 | `OpenCode` | None used | `opencode auth list` exits 0 with human-readable text even with no credential, so only the file check applies |
 | `Cursor` | None used | `cursor-agent status` reports the stored login and ignores `CURSOR_API_KEY`, so only the variable or key file check applies |
+
+The status command alone decides whether a Claude Code login is current.
+Armada never refuses an account on the `refreshTokenExpiresAt` date in its
+`.credentials.json`, because the file can trail the login the CLI holds. The
+probe never writes the login file.
 
 A probe that runs longer than `loginProbeTimeoutSeconds` (default 10, range
 1–60) is stopped and reports `account_login_probe_timeout`. A CLI that cannot

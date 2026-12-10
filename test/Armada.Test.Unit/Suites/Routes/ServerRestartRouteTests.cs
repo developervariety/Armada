@@ -10,6 +10,7 @@ namespace Armada.Test.Unit.Suites.Routes
     using System.Text.Json;
     using System.Threading;
     using System.Threading.Tasks;
+    using Microsoft.Data.Sqlite;
     using SyslogLogging;
     using WatsonWebserver;
     using WatsonWebserver.Core;
@@ -145,6 +146,7 @@ namespace Armada.Test.Unit.Suites.Routes
                         DoctorRow database = checks.Single(c => c.Name == "Database");
                         AssertEqual("Pass", database.Status, "the configured server database answered through the Admiral's driver: " + database.Message);
                         AssertContains("answered a query", database.Message, "Pass names the query, not mere configuration");
+                        AssertContains("db.example.invalid:5432 / armada", database.Message, "an unset port reads as the provider default, never :0");
 
                         DoctorRow routingRow = checks.Single(c => c.Name == "Persona Routing");
                         AssertEqual("Warn", routingRow.Status, routingRow.Message);
@@ -152,6 +154,92 @@ namespace Armada.Test.Unit.Suites.Routes
                         AssertFalse(routingRow.Message.Contains("Worker route 1", StringComparison.Ordinal), "a route that admits a captain is not reported: " + routingRow.Message);
                     }
                 }
+            });
+
+            await RunTest("Doctor_NonAdminCaller_SeesNoDatabaseHostDriverErrorOrRoutingNames_OnPassWarnAndFail", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Captain worker = new Captain("doctor-redaction-worker") { Model = "example/standard", Tier = CaptainTierEnum.Standard, State = CaptainStateEnum.Idle };
+                    await testDb.Driver.Captains.CreateAsync(worker).ConfigureAwait(false);
+                    TenantMetadata tenant = await testDb.Driver.Tenants.CreateAsync(new TenantMetadata("doctor-redaction-" + Guid.NewGuid().ToString("N"))).ConfigureAwait(false);
+                    UserMaster user = new UserMaster(tenant.Id, "doctor-redaction-" + Guid.NewGuid().ToString("N") + "@example.invalid", "doctor-test-password");
+                    user.IsTenantAdmin = true;
+                    user = await testDb.Driver.Users.CreateAsync(user).ConfigureAwait(false);
+                    Credential credential = await testDb.Driver.Credentials.CreateAsync(new Credential(tenant.Id, user.Id)).ConfigureAwait(false);
+
+                    ArmadaSettings settings = new ArmadaSettings();
+                    settings.ApiKey = "doctor-key";
+                    settings.Database.Type = DatabaseTypeEnum.Postgresql;
+                    settings.Database.Hostname = "db.example.invalid";
+                    settings.Database.DatabaseName = "armada";
+                    UsageRoutingSettings routing = settings.ModelTier.UsageRouting;
+                    routing.Enabled = true;
+                    routing.Accounts = new List<UsageAccountSettings> { new UsageAccountSettings { Id = "live-account", CaptainIds = new List<string> { worker.Id } } };
+                    routing.PersonaRoutes["Worker"] = new List<UsageRouteSettings> { new UsageRouteSettings { AccountId = "missing-account" } };
+
+                    using (StatusRouteHost host = StatusRouteHost.Start(testDb, settings, () => { }))
+                    {
+                        List<DoctorRow> tenantRows = await GetDoctorAsync(host, "Authorization", "Bearer " + credential.BearerToken).ConfigureAwait(false);
+                        AssertEqual("Postgresql database answered a query", tenantRows.Single(c => c.Name == "Database").Message, "a non-admin Pass names the provider only");
+                        DoctorRow tenantWarn = tenantRows.Single(c => c.Name == "Persona Routing");
+                        AssertEqual("Warn", tenantWarn.Status, tenantWarn.Message);
+                        AssertEqual("1 persona routing entry matches no captain and is skipped at dispatch", tenantWarn.Message, "a non-admin Warn carries the count only");
+                        AssertNoHostOrRoutingDetail(tenantRows);
+
+                        // Break the schema table and the captain table so the database probe and the captain queries throw.
+                        using (SqliteConnection conn = new SqliteConnection(testDb.ConnectionString))
+                        {
+                            await conn.OpenAsync().ConfigureAwait(false);
+                            using (SqliteCommand cmd = conn.CreateCommand())
+                            {
+                                cmd.CommandText = "PRAGMA foreign_keys = OFF; DROP TABLE IF EXISTS schema_migrations; CREATE TABLE schema_migrations (doctor_probe INTEGER); DROP TABLE captains;";
+                                await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+                            }
+                        }
+
+                        List<DoctorRow> adminRows = await GetDoctorAsync(host, "X-Api-Key", "doctor-key").ConfigureAwait(false);
+                        DoctorRow adminDatabase = adminRows.Single(c => c.Name == "Database");
+                        AssertEqual("Fail", adminDatabase.Status, adminDatabase.Message);
+                        AssertContains("db.example.invalid:5432 / armada did not answer: ", adminDatabase.Message, "a global admin sees the target and the driver error");
+                        DoctorRow adminRouting = adminRows.Single(c => c.Name == "Persona Routing");
+                        AssertEqual("Fail", adminRouting.Status, adminRouting.Message);
+                        AssertContains("Error checking persona routing: ", adminRouting.Message, "a global admin sees the exception text");
+
+                        List<DoctorRow> tenantFailRows = await GetDoctorAsync(host, "Authorization", "Bearer " + credential.BearerToken).ConfigureAwait(false);
+                        DoctorRow tenantDatabase = tenantFailRows.Single(c => c.Name == "Database");
+                        AssertEqual("Fail", tenantDatabase.Status, tenantDatabase.Message);
+                        AssertEqual("Postgresql database did not answer", tenantDatabase.Message, "a non-admin Fail carries no driver error");
+                        DoctorRow tenantRouting = tenantFailRows.Single(c => c.Name == "Persona Routing");
+                        AssertEqual("Fail", tenantRouting.Status, tenantRouting.Message);
+                        AssertEqual("Error checking persona routing", tenantRouting.Message, "a non-admin Fail carries no exception text");
+                        AssertEqual("Error checking captains", tenantFailRows.Single(c => c.Name == "Stalled Captains").Message, "every doctor catch withholds exception text from a non-admin");
+                        AssertNoHostOrRoutingDetail(tenantFailRows);
+                    }
+                }
+            });
+
+            await RunTest("DatabaseSettings_EffectivePort_UsesTheProviderDefaultWhenUnset_AndIsNeverSerialized", () =>
+            {
+                DatabaseSettings db = new DatabaseSettings();
+                AssertEqual(0, db.EffectivePort, "SQLite has no server port");
+                db.Type = DatabaseTypeEnum.Postgresql;
+                AssertEqual(5432, db.EffectivePort);
+                db.Type = DatabaseTypeEnum.Mysql;
+                AssertEqual(3306, db.EffectivePort);
+                db.Type = DatabaseTypeEnum.SqlServer;
+                AssertEqual(1433, db.EffectivePort);
+                AssertContains("Server=localhost,1433;", db.GetConnectionString(), "the connection string uses the same effective port");
+                db.Port = 6543;
+                AssertEqual(6543, db.EffectivePort, "a configured port wins");
+                db.Type = DatabaseTypeEnum.Postgresql;
+                AssertEqual(6543, db.EffectivePort);
+                AssertContains("Port=6543;", db.GetConnectionString());
+
+                string json = JsonSerializer.Serialize(db);
+                AssertFalse(json.Contains("EffectivePort", StringComparison.OrdinalIgnoreCase), "the derived port is never written to settings: " + json);
+                DatabaseSettings roundTrip = JsonSerializer.Deserialize<DatabaseSettings>(json)!;
+                AssertEqual(6543, roundTrip.Port);
             });
 
             await RunTest("PersonaRoutingAudit_NamesRoutesAndModelListEntriesNoEligibleCaptainMatches", () =>
@@ -226,7 +314,7 @@ namespace Armada.Test.Unit.Suites.Routes
             {
                 AssertEqual("All checks passed.", DoctorCommand.SummaryText(0, 0));
                 AssertEqual("green", DoctorCommand.SummaryColor(0, 0));
-                AssertEqual("No failures, 2 warning(s).", DoctorCommand.SummaryText(0, 2), "warnings with no failure are counted, not hidden");
+                AssertEqual("No failures, 2 warning(s). See the WARN lines above.", DoctorCommand.SummaryText(0, 2), "warnings with no failure are counted, not hidden");
                 AssertEqual("gold1", DoctorCommand.SummaryColor(0, 2));
                 AssertEqual("1 issue(s) found. See suggestions above.", DoctorCommand.SummaryText(1, 0));
                 AssertEqual("3 issue(s) found and 1 warning(s). See suggestions above.", DoctorCommand.SummaryText(3, 1));
@@ -244,6 +332,34 @@ namespace Armada.Test.Unit.Suites.Routes
                 int port = ((IPEndPoint)listener.LocalEndpoint).Port;
                 listener.Stop();
                 return port;
+            }
+        }
+
+        private static async Task<List<DoctorRow>> GetDoctorAsync(StatusRouteHost host, string header, string value)
+        {
+            using (HttpRequestMessage request = new HttpRequestMessage(System.Net.Http.HttpMethod.Get, "/api/v1/doctor"))
+            {
+                request.Headers.TryAddWithoutValidation(header, value);
+                using (HttpResponseMessage response = await host.Client.SendAsync(request).ConfigureAwait(false))
+                {
+                    string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    if (response.StatusCode != HttpStatusCode.OK) throw new InvalidOperationException("doctor returned " + (int)response.StatusCode + ": " + body);
+                    return JsonSerializer.Deserialize<List<DoctorRow>>(body, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+                }
+            }
+        }
+
+        private void AssertNoHostOrRoutingDetail(List<DoctorRow> rows)
+        {
+            foreach (DoctorRow row in rows)
+            {
+                AssertFalse(row.Message.Contains("db.example.invalid", StringComparison.Ordinal), row.Name + " names the database host: " + row.Message);
+                AssertFalse(row.Message.Contains(":5432", StringComparison.Ordinal), row.Name + " names the database port: " + row.Message);
+                AssertFalse(row.Message.Contains("missing-account", StringComparison.Ordinal), row.Name + " names a routing account: " + row.Message);
+                AssertFalse(row.Message.Contains("Worker route", StringComparison.Ordinal), row.Name + " names a persona route: " + row.Message);
+                AssertFalse(row.Message.Contains("no such", StringComparison.OrdinalIgnoreCase), row.Name + " carries a driver error: " + row.Message);
+                AssertFalse(row.Message.Contains("SQLite Error", StringComparison.OrdinalIgnoreCase), row.Name + " carries a driver error: " + row.Message);
+                AssertFalse(row.Message.Contains("/", StringComparison.Ordinal) || row.Message.Contains("\\", StringComparison.Ordinal), row.Name + " carries a host path: " + row.Message);
             }
         }
 

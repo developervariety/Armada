@@ -221,6 +221,8 @@ namespace Armada.Core.Services
             string? credential = String.IsNullOrWhiteSpace(account.CredentialEnv) ? null : Environment.GetEnvironmentVariable(account.CredentialEnv);
             if (!String.IsNullOrWhiteSpace(credential)) return credential.Trim();
             if (String.IsNullOrWhiteSpace(account.CredentialFilePath)) return null;
+            // A link could hand this account another account's credential, so a credential is never read through one.
+            if (CaptainAccountLaunch.IsLinkOrReparsePoint(new FileInfo(account.CredentialFilePath))) throw new UsageCollectionException(CredentialLinkRefused);
             using (FileStream stream = new FileStream(account.CredentialFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 return (await ReadBoundedAsync(stream, token).ConfigureAwait(false)).Trim();
         }
@@ -230,6 +232,8 @@ namespace Armada.Core.Services
             string? credential = String.IsNullOrWhiteSpace(account.LaunchCredentialEnv) ? null : Environment.GetEnvironmentVariable(account.LaunchCredentialEnv);
             if (String.IsNullOrWhiteSpace(credential) && !String.IsNullOrWhiteSpace(account.LaunchCredentialFile))
             {
+                // A link could hand this account another account's key, so a key is never read through one.
+                if (CaptainAccountLaunch.IsLinkOrReparsePoint(new FileInfo(account.LaunchCredentialFile))) throw new UsageCollectionException(CredentialLinkRefused);
                 using (FileStream stream = new FileStream(account.LaunchCredentialFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     credential = await ReadBoundedAsync(stream, token).ConfigureAwait(false);
             }

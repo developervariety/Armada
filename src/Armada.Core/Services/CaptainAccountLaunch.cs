@@ -176,7 +176,10 @@ namespace Armada.Core.Services
 
         /// <summary>
         /// Check that the account's login is present. Returns null when ready or when the account has no login
-        /// binding; otherwise a safe reason code. This checks presence only; the runtime itself decides validity.
+        /// binding; otherwise a safe reason code. This checks presence only; the runtime itself decides validity. A
+        /// login file that is a symbolic link or reparse point is refused with
+        /// <see cref="AccountLoginProbe.ReasonCredentialLink"/>: the runtime would read and renew another file's login
+        /// through it.
         /// </summary>
         public static string? CheckReadiness(UsageAccountSettings account, Func<string, string?>? readEnvironment = null)
         {
@@ -188,7 +191,9 @@ namespace Armada.Core.Services
             string home = account.HomeDirectory!;
             if (!Directory.Exists(home)) return ReasonHomeMissing;
             string? login = LoginFilePath(account);
-            return login != null && !File.Exists(login) ? ReasonLoginMissing : null;
+            if (login == null) return null;
+            if (IsLinkOrReparsePoint(new FileInfo(login))) return AccountLoginProbe.ReasonCredentialLink;
+            return !File.Exists(login) ? ReasonLoginMissing : null;
         }
 
         /// <summary>

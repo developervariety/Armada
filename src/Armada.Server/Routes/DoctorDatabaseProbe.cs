@@ -39,8 +39,14 @@ namespace Armada.Server.Routes
                     return ex.Message;
                 }
 
-                // A driver that ignores the token must not hold the doctor response open.
-                Task finished = await Task.WhenAny(running, Task.Delay(timeout)).ConfigureAwait(false);
+                // A driver that ignores the token must not hold the doctor response open. The timer is cancelled as soon
+                // as the query finishes, so an early answer leaves no timer queued.
+                Task finished;
+                using (CancellationTokenSource delayCts = new CancellationTokenSource())
+                {
+                    finished = await Task.WhenAny(running, Task.Delay(timeout, delayCts.Token)).ConfigureAwait(false);
+                    delayCts.Cancel();
+                }
                 if (finished != running)
                 {
                     cts.Cancel();
