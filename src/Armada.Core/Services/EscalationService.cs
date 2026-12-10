@@ -25,6 +25,8 @@ namespace Armada.Core.Services
         private HttpClient _HttpClient;
 
         private ConcurrentDictionary<string, DateTime> _Cooldowns = new ConcurrentDictionary<string, DateTime>();
+        private readonly SemaphoreSlim _CooldownLoadLock = new SemaphoreSlim(1, 1);
+        private bool _CooldownsLoaded = false;
 
         private static readonly JsonSerializerOptions _JsonOptions = new JsonSerializerOptions
         {
@@ -144,6 +146,8 @@ namespace Armada.Core.Services
 
         private async Task ExecuteActionAsync(EscalationRule rule, string entityId, string message, CancellationToken token)
         {
+            await EnsureCooldownsLoadedAsync(token).ConfigureAwait(false);
+
             // Check cooldown
             string cooldownKey = rule.Trigger.ToString() + ":" + entityId;
             if (_Cooldowns.TryGetValue(cooldownKey, out DateTime lastFired))
@@ -152,7 +156,9 @@ namespace Armada.Core.Services
                     return;
             }
 
-            _Cooldowns[cooldownKey] = DateTime.UtcNow;
+            DateTime firedUtc = DateTime.UtcNow;
+            _Cooldowns[cooldownKey] = firedUtc;
+            await PersistCooldownAsync(cooldownKey, firedUtc, token).ConfigureAwait(false);
 
             switch (rule.Action)
             {
@@ -168,6 +174,61 @@ namespace Armada.Core.Services
             // Also log a signal for audit trail
             Signal signal = new Signal(SignalTypeEnum.Error, "Escalation: " + message);
             await _Database.Signals.CreateAsync(signal, token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Restore the persisted cooldowns once, before the first rule fires, so an admiral restart does not fire a
+        /// rule again inside its cooldown. Rows older than the longest configured cooldown can no longer suppress a
+        /// fire and are removed. A store failure is logged and the service keeps its cooldowns in memory.
+        /// </summary>
+        private async Task EnsureCooldownsLoadedAsync(CancellationToken token)
+        {
+            if (_CooldownsLoaded) return;
+            await _CooldownLoadLock.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                if (_CooldownsLoaded) return;
+                if (_Database.EscalationCooldowns != null)
+                {
+                    try
+                    {
+                        int longestMinutes = _Settings.EscalationRules.Count == 0 ? 0 : _Settings.EscalationRules.Max(r => r.CooldownMinutes);
+                        DateTime cutoff = DateTime.UtcNow.AddMinutes(-Math.Max(longestMinutes, 1));
+                        int removed = await _Database.EscalationCooldowns.DeleteOlderThanAsync(cutoff, token).ConfigureAwait(false);
+                        Dictionary<string, DateTime> stored = await _Database.EscalationCooldowns.ReadAllAsync(token).ConfigureAwait(false);
+                        foreach (KeyValuePair<string, DateTime> pair in stored)
+                        {
+                            _Cooldowns.AddOrUpdate(pair.Key, pair.Value, (key, current) => current > pair.Value ? current : pair.Value);
+                        }
+
+                        if (stored.Count > 0 || removed > 0)
+                            _Logging.Info(_Header + "restored " + stored.Count + " escalation cooldown(s); removed " + removed + " expired");
+                    }
+                    catch (Exception ex) when (!(ex is OperationCanceledException))
+                    {
+                        _Logging.Warn(_Header + "escalation cooldowns could not be restored; cooldowns are kept in memory only: " + ex.Message);
+                    }
+                }
+
+                _CooldownsLoaded = true;
+            }
+            finally
+            {
+                _CooldownLoadLock.Release();
+            }
+        }
+
+        private async Task PersistCooldownAsync(string cooldownKey, DateTime firedUtc, CancellationToken token)
+        {
+            if (_Database.EscalationCooldowns == null) return;
+            try
+            {
+                await _Database.EscalationCooldowns.SaveAsync(cooldownKey, firedUtc, token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                _Logging.Warn(_Header + "escalation cooldown " + cooldownKey + " was not persisted; a restart may fire it again inside its cooldown: " + ex.Message);
+            }
         }
 
         private async Task SendWebhookAsync(EscalationRule rule, string message, CancellationToken token)

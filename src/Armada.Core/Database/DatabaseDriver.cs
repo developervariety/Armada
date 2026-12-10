@@ -159,6 +159,12 @@ namespace Armada.Core.Database
         /// </summary>
         public IDispatchHoldMethods DispatchHolds { get; protected set; } = null!;
 
+        /// <summary>
+        /// Persisted escalation rule cooldowns, so an admiral restart does not fire a rule again inside its cooldown.
+        /// Null on a driver that does not provide them; callers then keep cooldowns in memory only.
+        /// </summary>
+        public IEscalationCooldownMethods? EscalationCooldowns { get; protected set; } = null;
+
         /// <summary>Atomic full Research replay and immutable prior-attempt history.</summary>
         public IResearchReplayMethods ResearchReplays { get; protected set; } = null!;
 

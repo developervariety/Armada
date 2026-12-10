@@ -407,6 +407,7 @@ namespace Armada.Core.Database.Sqlite
             MissionAttempts = new MissionAttemptProvenanceMethods(() => new SqliteConnection(_ConnectionString), DatabaseTypeEnum.Sqlite);
             BatteryRuns = new BatteryRunMethods(() => new SqliteConnection(_ConnectionString), DatabaseTypeEnum.Sqlite);
             DispatchHolds = new DispatchHoldMethods(() => new SqliteConnection(_ConnectionString), DatabaseTypeEnum.Sqlite);
+            EscalationCooldowns = new EscalationCooldownMethods(() => new SqliteConnection(_ConnectionString), DatabaseTypeEnum.Sqlite);
             ResearchReplays = new Armada.Core.Database.ResearchReplayMethods(_Stored);
             AdministrativeVoyageRecovery = new Armada.Core.Database.AdministrativeVoyageRecoveryMethods(_Stored);
             PreparationClaimObservations = new PreparationClaimObservationMethods(() => new SqliteConnection(_ConnectionString), DatabaseTypeEnum.Sqlite);

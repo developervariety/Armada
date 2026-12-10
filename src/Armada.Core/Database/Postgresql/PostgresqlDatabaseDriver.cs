@@ -429,6 +429,7 @@ namespace Armada.Core.Database.Postgresql
             MissionAttempts = new MissionAttemptProvenanceMethods(() => _DataSource.CreateConnection(), DatabaseTypeEnum.Postgresql);
             BatteryRuns = new BatteryRunMethods(() => _DataSource.CreateConnection(), DatabaseTypeEnum.Postgresql);
             DispatchHolds = new DispatchHoldMethods(() => _DataSource.CreateConnection(), DatabaseTypeEnum.Postgresql);
+            EscalationCooldowns = new EscalationCooldownMethods(() => _DataSource.CreateConnection(), DatabaseTypeEnum.Postgresql);
             ResearchReplays = new Armada.Core.Database.ResearchReplayMethods(_Stored);
             AdministrativeVoyageRecovery = new Armada.Core.Database.AdministrativeVoyageRecoveryMethods(_Stored);
             PreparationClaimObservations = new PreparationClaimObservationMethods(() => _DataSource.CreateConnection(), DatabaseTypeEnum.Postgresql);
