@@ -3153,6 +3153,70 @@ namespace Armada.Test.Unit.Suites.Services
                         "An API loop that has exited must not keep the mission process active");
                 }
             });
+
+            await RunTest("A refused review deferral names which part failed: the review count or the role name", async () =>
+            {
+                Dictionary<string, string> deferrals = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["wrong-count"] = "Criterion 3 is not met because the five later reviews have not run.",
+                    ["abbreviated-role"] = "Criterion 3 is not met because the PRA, TestEngineer, Linter, revision Worker and Judge reviews have not run.",
+                    ["non-pending-role"] = "Criterion 3 is not met because the Architect, Linter and Judge reviews have not run.",
+                    ["unfinished-current"] = "Criterion 3 is not met because the source study is unfinished.",
+                    ["no-number"] = "Criterion 3 is not met because the later reviews have not run.",
+                    ["matching-number"] = "Criterion 3 is not met because the four later reviews have not run.",
+                    ["persona-list"] = "Criterion 3 is not met because the PortingReferenceAnalyst, TestEngineer, Linter, Judge and Revising Worker reviews have not run.",
+                    ["judge-only"] = "Criterion 3 is not met because the Judge review is still pending.",
+                    ["revising-stage"] = "Criterion 3 is not met because the later reviews have not run, and the additional Revising Worker stage has not run."
+                };
+                foreach (KeyValuePair<string, string> deferral in deferrals)
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        BlockedStageRig rig = await BlockedStageRig.CreateAsync(this, testDb, "Worker", MissionModeEnum.Research, withJudgeStage: true).ConfigureAwait(false);
+                        string parentId = rig.Mission.Id;
+                        foreach (string persona in new[] { "PortingReferenceAnalyst", "TestEngineer", "Linter", "Worker" })
+                        {
+                            Mission stage = new Mission("Review report", "Independently review the report.")
+                            {
+                                TenantId = rig.Mission.TenantId,
+                                UserId = rig.Mission.UserId,
+                                VesselId = rig.Vessel.Id,
+                                VoyageId = rig.Voyage.Id,
+                                Mode = MissionModeEnum.Research,
+                                Persona = persona,
+                                Status = MissionStatusEnum.Pending,
+                                DependsOnMissionId = parentId
+                            };
+                            stage = await testDb.Driver.Missions.CreateAsync(stage).ConfigureAwait(false);
+                            parentId = stage.Id;
+                        }
+                        rig.JudgeStage!.DependsOnMissionId = parentId;
+                        await testDb.Driver.Missions.UpdateAsync(rig.JudgeStage).ConfigureAwait(false);
+
+                        await rig.RunCaptainAsync("## Research report", "Current-stage criteria 1 and 2 are MET.", deferral.Value, "[ARMADA:RESULT] COMPLETE").ConfigureAwait(false);
+                        Mission worker = (await testDb.Driver.Missions.ReadAsync(rig.Mission.Id).ConfigureAwait(false))!;
+                        string reason = worker.FailureReason ?? String.Empty;
+                        if (deferral.Key is "no-number" or "matching-number" or "persona-list" or "judge-only" or "revising-stage")
+                        {
+                            AssertTrue(worker.Status is MissionStatusEnum.WorkProduced or MissionStatusEnum.Complete, "An accepted deferral still hands off: " + deferral.Key + " " + reason);
+                            continue;
+                        }
+                        AssertEqual(MissionStatusEnum.Failed, worker.Status, "A refused deferral still blocks: " + deferral.Key);
+                        AssertTrue(ReportIncompleteResult.IsIncompleteReportFailure(reason), "The refusal keeps the incomplete-report class: " + deferral.Key);
+                        AssertContains(deferral.Value, reason, "The refusal still quotes the statement: " + deferral.Key);
+                        if (deferral.Key == "wrong-count")
+                            AssertContains(ReportIncompleteResult.DeferralCheckHeading + " the deferral names 5 later reviews but 4 review roles are pending (PortingReferenceAnalyst, Test Engineer, Linter, Judge).",
+                                reason, "The refusal states both counts and the pending review roles");
+                        else if (deferral.Key == "abbreviated-role")
+                            AssertContains(ReportIncompleteResult.DeferralCheckHeading + " 'PRA' is not a pending persona name; pending: PortingReferenceAnalyst, Test Engineer, Linter, Judge, Worker.",
+                                reason, "The refusal names the role that is not a pending persona");
+                        else if (deferral.Key == "non-pending-role")
+                            AssertContains(ReportIncompleteResult.DeferralCheckHeading + " 'Architect' is not a pending persona name", reason, "The refusal names the non-pending persona");
+                        else
+                            AssertFalse(reason.Contains(ReportIncompleteResult.DeferralCheckHeading, StringComparison.Ordinal), "Unfinished current work is not a deferral and gets no deferral diagnosis");
+                    }
+                }
+            });
         }
 
         private AgentLifecycleHandler CreateHandler(DatabaseDriver database, out ArmadaSettings settings, TimeSpan? modelValidationTimeout = null, IAdmiralService? admiralOverride = null, AgentRuntimeFactory? runtimeFactoryOverride = null, ISessionTokenService? sessionTokens = null, List<string>? emittedEventTypes = null, LoggingModule? loggingOverride = null)

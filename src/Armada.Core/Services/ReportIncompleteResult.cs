@@ -29,6 +29,12 @@ namespace Armada.Core.Services
         /// <summary>The line that introduces the captain's statement inside the failure reason.</summary>
         public const string StatementHeading = "Statement:";
 
+        /// <summary>
+        /// The line that names which part of a downstream-review deferral failed: a review count that differs from
+        /// the pending review roles, or a role name that is not a pending persona.
+        /// </summary>
+        public const string DeferralCheckHeading = "Deferral check:";
+
         /// <summary>The largest statement text kept, in characters.</summary>
         public const int MaxStatementLength = 600;
 
@@ -196,6 +202,15 @@ namespace Armada.Core.Services
 
             internal bool Contains(string persona) => Duties.Values.Any(value => PersonaCatalog.Matches(value, persona));
 
+            // The distinct pending review roles in pipeline order, for a refusal that names them.
+            internal IReadOnlyList<string> ReviewRoles => _ReviewRoleOrder.Where(Contains).Select(PersonaCatalog.NormalizeName).ToList();
+
+            // The distinct pending persona names, review roles first, for a refusal that names a role.
+            internal IReadOnlyList<string> PendingPersonas => ReviewRoles.Concat(Duties.Values.Select(PersonaCatalog.NormalizeName)
+                .Where(value => !IsReviewRole(value))).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+            private static readonly string[] _ReviewRoleOrder = new[] { "PortingReferenceAnalyst", PersonaCatalog.TestEngineer, PersonaCatalog.Linter, PersonaCatalog.Judge };
+
             private static bool IsReviewRole(string persona) => PersonaCatalog.Matches(persona, "PortingReferenceAnalyst")
                 || PersonaCatalog.Matches(persona, PersonaCatalog.TestEngineer)
                 || PersonaCatalog.Matches(persona, PersonaCatalog.Linter)
@@ -210,13 +225,21 @@ namespace Armada.Core.Services
             internal string Number { get; }
             internal string Text { get; }
             internal ObligationKindEnum Kind { get; }
+            internal string? Diagnosis { get; }
 
-            internal CriterionAssertion(string number, string text, ObligationKindEnum kind)
+            internal CriterionAssertion(string number, string text, ObligationKindEnum kind, string? diagnosis)
             {
                 Number = number;
                 Text = text;
                 Kind = kind;
+                Diagnosis = diagnosis;
             }
+        }
+
+        // Which part of a deferral that otherwise parses failed: its review count or a role name.
+        private sealed class DeferralDiagnosis
+        {
+            internal string? Reason { get; set; }
         }
 
         private sealed class CriterionCandidate
@@ -301,6 +324,7 @@ namespace Armada.Core.Services
                     return true;
                 }
                 ObligationKindEnum kind = ObligationKindEnum.Blocking;
+                DeferralDiagnosis diagnosis = new DeferralDiagnosis();
                 if (obligations != null && obligations.Contains(PersonaCatalog.Judge))
                 {
                     string reason = text.Substring(match.PhraseEnd, end - match.PhraseEnd);
@@ -308,7 +332,7 @@ namespace Armada.Core.Services
                     {
                         if (match.Acceptable && IsSubjectOnlyStatement(text, match))
                         {
-                            kind = ClassifyObligation(reason, obligations);
+                            kind = ClassifyObligation(reason, obligations, diagnosis);
                             if (kind == ObligationKindEnum.BareStage)
                             {
                                 int tailEnd = ItemTailEnd(text, match, end, nextCriterion, resultIndex);
@@ -318,10 +342,12 @@ namespace Armada.Core.Services
                                     bool future = false;
                                     foreach (string clause in Regex.Split(tail, @"(?<=[.!?])\s+", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))
                                     {
-                                        if (IsFutureClause(clause, obligations)) future = true;
+                                        DeferralDiagnosis clauseDiagnosis = new DeferralDiagnosis();
+                                        if (IsFutureClause(clause, obligations, clauseDiagnosis)) future = true;
                                         else if (!IsParentObjectiveOpen(clause))
                                         {
                                             kind = ObligationKindEnum.Blocking;
+                                            diagnosis.Reason = clauseDiagnosis.Reason;
                                             break;
                                         }
                                     }
@@ -345,7 +371,7 @@ namespace Armada.Core.Services
                     }
                 }
                 string sentence = text.Substring(start, end - start).Trim();
-                assertions.Add(new CriterionAssertion(match.Number, sentence, kind));
+                assertions.Add(new CriterionAssertion(match.Number, sentence, kind, kind == ObligationKindEnum.Blocking ? diagnosis.Reason : null));
             }
             HashSet<string> explained = assertions.Where(item => item.Kind == ObligationKindEnum.FutureOnly && item.Number.Length > 0)
                 .Select(item => item.Number).ToHashSet(StringComparer.Ordinal);
@@ -354,6 +380,7 @@ namespace Armada.Core.Services
                 if (assertion.Kind == ObligationKindEnum.FutureOnly) continue;
                 if (assertion.Kind == ObligationKindEnum.BareStage && assertion.Number.Length > 0 && explained.Contains(assertion.Number)) continue;
                 statement = assertion.Text.Length <= MaxStatementLength ? assertion.Text : assertion.Text.Substring(0, MaxStatementLength) + "...";
+                if (!String.IsNullOrEmpty(assertion.Diagnosis)) statement += "\n" + DeferralCheckHeading + " " + assertion.Diagnosis;
                 return true;
             }
             return false;
@@ -443,7 +470,7 @@ namespace Armada.Core.Services
 
         #region Private-Methods
 
-        private static ObligationKindEnum ClassifyObligation(string reason, PendingReviewObligations obligations)
+        private static ObligationKindEnum ClassifyObligation(string reason, PendingReviewObligations obligations, DeferralDiagnosis? diagnosis = null)
         {
             string value = reason.Trim();
             Match stage = Regex.Match(value, @"\Aat\s+(?:this|the)\s+(?<role>(?:[A-Za-z]+\s+){0,3})stage\b\s*",
@@ -459,10 +486,11 @@ namespace Armada.Core.Services
             if (_PendingJudgeOnly.IsMatch(value)) return ObligationKindEnum.FutureOnly;
             value = Regex.Replace(value, @"\A(?:only\s+)?because\s+", String.Empty,
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-            return IsFutureClause(value, obligations) ? ObligationKindEnum.FutureOnly : ObligationKindEnum.Blocking;
+            return IsFutureClause(value, obligations, diagnosis) ? ObligationKindEnum.FutureOnly : ObligationKindEnum.Blocking;
         }
 
-        private static bool IsFutureClause(string clause, PendingReviewObligations obligations)
+        // A diagnosis, when given, records which part of an otherwise parsed deferral failed. It never changes what is accepted.
+        private static bool IsFutureClause(string clause, PendingReviewObligations obligations, DeferralDiagnosis? diagnosis = null)
         {
             int semicolon = clause.IndexOf(';');
             if (semicolon >= 0)
@@ -472,15 +500,22 @@ namespace Armada.Core.Services
             }
             Match revising = _PendingRevisingStage.Match(clause.Trim());
             if (revising.Success)
-                return obligations.Contains(PersonaCatalog.Worker) && IsFutureClause(revising.Groups["first"].Value + ".", obligations);
+            {
+                if (!obligations.Contains(PersonaCatalog.Worker))
+                {
+                    RecordDiagnosis(diagnosis, "'Revising Worker' is not a pending persona name; pending: " + DescribePersonas(obligations) + ".");
+                    return false;
+                }
+                return IsFutureClause(revising.Groups["first"].Value + ".", obligations, diagnosis);
+            }
             Match details = Regex.Match(clause.Trim(), @"\A(?<summary>[^:]+):\s*(?<roles>[A-Za-z ,]+?)\s+have\s+not\s+(?:yet\s+)?reviewed\s+(?:this|the)\s+report,\s+and\s+(?:the\s+)?Revising\s*Worker\s+is\s+a\s+separate\s+later\s+stage\s+and\s+has\s+not\s+(?:yet\s+)?run[.!]?\s*\z",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
             if (details.Success)
             {
                 string roles = Regex.Replace(details.Groups["roles"].Value, @",\s+and\s+", ", ",
                     RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-                return IsFutureClause(details.Groups["summary"].Value, obligations)
-                    && IsFutureClause(roles + " and RevisingWorker reviews remain pending.", obligations);
+                return IsFutureClause(details.Groups["summary"].Value, obligations, diagnosis)
+                    && IsFutureClause(roles + " and RevisingWorker reviews remain pending.", obligations, diagnosis);
             }
             Match pending = Regex.Match(clause.Trim(), @"\A(?<subject>.+?)\s+(?:do\s+not\s+(?:yet\s+)?exist|have\s+not\s+(?:yet\s+)?run|(?:are|remain)\s+(?:still\s+)?pending)[.!]?\s*\z",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
@@ -490,27 +525,65 @@ namespace Armada.Core.Services
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
             if (revision.Success)
             {
-                if (!obligations.Contains(PersonaCatalog.Worker)) return false;
+                if (!obligations.Contains(PersonaCatalog.Worker))
+                {
+                    RecordDiagnosis(diagnosis, "'Revising Worker' is not a pending persona name; pending: " + DescribePersonas(obligations) + ".");
+                    return false;
+                }
                 subject = subject.Substring(0, revision.Index);
             }
             Match generic = Regex.Match(subject, @"\A(?:the\s+)?(?:(?<count>[1-9][0-9]?|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?(?:later|downstream|future|other)\s+(?:(?:role\s+)?reviews|roles)\z",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-            if (generic.Success) return obligations.ReviewCount > 0
-                && (!generic.Groups["count"].Success || ReadReviewCount(generic.Groups["count"].Value) == obligations.ReviewCount);
-            Match named = Regex.Match(subject, @"\A(?:the\s+)?(?:current\s+)?(?<roles>[A-Za-z ,]+?)\s+reviews\z",
+            if (generic.Success)
+            {
+                if (obligations.ReviewCount == 0)
+                {
+                    RecordDiagnosis(diagnosis, "the deferral names later reviews but no review role is pending.");
+                    return false;
+                }
+                if (!generic.Groups["count"].Success) return true;
+                int named = ReadReviewCount(generic.Groups["count"].Value);
+                if (named == obligations.ReviewCount) return true;
+                RecordDiagnosis(diagnosis, "the deferral names " + named + " later reviews but " + obligations.ReviewCount + " review role"
+                    + (obligations.ReviewCount == 1 ? " is" : "s are") + " pending (" + String.Join(", ", obligations.ReviewRoles) + ").");
+                return false;
+            }
+            Match list = Regex.Match(subject, @"\A(?:the\s+)?(?:current\s+)?(?<roles>[A-Za-z ,]+?)\s+reviews\z",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-            if (!named.Success) return false;
+            if (!list.Success) return false;
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string item in Regex.Split(named.Groups["roles"].Value, @"\s*,\s*(?:and\s+)?|\s+and\s+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))
+            foreach (string item in Regex.Split(list.Groups["roles"].Value, @"\s*,\s*(?:and\s+)?|\s+and\s+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))
             {
                 string role = item.Trim();
+                string written = role;
                 if (_RevisionRole.IsMatch(role)) role = PersonaCatalog.Worker;
                 else if (!PersonaCatalog.Matches(role, "PortingReferenceAnalyst") && !PersonaCatalog.Matches(role, PersonaCatalog.TestEngineer)
-                    && !PersonaCatalog.Matches(role, PersonaCatalog.Linter) && !PersonaCatalog.Matches(role, PersonaCatalog.Judge)) return false;
+                    && !PersonaCatalog.Matches(role, PersonaCatalog.Linter) && !PersonaCatalog.Matches(role, PersonaCatalog.Judge))
+                {
+                    RecordDiagnosis(diagnosis, "'" + written + "' is not a pending persona name; pending: " + DescribePersonas(obligations) + ".");
+                    return false;
+                }
                 role = PersonaCatalog.NormalizeName(role);
-                if (!seen.Add(role) || !obligations.Contains(role)) return false;
+                if (!seen.Add(role)) return false;
+                if (!obligations.Contains(role))
+                {
+                    RecordDiagnosis(diagnosis, "'" + written + "' is not a pending persona name; pending: " + DescribePersonas(obligations) + ".");
+                    return false;
+                }
             }
             return seen.Count > 0;
+        }
+
+        // The first failing part wins: a nested clause records the specific cause before its caller gives up.
+        private static void RecordDiagnosis(DeferralDiagnosis? diagnosis, string reason)
+        {
+            if (diagnosis != null && diagnosis.Reason == null) diagnosis.Reason = reason;
+        }
+
+        private static string DescribePersonas(PendingReviewObligations obligations)
+        {
+            IReadOnlyList<string> personas = obligations.PendingPersonas;
+            return personas.Count == 0 ? "none" : String.Join(", ", personas);
         }
 
         // A named review list may call the pending revising Worker "revision", "revision Worker" or "revising Worker";
