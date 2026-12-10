@@ -5,11 +5,11 @@ namespace Armada.Core.Services
     using System.Diagnostics;
     using System.Threading;
     using System.Threading.Tasks;
+    using SyslogLogging;
     using Armada.Core.Database;
     using Armada.Core.Enums;
     using Armada.Core.Models;
     using Armada.Core.Services.Interfaces;
-    using SyslogLogging;
 
     /// <summary>
     /// Durable launch intents. An intent is stored before a local agent process is spawned and its identifier is
@@ -45,6 +45,7 @@ namespace Armada.Core.Services
         private readonly LoggingModule _Logging;
         private readonly IMissionLaunchProcessFinder _Finder;
         private readonly Func<int, CancellationToken, Task> _StopProcess;
+        private readonly Func<DateTime> _UtcNow;
         private readonly DateTime _CreatedUtc;
 
         #endregion
@@ -70,7 +71,8 @@ namespace Armada.Core.Services
             _Logging = logging ?? throw new ArgumentNullException(nameof(logging));
             _Finder = finder ?? new ProcEnvironLaunchProcessFinder();
             _StopProcess = stopProcess ?? KillProcessTreeAsync;
-            _CreatedUtc = (utcNow ?? (() => DateTime.UtcNow))();
+            _UtcNow = utcNow ?? (() => DateTime.UtcNow);
+            _CreatedUtc = _UtcNow();
         }
 
         #endregion
@@ -94,7 +96,7 @@ namespace Armada.Core.Services
                 MissionId = mission.Id,
                 CaptainId = captain?.Id,
                 WorkingDirectory = workingDirectory,
-                CreatedUtc = DateTime.UtcNow
+                CreatedUtc = _UtcNow()
             };
             return await _Database.MissionLaunchIntents.CreateAsync(intent, token).ConfigureAwait(false);
         }
@@ -218,20 +220,18 @@ namespace Armada.Core.Services
 
         private static Task KillProcessTreeAsync(int processId, CancellationToken token)
         {
-            Process process;
+            if (processId <= 0 || processId == Environment.ProcessId) return Task.CompletedTask;
+
             try
             {
-                process = Process.GetProcessById(processId);
+                using (Process process = Process.GetProcessById(processId))
+                {
+                    process.Kill(entireProcessTree: true);
+                }
             }
             catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException)
             {
-                // The process exited after it was found: nothing is left to stop.
-                return Task.CompletedTask;
-            }
-
-            using (process)
-            {
-                process.Kill(entireProcessTree: true);
+                // The process or a child exited after it was found: nothing is left to stop.
             }
 
             return Task.CompletedTask;

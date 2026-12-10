@@ -470,7 +470,7 @@ namespace Armada.Core.Services
         private async Task<HashSet<string>> ReadLiveVoyageIdsAsync(CancellationToken token)
         {
             HashSet<string> ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (VoyageStatusEnum status in new[] { VoyageStatusEnum.Open, VoyageStatusEnum.InProgress })
+            foreach (VoyageStatusEnum status in new[] { VoyageStatusEnum.Building, VoyageStatusEnum.Open, VoyageStatusEnum.InProgress })
             {
                 List<Voyage> voyages = await _Database.Voyages.EnumerateByStatusAsync(status, token).ConfigureAwait(false);
                 foreach (Voyage voyage in voyages) ids.Add(voyage.Id);

@@ -26,7 +26,7 @@ namespace Armada.Core.Services
 
         private ConcurrentDictionary<string, DateTime> _Cooldowns = new ConcurrentDictionary<string, DateTime>();
         private readonly SemaphoreSlim _CooldownLoadLock = new SemaphoreSlim(1, 1);
-        private bool _CooldownsLoaded = false;
+        private volatile bool _CooldownsLoaded = false;
 
         private static readonly JsonSerializerOptions _JsonOptions = new JsonSerializerOptions
         {

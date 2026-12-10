@@ -467,6 +467,7 @@ namespace Armada.Core.Services
             if (String.IsNullOrWhiteSpace(record.Title)) return matches;
 
             List<Voyage> active = new List<Voyage>();
+            active.AddRange(await _Database.Voyages.EnumerateByStatusAsync(VoyageStatusEnum.Building, token).ConfigureAwait(false));
             active.AddRange(await _Database.Voyages.EnumerateByStatusAsync(VoyageStatusEnum.Open, token).ConfigureAwait(false));
             active.AddRange(await _Database.Voyages.EnumerateByStatusAsync(VoyageStatusEnum.InProgress, token).ConfigureAwait(false));
             if (active.Count == 0) return matches;

@@ -2,12 +2,17 @@ namespace Armada.Test.Unit.Suites.Services
 {
     using System;
     using System.Collections.Generic;
+    using System.IO;
     using System.Threading.Tasks;
+    using SyslogLogging;
     using Armada.Core.Enums;
     using Armada.Core.Models;
     using Armada.Core.Services;
+    using Armada.Core.Services.Interfaces;
+    using Armada.Core.Settings;
     using Armada.Test.Common;
     using Armada.Test.Unit.TestHelpers;
+    using TestResourcePressure = global::Test.Shared.Infrastructure.TestResourcePressure;
 
     /// <summary>
     /// Typed mission notes: the store keeps one note per mission, kind and key, and the rendered brief places each
@@ -116,6 +121,108 @@ namespace Armada.Test.Unit.Suites.Services
                     Mission empty = new Mission("Empty", null);
                     AssertEqual("No additional description provided.", MissionPromptBuilder.BuildTemplateParams(empty, vessel)["MissionDescription"]);
                 }
+            }).ConfigureAwait(false);
+
+            await RunTest("GenerateClaudeMdAsync renders typed notes into captain brief while keeping stored description immutable", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    string tempRoot = Path.Combine(Path.GetTempPath(), "armada_notes_brief_" + Guid.NewGuid().ToString("N"));
+                    string worktree = Path.Combine(tempRoot, "worktree");
+                    Directory.CreateDirectory(worktree);
+                    try
+                    {
+                        ArmadaSettings settings = new ArmadaSettings
+                        {
+                            DocksDirectory = Path.Combine(tempRoot, "docks"),
+                            ReposDirectory = Path.Combine(tempRoot, "repos"),
+                            LogDirectory = Path.Combine(tempRoot, "logs")
+                        };
+                        settings.CodeIndex.Enabled = false;
+                        LoggingModule logging = new LoggingModule();
+                        logging.Settings.EnableConsole = false;
+                        StubGitService git = new StubGitService();
+                        IDockService docks = new DockService(logging, testDb.Driver, settings, git);
+                        ICaptainService captains = new CaptainService(logging, testDb.Driver, settings, git, docks);
+                        MissionService missionService = new MissionService(
+                            logging,
+                            testDb.Driver,
+                            settings,
+                            docks,
+                            captains,
+                            resourcePressureAdmission: TestResourcePressure.Unconstrained(settings));
+
+                        Vessel vessel = new Vessel("notes-gen-vessel", "https://github.com/test/notes.git");
+                        vessel.LocalPath = Path.Combine(settings.ReposDirectory, "notes.git");
+                        vessel.DefaultBranch = "main";
+                        vessel = await testDb.Driver.Vessels.CreateAsync(vessel).ConfigureAwait(false);
+
+                        Mission mission = new Mission("Notes Brief", "Implement the parser cleanly.");
+                        mission.VesselId = vessel.Id;
+                        mission = await testDb.Driver.Missions.CreateAsync(mission).ConfigureAwait(false);
+
+                        await testDb.Driver.MissionNotes!.AddIfAbsentAsync(new MissionNote(
+                            mission.Id,
+                            MissionNoteKindEnum.OrchestratorNote,
+                            "prior-handoff",
+                            "Handoff guidance: check boundary cases first.")).ConfigureAwait(false);
+                        await testDb.Driver.MissionNotes.UpsertAsync(new MissionNote(
+                            mission.Id,
+                            MissionNoteKindEnum.ReviewFeedback,
+                            MissionNoteRenderer.ReviewFeedbackKey,
+                            "## Review Feedback\nFix the null check in Parse().")).ConfigureAwait(false);
+
+                        await missionService.GenerateClaudeMdAsync(worktree, mission, vessel).ConfigureAwait(false);
+
+                        string generated = await File.ReadAllTextAsync(Path.Combine(worktree, "CLAUDE.md")).ConfigureAwait(false);
+                        int handoffIndex = generated.IndexOf("Handoff guidance: check boundary cases first.", StringComparison.Ordinal);
+                        int descIndex = generated.IndexOf("Implement the parser cleanly.", StringComparison.Ordinal);
+                        int feedbackIndex = generated.IndexOf("Fix the null check in Parse().", StringComparison.Ordinal);
+                        AssertTrue(handoffIndex >= 0, "OrchestratorNote must appear in generated CLAUDE.md.");
+                        AssertTrue(descIndex >= 0, "Base description must appear in generated CLAUDE.md.");
+                        AssertTrue(feedbackIndex >= 0, "ReviewFeedback note must appear in generated CLAUDE.md.");
+                        AssertTrue(handoffIndex < descIndex && descIndex < feedbackIndex, "Typed notes render in deterministic order around description.");
+
+                        Mission stored = (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!;
+                        AssertEqual("Implement the parser cleanly.", stored.Description, "Stored mission description stays immutable.");
+                    }
+                    finally
+                    {
+                        try { Directory.Delete(tempRoot, true); } catch { }
+                    }
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("StripMarkerSection preserves subsequent legacy sections when only an earlier kind has a typed note", () =>
+            {
+                string legacy =
+                    "Implement the parser.\n\n"
+                    + MissionRestartService.BlockedFindingHeading + "\n\nOld verifier finding.\n\n---\n\n"
+                    + MissionNoteRenderer.ReviewerGuidanceMarker + "\n## Reviewer Guidance\nKeep public signatures.\n\n---\n\n"
+                    + MissionNoteRenderer.ReviewFeedbackMarker + "\n## Review Feedback\nOld review feedback.\n";
+
+                List<MissionNote> findingOnly = new List<MissionNote>
+                {
+                    Note(MissionNoteKindEnum.BlockedVerifierFinding, MissionNoteRenderer.BlockedVerifierFindingKey,
+                        MissionRestartService.BlockedFindingHeading + "\n\nNew typed finding.", DateTime.UtcNow)
+                };
+                string withNewFinding = MissionNoteRenderer.Render(legacy, findingOnly);
+                AssertFalse(withNewFinding.Contains("Old verifier finding.", StringComparison.Ordinal), "Replaced finding is removed.");
+                AssertContains("Keep public signatures.", withNewFinding, "Later reviewer guidance section is preserved.");
+                AssertContains("Old review feedback.", withNewFinding, "Later review feedback section is preserved.");
+                AssertContains("New typed finding.", withNewFinding, "Typed finding is rendered.");
+
+                List<MissionNote> guidanceOnly = new List<MissionNote>
+                {
+                    Note(MissionNoteKindEnum.ReviewerGuidance, MissionNoteRenderer.ReviewerGuidanceKey,
+                        "## Reviewer Guidance\nUpdated typed guidance.", DateTime.UtcNow)
+                };
+                string withNewGuidance = MissionNoteRenderer.Render(legacy, guidanceOnly);
+                AssertContains("Old verifier finding.", withNewGuidance, "Earlier blocked finding stays intact.");
+                AssertFalse(withNewGuidance.Contains("Keep public signatures.", StringComparison.Ordinal), "Old reviewer guidance is replaced.");
+                AssertContains("Old review feedback.", withNewGuidance, "Subsequent review feedback stays intact.");
+                AssertContains("Updated typed guidance.", withNewGuidance, "Typed reviewer guidance is rendered.");
+                return Task.CompletedTask;
             }).ConfigureAwait(false);
         }
 

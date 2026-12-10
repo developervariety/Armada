@@ -277,7 +277,7 @@ namespace Armada.Helm.Commands
 
             // Voyage progress (if any active)
             List<VoyageProgress> activeVoyages = status.Voyages.FindAll(vp => vp.Voyage != null &&
-                (vp.Voyage.Status == VoyageStatusEnum.InProgress || vp.Voyage.Status == VoyageStatusEnum.Open));
+                (vp.Voyage.Status == VoyageStatusEnum.Building || vp.Voyage.Status == VoyageStatusEnum.InProgress || vp.Voyage.Status == VoyageStatusEnum.Open));
             if (activeVoyages.Count > 0)
             {
                 outer.AddRow(new Markup(""));

@@ -410,6 +410,49 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
+            await RunTest("TryAssign_HandoffSaveMeetsCompetingNonDescriptionEdits_PreservesTitlePriorityAndPrestagedFiles", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    ArmadaSettings settings = CreateSettings();
+                    MissionService missions = CreateMissionService(testDb.Driver, settings);
+                    Vessel vessel = await CreateVesselAsync(testDb.Driver, settings).ConfigureAwait(false);
+                    Mission worker = await CreateUpstreamAsync(testDb.Driver, vessel, "Worker", "armada/worker-cas-meta").ConfigureAwait(false);
+                    worker.PrestagedFiles = new List<PrestagedFile>
+                    {
+                        new PrestagedFile { DestPath = "notes/worker.txt", Content = "from worker" }
+                    };
+                    worker = await testDb.Driver.Missions.UpdateAsync(worker).ConfigureAwait(false);
+                    Mission testEngineer = await CreateDependentAsync(
+                        testDb.Driver, vessel, "TestEngineer", worker.Id, "Original TestEngineer brief.").ConfigureAwait(false);
+                    await CreateIdleCaptainAsync(testDb.Driver, "te-cas-captain", "claude-opus-5", "[\"TestEngineer\"]").ConfigureAwait(false);
+
+                    InterleavedMissionWrite competing = InterleavedMissionWrite.Install(testDb.Driver, testEngineer.Id, 1, mission =>
+                    {
+                        mission.Title = "Updated concurrent title";
+                        mission.Priority = 99;
+                        mission.Description += "\n\nConcurrent operator metadata note.";
+                        mission.PrestagedFiles = new List<PrestagedFile>
+                        {
+                            new PrestagedFile { DestPath = "notes/concurrent.txt", Content = "concurrent" }
+                        };
+                    });
+
+                    bool assigned = await missions.TryAssignAsync(testEngineer, vessel).ConfigureAwait(false);
+
+                    Mission readBack = (await testDb.Driver.Missions.ReadAsync(testEngineer.Id).ConfigureAwait(false))!;
+                    AssertEqual(2, competing.CheckedSaves, "Handoff retries once after CAS mismatch.");
+                    AssertTrue(assigned, "Handoff succeeds on retry.");
+                    AssertEqual("Updated concurrent title", readBack.Title, "Concurrent title update is not clobbered.");
+                    AssertEqual(99, readBack.Priority, "Concurrent priority update is not clobbered.");
+                    AssertContains("Concurrent operator metadata note.", readBack.Description ?? "", "Concurrent description edit is kept.");
+                    AssertContains("## Prior Stage Output", readBack.Description ?? "", "Handoff context is written.");
+                    AssertNotNull(readBack.PrestagedFiles);
+                    AssertTrue(readBack.PrestagedFiles!.Any(f => f.DestPath == "notes/concurrent.txt"), "Concurrent prestaged file is preserved.");
+                    AssertTrue(readBack.PrestagedFiles.Any(f => f.DestPath == "notes/worker.txt"), "Worker prestaged file is merged.");
+                }
+            });
+
             await RunTest("TryAssign_LongReport_HandoffCarriesVerifiableArtifactReference", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))

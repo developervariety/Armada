@@ -1066,6 +1066,7 @@ namespace Armada.Server
                 CodeContextQuery = mission.CodeContextQuery,
                 PreferredModel = mission.PreferredModel,
                 CapabilityHint = mission.CapabilityHint,
+                Persona = mission.Persona,
                 Mode = mission.Mode,
                 DependsOnMissionId = mission.DependsOnMissionId,
                 Alias = mission.Alias,
@@ -1557,12 +1558,12 @@ namespace Armada.Server
                         aliasToMsnId[md.Alias] = lastStageMissionId;
                 }
 
-                // Every mission exists: the voyage leaves Building, and the missions refused while it was Building are
-                // queued for assignment again.
-                AdmiralService.CompleteVoyageBuild(voyage);
-                if (anyAssigned && voyage.Status == VoyageStatusEnum.Open) voyage.Status = VoyageStatusEnum.InProgress;
-                voyage.LastUpdateUtc = DateTime.UtcNow;
-                await _Database.Voyages.UpdateAsync(voyage).ConfigureAwait(false);
+                // Every mission exists: the voyage leaves Building (unless concurrently cancelled), and the missions
+                // refused while it was Building are queued for assignment again.
+                await AdmiralService.CompleteVoyageBuildAsync(
+                    _Database,
+                    voyage,
+                    anyAssigned ? VoyageStatusEnum.InProgress : VoyageStatusEnum.Open).ConfigureAwait(false);
                 _Admiral.QueueBuiltVoyageAssignments(voyage.Id, vesselId, queuedMissionIds);
                 await PipelineStageSkip.EmitSkippedEventsAsync(_Database, _Logging, voyage, skipResult, stageSkip).ConfigureAwait(false);
                 await VoyagePipelineRecord.RecordAsync(_Database, _Logging, voyage, resolvedPipeline).ConfigureAwait(false);

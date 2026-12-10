@@ -1419,7 +1419,9 @@ namespace Armada.Server
         {
             ActiveVoyageSummary summary = new ActiveVoyageSummary();
             List<Voyage> voyages = (await _Database.Voyages
-                .EnumerateByStatusAsync(VoyageStatusEnum.Open, token).ConfigureAwait(false))
+                .EnumerateByStatusAsync(VoyageStatusEnum.Building, token).ConfigureAwait(false))
+                .Concat(await _Database.Voyages
+                    .EnumerateByStatusAsync(VoyageStatusEnum.Open, token).ConfigureAwait(false))
                 .Concat(await _Database.Voyages
                     .EnumerateByStatusAsync(VoyageStatusEnum.InProgress, token).ConfigureAwait(false))
                 .GroupBy(voyage => voyage.Id, StringComparer.OrdinalIgnoreCase)

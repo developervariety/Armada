@@ -365,11 +365,10 @@ namespace Armada.Core.Services
                 assignmentMissionIds.Add(mission.Id);
             }
 
-            // Every mission exists: the voyage leaves Building at Open, and background assignment moves it on.
-            CompleteVoyageBuild(voyage);
-            _Logging.Info(_Header + "voyage " + voyage.Id + " built at Open -- assignment state transitions are deferred to background tasks");
-            voyage.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Voyages.UpdateAsync(voyage, token).ConfigureAwait(false);
+            // Every mission exists: the voyage leaves Building at Open (unless concurrently cancelled), and background assignment moves it on.
+            bool singleBuildCompleted = await CompleteVoyageBuildAsync(_Database, voyage, token).ConfigureAwait(false);
+            if (singleBuildCompleted)
+                _Logging.Info(_Header + "voyage " + voyage.Id + " built at Open -- assignment state transitions are deferred to background tasks");
             await capacityAdmission.VerifyOwnershipAsync(token).ConfigureAwait(false);
             QueueVoyageAssignments(voyage.Id, vessel.Id, assignmentMissionIds);
 
@@ -560,11 +559,10 @@ namespace Armada.Core.Services
                 }
             }
 
-            // Every mission exists: the voyage leaves Building at Open, and background assignment moves it on.
-            CompleteVoyageBuild(voyage);
-            _Logging.Info(_Header + "voyage " + voyage.Id + " built at Open -- assignment state transitions are deferred to background tasks");
-            voyage.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Voyages.UpdateAsync(voyage, token).ConfigureAwait(false);
+            // Every mission exists: the voyage leaves Building at Open (unless concurrently cancelled), and background assignment moves it on.
+            bool pipelineBuildCompleted = await CompleteVoyageBuildAsync(_Database, voyage, token).ConfigureAwait(false);
+            if (pipelineBuildCompleted)
+                _Logging.Info(_Header + "voyage " + voyage.Id + " built at Open -- assignment state transitions are deferred to background tasks");
             await capacityAdmission.VerifyOwnershipAsync(token).ConfigureAwait(false);
             QueueVoyageAssignments(voyage.Id, vessel.Id, assignmentMissionIds);
             await PipelineStageSkip.EmitSkippedEventsAsync(_Database, _Logging, voyage, skipResult, stageSkip, token).ConfigureAwait(false);
@@ -766,10 +764,8 @@ namespace Armada.Core.Services
                 }
             }
 
-            // Every mission exists: the voyage leaves Building at Open, and background assignment moves it on.
-            CompleteVoyageBuild(voyage);
-            voyage.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Voyages.UpdateAsync(voyage, token).ConfigureAwait(false);
+            // Every mission exists: the voyage leaves Building at Open (unless concurrently cancelled).
+            await CompleteVoyageBuildAsync(_Database, voyage, token).ConfigureAwait(false);
             await capacityAdmission.VerifyOwnershipAsync(token).ConfigureAwait(false);
             QueueVoyageAssignments(voyage.Id, vessel.Id, assignmentMissionIds);
             await PipelineStageSkip.EmitSkippedEventsAsync(_Database, _Logging, voyage, skipResult, stageSkip, token).ConfigureAwait(false);
@@ -1352,11 +1348,12 @@ namespace Armada.Core.Services
                 status.MissionsWaitingForResourcePressure = await CountPendingWaitingForResourcePressureAsync(token).ConfigureAwait(false);
 
             // Active voyages
+            List<Voyage> buildingVoyages = await _Database.Voyages.EnumerateByStatusAsync(VoyageStatusEnum.Building, token).ConfigureAwait(false);
             List<Voyage> activeVoyages = await _Database.Voyages.EnumerateByStatusAsync(VoyageStatusEnum.InProgress, token).ConfigureAwait(false);
             List<Voyage> openVoyages = await _Database.Voyages.EnumerateByStatusAsync(VoyageStatusEnum.Open, token).ConfigureAwait(false);
-            status.ActiveVoyages = activeVoyages.Count + openVoyages.Count;
+            status.ActiveVoyages = activeVoyages.Count + openVoyages.Count + buildingVoyages.Count;
 
-            foreach (Voyage voyage in activeVoyages.Concat(openVoyages))
+            foreach (Voyage voyage in activeVoyages.Concat(openVoyages).Concat(buildingVoyages))
             {
                 VoyageProgress? progress = await _Voyages.GetProgressAsync(voyage.Id, token: token).ConfigureAwait(false);
                 if (progress != null) status.Voyages.Add(progress);
@@ -1942,6 +1939,60 @@ namespace Armada.Core.Services
         {
             if (voyage == null) throw new ArgumentNullException(nameof(voyage));
             if (voyage.Status == VoyageStatusEnum.Building) voyage.Status = VoyageStatusEnum.Open;
+        }
+
+        /// <summary>
+        /// Move a stored voyage out of <see cref="VoyageStatusEnum.Building"/> once every mission of its dispatch
+        /// exists, checking the latest stored status so a concurrent cancellation or failure is never overwritten.
+        /// </summary>
+        /// <param name="database">Database driver.</param>
+        /// <param name="voyage">Voyage the dispatch built.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>True when the voyage moved from Building to Open.</returns>
+        public static Task<bool> CompleteVoyageBuildAsync(
+            DatabaseDriver database,
+            Voyage voyage,
+            CancellationToken token = default)
+        {
+            return CompleteVoyageBuildAsync(database, voyage, VoyageStatusEnum.Open, token);
+        }
+
+        /// <summary>
+        /// Move a stored voyage out of <see cref="VoyageStatusEnum.Building"/> to the target active status once every
+        /// mission of its dispatch exists, checking the latest stored status so a concurrent cancellation or failure
+        /// is never overwritten.
+        /// </summary>
+        /// <param name="database">Database driver.</param>
+        /// <param name="voyage">Voyage the dispatch built.</param>
+        /// <param name="targetStatus">Target active status, typically Open or InProgress.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>True when the voyage moved from Building.</returns>
+        public static async Task<bool> CompleteVoyageBuildAsync(
+            DatabaseDriver database,
+            Voyage voyage,
+            VoyageStatusEnum targetStatus,
+            CancellationToken token = default)
+        {
+            if (database == null) throw new ArgumentNullException(nameof(database));
+            if (voyage == null) throw new ArgumentNullException(nameof(voyage));
+
+            Voyage? current = await database.Voyages.ReadAsync(voyage.Id, token).ConfigureAwait(false);
+            if (current == null || current.Status != VoyageStatusEnum.Building)
+            {
+                if (current != null)
+                {
+                    voyage.Status = current.Status;
+                    voyage.LastUpdateUtc = current.LastUpdateUtc;
+                }
+                return false;
+            }
+
+            current.Status = targetStatus;
+            current.LastUpdateUtc = DateTime.UtcNow;
+            Voyage updated = await database.Voyages.UpdateAsync(current, token).ConfigureAwait(false);
+            voyage.Status = updated.Status;
+            voyage.LastUpdateUtc = updated.LastUpdateUtc;
+            return true;
         }
 
         /// <summary>

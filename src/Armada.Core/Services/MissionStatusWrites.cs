@@ -3,10 +3,10 @@ namespace Armada.Core.Services
     using System;
     using System.Threading;
     using System.Threading.Tasks;
+    using SyslogLogging;
     using Armada.Core.Database.Interfaces;
     using Armada.Core.Enums;
     using Armada.Core.Models;
-    using SyslogLogging;
 
     /// <summary>
     /// Checked save for a mission whose status a service changed. The save succeeds only while the stored

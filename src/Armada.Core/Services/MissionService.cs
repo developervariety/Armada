@@ -4682,8 +4682,11 @@ namespace Armada.Core.Services
             //
             // A Git Anchors block copied from an earlier stage's brief describes another checkout, and the brief
             // adds this dock's own block, so the copy is dropped.
+            string? renderedDescription = mission.Description == null && (mission.TypedNotes == null || mission.TypedNotes.Count == 0)
+                ? null
+                : MissionNoteRenderer.Render(mission);
             string? briefDescription = RewriteBriefPaths(
-                RetargetInstructionFileNames(StripInheritedGitAnchorsBlocks(mission.Description), instructionsFileName, worktreePath, existingInstructionNames),
+                RetargetInstructionFileNames(StripInheritedGitAnchorsBlocks(renderedDescription), instructionsFileName, worktreePath, existingInstructionNames),
                 _Settings.BriefPathRewrites);
             // A handoff embeds a bounded preview of a long earlier-stage report; the complete report is written
             // beside it, so the downstream stage reads every finding from its own checkout.
@@ -9492,9 +9495,7 @@ namespace Armada.Core.Services
                     Mission? latest = await _Database.Missions.ReadAsync(nextMission.Id, token).ConfigureAwait(false);
                     if (latest != null)
                     {
-                        nextMission.Description = latest.Description;
-                        nextMission.BranchName = latest.BranchName;
-                        nextMission.PrestagedFiles = latest.PrestagedFiles;
+                        CopyMissionHandoffSnapshot(latest, nextMission);
                     }
 
                     return;
@@ -9542,12 +9543,10 @@ namespace Armada.Core.Services
                     + completedMission.Id + " is not applied");
                 return null;
             }
-            nextMission.Description = storedNext.Description;
-            nextMission.AutomaticWorkPermissionWriteStamp = storedNext.AutomaticWorkPermissionWriteStamp;
 
             // Build persona-specific preamble for the next stage
-            int earlierWorkers = nextMission.IsReadOnlyMode ? CountEarlierWorkerStages(completedMission, nextMission, voyageMissions) : 0;
-            string personaPreamble = BuildPersonaPreamble(nextMission.Persona, nextMission.Mode, earlierWorkers);
+            int earlierWorkers = storedNext.IsReadOnlyMode ? CountEarlierWorkerStages(completedMission, storedNext, voyageMissions) : 0;
+            string personaPreamble = BuildPersonaPreamble(storedNext.Persona, storedNext.Mode, earlierWorkers);
 
             // Inject context from the completed stage into the next stage's description.
             // The block opens with a per-upstream marker so a repeated handoff for the same
@@ -9569,10 +9568,10 @@ namespace Armada.Core.Services
 
                 // A report-only stage reviews a report, so the report itself is the evidence: it is
                 // inlined at a larger size before it falls back to a head-and-tail preview.
-                int maxOutputChars = nextMission.IsReadOnlyMode ? _MaxReportOnlyStageOutputChars : 8000;
+                int maxOutputChars = storedNext.IsReadOnlyMode ? _MaxReportOnlyStageOutputChars : 8000;
                 if (agentOutput.Length > maxOutputChars)
                 {
-                    agentOutput = BuildBoundedMissionOutputPreview(agentOutput, nextMission.IsReadOnlyMode ? _MaxReportOnlyStageOutputChars / 2 : 3400)
+                    agentOutput = BuildBoundedMissionOutputPreview(agentOutput, storedNext.IsReadOnlyMode ? _MaxReportOnlyStageOutputChars / 2 : 3400)
                         + BuildMissionOutputArtifactInstructions(outputArtifact);
                 }
                 else if (!outputArtifact.Complete)
@@ -9620,16 +9619,16 @@ namespace Armada.Core.Services
             // only one carried in full. Without the second step the total cap is spent on the oldest
             // stage's diff, and the newest stage's diff is what gets cut.
             string existingDescription = CompactOlderHandoffBlocks(
-                StripHandoffBlock(RemoveStageChainSection(nextMission.Description ?? ""), completedMission.Id));
+                StripHandoffBlock(RemoveStageChainSection(storedNext.Description ?? ""), completedMission.Id));
 
             // Every stage of a report-only pipeline reviews the same root report, but a handoff block
             // only carries the stage the dependent names. The earlier stages (the root report and every
             // reviewer before the prior stage, parallel siblings included) go in one rebuilt section.
-            if (nextMission.IsReadOnlyMode && voyageMissions != null)
+            if (storedNext.IsReadOnlyMode && voyageMissions != null)
             {
                 existingDescription = InsertStageChainSection(
                     existingDescription,
-                    BuildStageChainSection(completedMission, nextMission, voyageMissions));
+                    BuildStageChainSection(completedMission, storedNext, voyageMissions));
             }
 
             string handoffDescription = personaPreamble.Length > 0 && !ContainsPersonaPreamble(existingDescription, personaPreamble)
@@ -9637,7 +9636,7 @@ namespace Armada.Core.Services
                 : existingDescription + handoffContext;
 
             // Drain unread mailbox signals and prepend at the absolute top of the brief
-            List<Signal> applicableSignals = GetApplicableMailboxSignals(unreadMailboxSignals, nextMission.Id, nextMission.VoyageId);
+            List<Signal> applicableSignals = GetApplicableMailboxSignals(unreadMailboxSignals, storedNext.Id, storedNext.VoyageId);
             if (applicableSignals.Count > 0)
             {
                 handoffDescription = BuildMailboxNotesBlock(applicableSignals) + "\n\n" + handoffDescription;
@@ -9648,7 +9647,7 @@ namespace Armada.Core.Services
             // appended later belongs to the operator, not to a replaceable generated section.
             handoffDescription += "\n" + BuildHandoffEndMarker(completedMission.Id);
 
-            int descriptionBudget = nextMission.IsReadOnlyMode ? _MaxReportOnlyDescriptionChars : _MaxMissionDescriptionChars;
+            int descriptionBudget = storedNext.IsReadOnlyMode ? _MaxReportOnlyDescriptionChars : _MaxMissionDescriptionChars;
             string fullHandoffDescription = handoffDescription.Replace(_HandoffDiffSlot, fullDiffSection, StringComparison.Ordinal);
             string? boundedDiffDescription = fullHandoffDescription.Length > descriptionBudget && fullDiffSection.Length > 0
                 ? BoundNewestDiff(handoffDescription, completedMission.DiffSnapshot!, descriptionBudget, completedMission.BranchName)
@@ -9658,24 +9657,24 @@ namespace Armada.Core.Services
             {
                 // Shrinking the newest diff keeps the brief and any operator text whole. The complete text,
                 // with the whole diff, is kept for the dock, and the bounded block names that file.
-                _Logging.Info(_Header + "pipeline handoff: mission " + nextMission.Id + " description of " +
+                _Logging.Info(_Header + "pipeline handoff: mission " + storedNext.Id + " description of " +
                     handoffDescription.Length + " chars exceeds the " + descriptionBudget +
                     " char budget; bounding the newest diff and keeping the full text for the dock");
-                bool keptFull = await StoreFullHandoffAsync(nextMission.Id, handoffDescription, token).ConfigureAwait(false);
+                bool keptFull = await StoreFullHandoffAsync(storedNext.Id, handoffDescription, token).ConfigureAwait(false);
                 handoffDescription = keptFull
                     ? boundedDiffDescription
                     : boundedDiffDescription.Replace(HandoffFullTextFirstFile, "the branch only (the full text could not be kept)", StringComparison.Ordinal);
             }
             else if (handoffDescription.Length > descriptionBudget)
             {
-                _Logging.Warn(_Header + "pipeline handoff: mission " + nextMission.Id + " description of " +
+                _Logging.Warn(_Header + "pipeline handoff: mission " + storedNext.Id + " description of " +
                     handoffDescription.Length + " chars exceeds the " + descriptionBudget +
                     " char budget; truncating the middle and keeping the full text for the dock. The full change remains on branch " +
                     (completedMission.BranchName ?? "unknown"));
                 // The cut keeps the brief inside its budget; the complete text is kept beside the mission record
                 // and staged into the dock, and the marker names the dock file, so the next stage can always
                 // read what the cut removed.
-                bool kept = await StoreFullHandoffAsync(nextMission.Id, handoffDescription, token).ConfigureAwait(false);
+                bool kept = await StoreFullHandoffAsync(storedNext.Id, handoffDescription, token).ConfigureAwait(false);
                 List<string> readContract = MissionPromptBuilder.ExtractReadContractLines(handoffDescription);
                 handoffDescription = KeepReadContractLines(
                     TruncateMissionDescription(handoffDescription, descriptionBudget, completedMission.BranchName, kept ? HandoffFullTextFirstFile : null),
@@ -9683,23 +9682,38 @@ namespace Armada.Core.Services
             }
             else
             {
-                DeleteStoredFullHandoff(nextMission.Id);
+                DeleteStoredFullHandoff(storedNext.Id);
             }
 
-            nextMission.Description = handoffDescription;
-            nextMission.BranchName = completedMission.BranchName;
-            nextMission.PrestagedFiles = MergePrestagedFiles(completedMission.PrestagedFiles, nextMission.PrestagedFiles);
-            nextMission.LastUpdateUtc = DateTime.UtcNow;
-            MissionWriteOutcomeEnum outcome = await _Database.Missions.TryUpdateIfUnchangedAsync(nextMission, token).ConfigureAwait(false);
-            if (outcome != MissionWriteOutcomeEnum.Written)
+            storedNext.Description = handoffDescription;
+            storedNext.BranchName = completedMission.BranchName;
+            storedNext.PrestagedFiles = MergePrestagedFiles(completedMission.PrestagedFiles, storedNext.PrestagedFiles);
+            storedNext.LastUpdateUtc = DateTime.UtcNow;
+            MissionWriteOutcomeEnum outcome = await _Database.Missions.TryUpdateIfUnchangedAsync(storedNext, token).ConfigureAwait(false);
+            if (outcome == MissionWriteOutcomeEnum.Written)
             {
-                // Nothing was saved, so the caller's copy must not look handed off.
-                nextMission.Description = storedNext.Description;
-                nextMission.BranchName = storedNext.BranchName;
-                nextMission.PrestagedFiles = storedNext.PrestagedFiles;
+                CopyMissionHandoffSnapshot(storedNext, nextMission);
             }
 
             return outcome;
+        }
+
+        private static void CopyMissionHandoffSnapshot(Mission source, Mission target)
+        {
+            target.Title = source.Title;
+            target.Description = source.Description;
+            target.Persona = source.Persona;
+            target.Mode = source.Mode;
+            target.Priority = source.Priority;
+            target.BranchName = source.BranchName;
+            target.PrUrl = source.PrUrl;
+            target.DependsOnMissionId = source.DependsOnMissionId;
+            target.ParentMissionId = source.ParentMissionId;
+            target.PrestagedFiles = source.PrestagedFiles;
+            target.LastUpdateUtc = source.LastUpdateUtc;
+            target.AutomaticWorkPermissionWriteStamp = source.AutomaticWorkPermissionWriteStamp;
+            target.AutomaticWorkPermissionWriteRevision = source.AutomaticWorkPermissionWriteRevision;
+            target.AutomaticWorkPermissionRawJson = source.AutomaticWorkPermissionRawJson;
         }
 
         private static string BuildMissionOutputArtifactInstructions(MissionOutputArtifactPage artifact)

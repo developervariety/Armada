@@ -224,7 +224,7 @@ namespace Armada.Core.Services
             // A battery voyage still open at startup belongs to a run the stopped Admiral was running. No run waits for
             // it any more, so its mission would hold the captain and the fixture until an operator found it.
             List<Voyage> orphaned = new List<Voyage>();
-            foreach (VoyageStatusEnum status in new[] { VoyageStatusEnum.Open, VoyageStatusEnum.InProgress })
+            foreach (VoyageStatusEnum status in new[] { VoyageStatusEnum.Building, VoyageStatusEnum.Open, VoyageStatusEnum.InProgress })
             {
                 List<Voyage> voyages = await _Database.Voyages.EnumerateByStatusAsync(status, token).ConfigureAwait(false);
                 orphaned.AddRange(voyages.Where(IsBatteryVoyage));
@@ -316,7 +316,7 @@ namespace Armada.Core.Services
             try
             {
                 string title = VoyageTitlePrefix + task.Title;
-                foreach (VoyageStatusEnum status in new[] { VoyageStatusEnum.Open, VoyageStatusEnum.InProgress })
+                foreach (VoyageStatusEnum status in new[] { VoyageStatusEnum.Building, VoyageStatusEnum.Open, VoyageStatusEnum.InProgress })
                 {
                     List<Voyage> voyages = await _Database.Voyages.EnumerateByStatusAsync(status).ConfigureAwait(false);
                     foreach (Voyage voyage in voyages.Where(v => IsBatteryVoyage(v)

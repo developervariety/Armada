@@ -163,8 +163,10 @@ namespace Armada.Test.Unit.Suites.Services
 
             await RunTest("Core services save no changed mission status through the unchecked UpdateAsync", () =>
             {
+                string repoRoot = FindRepoRoot();
+                string servicesDir = Path.Combine(repoRoot, "src", "Armada.Core", "Services");
                 List<string> uncheckedSaves = new List<string>();
-                foreach (string file in Directory.GetFiles("src/Armada.Core/Services", "*.cs", SearchOption.AllDirectories))
+                foreach (string file in Directory.GetFiles(servicesDir, "*.cs", SearchOption.AllDirectories))
                 {
                     string[] lines = File.ReadAllLines(file);
                     for (int i = 0; i < lines.Length; i++)
@@ -190,6 +192,21 @@ namespace Armada.Test.Unit.Suites.Services
         #endregion
 
         #region Private-Methods
+
+        private static string FindRepoRoot()
+        {
+            foreach (string seed in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
+            {
+                DirectoryInfo? dir = new DirectoryInfo(seed);
+                while (dir != null)
+                {
+                    if (File.Exists(Path.Combine(dir.FullName, "src", "Armada.sln"))) return dir.FullName;
+                    dir = dir.Parent;
+                }
+            }
+
+            throw new InvalidOperationException("Could not locate repository root containing src/Armada.sln.");
+        }
 
         private static MissionMetadataPatch TitlePatch(string title)
         {

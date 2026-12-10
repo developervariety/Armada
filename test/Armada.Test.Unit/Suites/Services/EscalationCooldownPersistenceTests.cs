@@ -4,13 +4,13 @@ namespace Armada.Test.Unit.Suites.Services
     using System.Collections.Generic;
     using System.Linq;
     using System.Threading.Tasks;
+    using SyslogLogging;
     using Armada.Core.Enums;
     using Armada.Core.Models;
     using Armada.Core.Services;
     using Armada.Core.Settings;
     using Armada.Test.Common;
     using Armada.Test.Unit.TestHelpers;
-    using SyslogLogging;
 
     /// <summary>
     /// Escalation rule cooldowns survive an admiral restart: a new service on the same database does not fire a rule

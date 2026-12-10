@@ -4,7 +4,6 @@ namespace Armada.Server.Mcp.Tools
     using System.Text.Json;
     using System.Text.Json.Serialization;
     using System.Threading.Tasks;
-    using Armada.Core.Authorization;
     using Armada.Core.Models;
     using Armada.Core.Services;
 
@@ -66,13 +65,13 @@ namespace Armada.Server.Mcp.Tools
                 },
                 async (args) =>
                 {
+                    AuthContext auth = McpCallerContext.Require();
                     HoldArgs? request = args.HasValue ? JsonSerializer.Deserialize<HoldArgs>(args.Value, _JsonOptions) : null;
                     if (request == null || String.IsNullOrWhiteSpace(request.IncidentId)) return (object)new { Error = "incidentId is required", Code = "incident_id_required" };
                     if (String.IsNullOrWhiteSpace(request.Reason)) return (object)new { Error = "An auto-close hold needs a reason.", Code = "incident_hold_reason_required" };
-                    AuthContext auth = McpCallerContext.Require();
                     try
                     {
-                        return (object)await incidentService.HoldAutoCloseAsync(auth, request.IncidentId, request.Reason).ConfigureAwait(false);
+                        return (object)await incidentService.HoldAutoCloseAsync(auth, request.IncidentId, request.Reason, McpCallerContext.CallToken).ConfigureAwait(false);
                     }
                     catch (InvalidOperationException ex)
                     {
@@ -94,12 +93,12 @@ namespace Armada.Server.Mcp.Tools
                 },
                 async (args) =>
                 {
+                    AuthContext auth = McpCallerContext.Require();
                     HoldArgs? request = args.HasValue ? JsonSerializer.Deserialize<HoldArgs>(args.Value, _JsonOptions) : null;
                     if (request == null || String.IsNullOrWhiteSpace(request.IncidentId)) return (object)new { Error = "incidentId is required", Code = "incident_id_required" };
-                    AuthContext auth = McpCallerContext.Require();
                     try
                     {
-                        return (object)await incidentService.ClearAutoCloseHoldAsync(auth, request.IncidentId).ConfigureAwait(false);
+                        return (object)await incidentService.ClearAutoCloseHoldAsync(auth, request.IncidentId, McpCallerContext.CallToken).ConfigureAwait(false);
                     }
                     catch (InvalidOperationException ex)
                     {

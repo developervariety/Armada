@@ -6,13 +6,13 @@ namespace Armada.Test.Unit.Suites.Services
     using System.Text;
     using System.Threading;
     using System.Threading.Tasks;
+    using SyslogLogging;
     using Armada.Core.Enums;
     using Armada.Core.Models;
     using Armada.Core.Services;
     using Armada.Core.Services.Interfaces;
     using Armada.Test.Common;
     using Armada.Test.Unit.TestHelpers;
-    using SyslogLogging;
 
     /// <summary>
     /// Durable launch intents: the store keeps an intent open until it is closed once, startup recovery stops only

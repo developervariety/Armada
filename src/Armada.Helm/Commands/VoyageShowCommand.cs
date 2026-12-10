@@ -49,6 +49,7 @@ namespace Armada.Helm.Commands
                 VoyageStatusEnum.Failed => "red",
                 VoyageStatusEnum.InProgress => "gold1",
                 VoyageStatusEnum.Cancelled => "grey",
+                VoyageStatusEnum.Building => "grey",
                 _ => "dodgerblue1"
             };
 

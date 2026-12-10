@@ -10,8 +10,14 @@ namespace Armada.Core.Database
     /// </summary>
     internal static class MissionStaleWritePersistence
     {
+        #region Internal-Members
+
         /// <summary>Predicate appended to the mission UPDATE WHERE clause.</summary>
         internal const string UnchangedSql = "last_update_utc=@cas_stamp";
+
+        #endregion
+
+        #region Internal-Methods
 
         /// <summary>Bind the raw stored update stamp of the loaded mission.</summary>
         internal static void Bind(DbCommand command, Mission mission)
@@ -23,5 +29,7 @@ namespace Armada.Core.Database
             stamp.Value = mission.AutomaticWorkPermissionWriteStamp;
             command.Parameters.Add(stamp);
         }
+
+        #endregion
     }
 }

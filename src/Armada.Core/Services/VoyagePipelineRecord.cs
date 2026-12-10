@@ -158,6 +158,7 @@ namespace Armada.Core.Services
             if (String.IsNullOrWhiteSpace(pipelineId)) return 0;
 
             List<Voyage> running = new List<Voyage>();
+            running.AddRange(await database.Voyages.EnumerateByStatusAsync(VoyageStatusEnum.Building, token).ConfigureAwait(false));
             running.AddRange(await database.Voyages.EnumerateByStatusAsync(VoyageStatusEnum.Open, token).ConfigureAwait(false));
             running.AddRange(await database.Voyages.EnumerateByStatusAsync(VoyageStatusEnum.InProgress, token).ConfigureAwait(false));
 

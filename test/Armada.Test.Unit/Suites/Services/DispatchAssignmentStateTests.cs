@@ -2720,6 +2720,304 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertEqual("Research", shared.Missions[0].Mode);
                 return Task.CompletedTask;
             });
+
+            await RunTest("VoyageDispatchService_PropagatesPerMissionPersonaOnSingleStageAndIgnoresItOnMultiStagePipeline", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    LoggingModule logging = CreateLogging();
+                    ArmadaSettings settings = CreateSettings();
+                    settings.CodeIndex.Enabled = false;
+                    StubGitService git = new StubGitService();
+                    IDockService docks = new DockService(logging, testDb.Driver, settings, git);
+                    ICaptainService captains = new CaptainService(logging, testDb.Driver, settings, git, docks);
+                    IMissionService missionService = new MissionService(logging, testDb.Driver, settings, docks, captains, resourcePressureAdmission: TestResourcePressure.Unconstrained(settings));
+                    IVoyageService voyageService = new VoyageService(logging, testDb.Driver);
+                    AdmiralService admiral = new AdmiralService(logging, testDb.Driver, settings, captains, missionService, voyageService, docks);
+                    Armada.Server.VoyageDispatchService dispatcher = new Armada.Server.VoyageDispatchService(
+                        testDb.Driver,
+                        admiral,
+                        logging: logging,
+                        settings: settings);
+
+                    Vessel vessel = new Vessel("persona-prop-vessel", "https://github.com/test/persona-prop.git")
+                    {
+                        DefaultBranch = "main",
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId
+                    };
+                    vessel = await testDb.Driver.Vessels.CreateAsync(vessel).ConfigureAwait(false);
+
+                    Pipeline singlePipeline = new Pipeline("WorkerOnly") { TenantId = Constants.DefaultTenantId, Active = true };
+                    singlePipeline.Stages.Add(new PipelineStage(1, "Worker"));
+                    await testDb.Driver.Pipelines.CreateAsync(singlePipeline).ConfigureAwait(false);
+
+                    Pipeline reviewedPipeline = new Pipeline("Reviewed") { TenantId = Constants.DefaultTenantId, Active = true };
+                    reviewedPipeline.Stages.Add(new PipelineStage(1, "Worker"));
+                    reviewedPipeline.Stages.Add(new PipelineStage(2, "Judge"));
+                    await testDb.Driver.Pipelines.CreateAsync(reviewedPipeline).ConfigureAwait(false);
+
+                    await testDb.Driver.Captains.CreateAsync(new Captain("persona-worker-arch")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        AllowedPersonas = "[\"Worker\",\"Architect\"]",
+                        Tier = CaptainTierEnum.Standard
+                    }).ConfigureAwait(false);
+                    await testDb.Driver.Captains.CreateAsync(new Captain("persona-judge")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        AllowedPersonas = "[\"Judge\"]",
+                        Tier = CaptainTierEnum.Standard
+                    }).ConfigureAwait(false);
+
+                    try
+                    {
+                        Armada.Server.VoyageDispatchResult singleResult = await dispatcher.DispatchAsync(new Armada.Server.SharedVoyageDispatchRequest
+                        {
+                            Title = "Single-stage per-mission persona",
+                            VesselId = vessel.Id,
+                            Pipeline = "WorkerOnly",
+                            Missions = new List<MissionDescription>
+                            {
+                                new MissionDescription("Audit task", "Inspect findings.")
+                                {
+                                    Persona = "Architect",
+                                    Mode = "Research"
+                                }
+                            }
+                        }).ConfigureAwait(false);
+                        AssertEqual(201, singleResult.StatusCode, "Single-stage dispatch succeeds: " + System.Text.Json.JsonSerializer.Serialize(singleResult.Value));
+                        Voyage singleVoyage = (Voyage)singleResult.Value;
+                        List<Mission> singleMissions = await testDb.Driver.Missions.EnumerateByVoyageAsync(singleVoyage.Id).ConfigureAwait(false);
+                        AssertEqual(1, singleMissions.Count);
+                        AssertEqual("Architect", singleMissions[0].Persona, "CloneMissionDescription must preserve per-mission Persona.");
+                        AssertEqual(MissionModeEnum.Research, singleMissions[0].Mode, "CloneMissionDescription must preserve per-mission Mode.");
+
+                        await admiral.WhenQueuedAssignmentsDrainedAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                        await testDb.Driver.Missions.UpdateAsync(new Mission
+                        {
+                            Id = singleMissions[0].Id,
+                            TenantId = singleMissions[0].TenantId,
+                            UserId = singleMissions[0].UserId,
+                            VesselId = singleMissions[0].VesselId,
+                            VoyageId = singleMissions[0].VoyageId,
+                            Title = singleMissions[0].Title,
+                            Description = singleMissions[0].Description,
+                            Persona = singleMissions[0].Persona,
+                            Mode = singleMissions[0].Mode,
+                            Status = MissionStatusEnum.Complete
+                        }).ConfigureAwait(false);
+                        Voyage completedSingle = (await testDb.Driver.Voyages.ReadAsync(singleVoyage.Id).ConfigureAwait(false))!;
+                        completedSingle.Status = VoyageStatusEnum.Complete;
+                        await testDb.Driver.Voyages.UpdateAsync(completedSingle).ConfigureAwait(false);
+
+                        Armada.Server.VoyageDispatchResult multiResult = await dispatcher.DispatchAsync(new Armada.Server.SharedVoyageDispatchRequest
+                        {
+                            Title = "Multi-stage pipeline keeps stage personas",
+                            VesselId = vessel.Id,
+                            Pipeline = "Reviewed",
+                            Missions = new List<MissionDescription>
+                            {
+                                new MissionDescription("Pipeline task", "Produce and judge.")
+                                {
+                                    Persona = "Architect",
+                                    Mode = "Audit"
+                                }
+                            }
+                        }).ConfigureAwait(false);
+                        AssertEqual(201, multiResult.StatusCode, "Multi-stage dispatch succeeds: " + System.Text.Json.JsonSerializer.Serialize(multiResult.Value));
+                        Voyage multiVoyage = (Voyage)multiResult.Value;
+                        List<Mission> multiMissions = (await testDb.Driver.Missions.EnumerateByVoyageAsync(multiVoyage.Id).ConfigureAwait(false))
+                            .OrderBy(m => m.StageOrder ?? Int32.MaxValue)
+                            .ToList();
+                        AssertEqual(2, multiMissions.Count);
+                        AssertEqual("Worker", multiMissions[0].Persona, "Multi-stage pipeline keeps first stage persona.");
+                        AssertEqual("Judge", multiMissions[1].Persona, "Multi-stage pipeline keeps Judge stage persona.");
+                        AssertTrue(multiMissions.All(m => m.Mode == MissionModeEnum.Audit), "Per-mission Mode propagates across stages.");
+                    }
+                    finally
+                    {
+                        await admiral.WhenQueuedAssignmentsDrainedAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                    }
+                }
+            });
+
+            await RunTest("Building_VoyageLifecycleCoverage_IncludesFootprintReconcileSupersessionAndCancellationGuard", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    AssertTrue(ActiveWorkFootprint.ActiveVoyageStatuses.Contains(VoyageStatusEnum.Building),
+                        "ActiveWorkFootprint must include Building voyages.");
+
+                    LoggingModule logging = CreateLogging();
+                    ArmadaSettings settings = CreateSettings();
+                    settings.CodeIndex.Enabled = false;
+                    StubGitService git = new StubGitService();
+                    IDockService docks = new DockService(logging, testDb.Driver, settings, git);
+                    ICaptainService captains = new CaptainService(logging, testDb.Driver, settings, git, docks);
+                    IMissionService missionService = new MissionService(logging, testDb.Driver, settings, docks, captains, resourcePressureAdmission: TestResourcePressure.Unconstrained(settings));
+                    VoyageService voyageService = new VoyageService(logging, testDb.Driver);
+                    AdmiralService admiral = new AdmiralService(logging, testDb.Driver, settings, captains, missionService, voyageService, docks);
+
+                    Vessel vessel = await testDb.Driver.Vessels.CreateAsync(new Vessel("building-life-vessel", "https://github.com/test/building-life.git")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId,
+                        DefaultBranch = "main"
+                    }).ConfigureAwait(false);
+
+                    Voyage building = await testDb.Driver.Voyages.CreateAsync(new Voyage("Building lifecycle")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId,
+                        Status = VoyageStatusEnum.Building
+                    }).ConfigureAwait(false);
+
+                    string oldCommit = new string('1', 40);
+                    string newCommit = new string('2', 40);
+                    await testDb.Driver.Missions.CreateAsync(new Mission("Building work", "Work already committed.")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId,
+                        VesselId = vessel.Id,
+                        VoyageId = building.Id,
+                        Persona = "Worker",
+                        BranchName = "armada/building-life/worker",
+                        Status = MissionStatusEnum.WorkProduced,
+                        CommitHash = newCommit
+                    }).ConfigureAwait(false);
+
+                    // 1. CheckCompletionsAsync must NOT auto-complete a Building voyage.
+                    List<Voyage> completed = await voyageService.CheckCompletionsAsync().ConfigureAwait(false);
+                    AssertEqual(0, completed.Count, "A Building voyage must not auto-complete.");
+                    AssertEqual(VoyageStatusEnum.Building, (await testDb.Driver.Voyages.ReadAsync(building.Id).ConfigureAwait(false))!.Status);
+
+                    // 2. StaleCheckSupersessionService.SupersedeAsync must include Building voyages.
+                    await testDb.Driver.CheckRuns.CreateAsync(new CheckRun
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId,
+                        VesselId = vessel.Id,
+                        VoyageId = building.Id,
+                        Type = CheckRunTypeEnum.Build,
+                        Source = CheckRunSourceEnum.Armada,
+                        Status = CheckRunStatusEnum.Passed,
+                        Command = "dotnet test",
+                        BranchName = "armada/building-life/worker",
+                        CommitHash = oldCommit
+                    }).ConfigureAwait(false);
+                    StaleCheckSupersessionService supersession = new StaleCheckSupersessionService(testDb.Driver, logging);
+                    int superseded = await supersession.SupersedeAsync().ConfigureAwait(false);
+                    AssertTrue(superseded >= 1, "StaleCheckSupersessionService.SupersedeAsync visits Building voyages.");
+
+                    // 3. FleetActionMissionRunner.TickAsync leaves a Building voyage target Running.
+                    Armada.Server.FleetActionService actions = new Armada.Server.FleetActionService(testDb.Driver, admiral);
+                    Armada.Server.VoyageDispatchService dispatcher = new Armada.Server.VoyageDispatchService(testDb.Driver, admiral, logging: logging, settings: settings);
+                    Armada.Server.MissionOperations ops = new Armada.Server.MissionOperations(testDb.Driver, settings, null, null, null, logging);
+                    Armada.Server.FleetActionMissionRunner runner = new Armada.Server.FleetActionMissionRunner(
+                        testDb.Driver, actions, admiral, dispatcher, ops, settings, logging);
+                    FleetAction action = await testDb.Driver.FleetActions.CreateAsync(new FleetAction
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId,
+                        Name = "Building reconcile action",
+                        PromptTemplate = "Check {vesselName}"
+                    }).ConfigureAwait(false);
+                    FleetActionRun run = new FleetActionRun
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId,
+                        ActionId = action.Id,
+                        RequestId = "req-building-reconcile",
+                        RequestFingerprint = new string('a', 64),
+                        Snapshot = new FleetActionRunSnapshot
+                        {
+                            ActionName = action.Name,
+                            ActionKind = FleetActionKindEnum.Mission,
+                            PromptTemplate = action.PromptTemplate,
+                            Concurrency = 1,
+                            Targets = new List<FleetActionRunTarget>
+                            {
+                                new FleetActionRunTarget
+                                {
+                                    TargetId = "fat_building_1",
+                                    VesselId = vessel.Id,
+                                    VesselTenantIdSnapshot = Constants.DefaultTenantId,
+                                    VesselUserIdSnapshot = Constants.DefaultUserId,
+                                    VesselNameSnapshot = vessel.Name,
+                                    RenderedPrompt = "Check " + vessel.Name
+                                }
+                            }
+                        },
+                        State = new FleetActionRunState
+                        {
+                            Status = FleetActionRunStatusEnum.Pending,
+                            TargetStates = new List<FleetActionRunTargetState>
+                            {
+                                new FleetActionRunTargetState
+                                {
+                                    TargetId = "fat_building_1",
+                                    Status = FleetActionTargetStatusEnum.Pending
+                                }
+                            }
+                        }
+                    };
+                    FleetActionRun createdRun = await testDb.Driver.FleetActionRuns.CreateOrReadAsync(run).ConfigureAwait(false);
+                    FleetActionRun dispatchingRun = (await testDb.Driver.FleetActionRuns.TryCompareExchangeStateAsync(
+                        createdRun.TenantId,
+                        createdRun.UserId,
+                        createdRun.Id,
+                        createdRun.Revision,
+                        new FleetActionRunState
+                        {
+                            Status = FleetActionRunStatusEnum.Running,
+                            StartedUtc = DateTime.UtcNow,
+                            TargetStates = new List<FleetActionRunTargetState>
+                            {
+                                new FleetActionRunTargetState
+                                {
+                                    TargetId = "fat_building_1",
+                                    Status = FleetActionTargetStatusEnum.Dispatching,
+                                    DispatchStartedUtc = DateTime.UtcNow
+                                }
+                            }
+                        }).ConfigureAwait(false))!;
+                    await testDb.Driver.FleetActionRuns.TryCompareExchangeStateAsync(
+                        dispatchingRun.TenantId,
+                        dispatchingRun.UserId,
+                        dispatchingRun.Id,
+                        dispatchingRun.Revision,
+                        new FleetActionRunState
+                        {
+                            Status = FleetActionRunStatusEnum.Running,
+                            StartedUtc = DateTime.UtcNow,
+                            TargetStates = new List<FleetActionRunTargetState>
+                            {
+                                new FleetActionRunTargetState
+                                {
+                                    TargetId = "fat_building_1",
+                                    Status = FleetActionTargetStatusEnum.Running,
+                                    VoyageId = building.Id,
+                                    DispatchStartedUtc = DateTime.UtcNow,
+                                    StartedUtc = DateTime.UtcNow
+                                }
+                            }
+                        }).ConfigureAwait(false);
+                    await runner.TickAsync().ConfigureAwait(false);
+                    FleetActionRun reloadedRun = (await testDb.Driver.FleetActionRuns.ReadAsync(Constants.DefaultTenantId, Constants.DefaultUserId, run.Id).ConfigureAwait(false))!;
+                    AssertEqual(FleetActionTargetStatusEnum.Running, reloadedRun.State.TargetStates[0].Status,
+                        "ReconcileRunAsync must keep a Building voyage target Running.");
+
+                    // 4. CompleteVoyageBuildAsync does not overwrite a concurrently cancelled voyage.
+                    Voyage cancelledMidBuild = new Voyage("Cancelled mid build") { Status = VoyageStatusEnum.Cancelled };
+                    await testDb.Driver.Voyages.CreateAsync(cancelledMidBuild).ConfigureAwait(false);
+                    Voyage staleCopy = new Voyage("Cancelled mid build") { Id = cancelledMidBuild.Id, Status = VoyageStatusEnum.Building };
+                    bool moved = await AdmiralService.CompleteVoyageBuildAsync(testDb.Driver, staleCopy).ConfigureAwait(false);
+                    AssertFalse(moved, "CompleteVoyageBuildAsync must not overwrite a concurrent cancellation.");
+                    AssertEqual(VoyageStatusEnum.Cancelled, (await testDb.Driver.Voyages.ReadAsync(cancelledMidBuild.Id).ConfigureAwait(false))!.Status);
+                    AssertEqual(VoyageStatusEnum.Cancelled, staleCopy.Status);
+                }
+            });
         }
 
         #endregion

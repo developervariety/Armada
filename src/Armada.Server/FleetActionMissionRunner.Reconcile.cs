@@ -31,7 +31,7 @@ namespace Armada.Server
                         "The exact saved voyage is no longer readable; its outcome is unknown.", token).ConfigureAwait(false);
                     continue;
                 }
-                if (voyage.Status is VoyageStatusEnum.Open or VoyageStatusEnum.InProgress) continue;
+                if (voyage.Status is VoyageStatusEnum.Building or VoyageStatusEnum.Open or VoyageStatusEnum.InProgress) continue;
                 FleetActionTargetStatusEnum status = await ClassifyVoyageAsync(voyage, token).ConfigureAwait(false);
                 string reason = status == FleetActionTargetStatusEnum.Completed
                     ? "The voyage is complete; no source-producing mission work is confirmed."

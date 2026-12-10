@@ -70,7 +70,7 @@ namespace Armada.Core.Services
         /// <inheritdoc />
         public bool CarriesIntent(int processId, string intentId)
         {
-            if (processId <= 0 || String.IsNullOrWhiteSpace(intentId)) return false;
+            if (processId <= 0 || processId == Environment.ProcessId || String.IsNullOrWhiteSpace(intentId)) return false;
             string marker = MissionLaunchIntentService.EnvironmentVariable + "=" + intentId;
             try
             {

@@ -16,14 +16,24 @@ namespace Armada.Test.Unit.TestHelpers
     /// </summary>
     public class InterleavedMissionWrite : DispatchProxy
     {
+        #region Private-Members
+
         private IMissionMethods _Inner = null!;
         private string _MissionId = String.Empty;
         private int _Remaining;
         private int _CheckedSaves;
         private Action<Mission> _Change = mission => { };
 
+        #endregion
+
+        #region Public-Members
+
         /// <summary>Number of checked saves of the mission seen so far.</summary>
         public int CheckedSaves => _CheckedSaves;
+
+        #endregion
+
+        #region Public-Methods
 
         /// <summary>Install the competing writer.</summary>
         /// <param name="database">Real test provider.</param>
@@ -43,6 +53,10 @@ namespace Armada.Test.Unit.TestHelpers
             return control;
         }
 
+        #endregion
+
+        #region Protected-Methods
+
         /// <inheritdoc />
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
@@ -52,6 +66,10 @@ namespace Armada.Test.Unit.TestHelpers
                 return SaveAfterCompetingWriteAsync(targetMethod, args);
             return Forward(targetMethod, args);
         }
+
+        #endregion
+
+        #region Private-Methods
 
         private async Task<MissionWriteOutcomeEnum> SaveAfterCompetingWriteAsync(MethodInfo method, object?[] args)
         {
@@ -76,5 +94,7 @@ namespace Armada.Test.Unit.TestHelpers
                 throw;
             }
         }
+
+        #endregion
     }
 }

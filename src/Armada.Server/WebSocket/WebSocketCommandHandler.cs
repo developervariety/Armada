@@ -772,7 +772,7 @@ namespace Armada.Server.WebSocket
             // The shared metadata update REST and MCP use: only named fields change, and a changed link must be visible.
             MissionMetadataPatch patch = MissionMetadataPatch.FromBody(incoming, ReadDataFieldNames(rawBody));
             MissionUpdateResult update = await Operations.UpdateMissionMetadataAsync(existMission, patch, caller).ConfigureAwait(false);
-            if (update.LinkNotFound)
+            if (update.IsNotFound)
                 return NotFound("update_mission", update.Message ?? "Mission not found");
             if (!update.Succeeded)
                 return new { type = "command.error", action = "update_mission", error = update.Message, code = update.Code };

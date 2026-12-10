@@ -64,7 +64,7 @@ namespace Armada.Core.Services
                         parents.Enqueue(stage.Id);
                     }
                     Voyage? voyage = await database.Voyages.ReadAsync(child.VoyageId, token).ConfigureAwait(false);
-                    if (voyage?.Status == VoyageStatusEnum.Open || voyage?.Status == VoyageStatusEnum.InProgress)
+                    if (voyage?.Status == VoyageStatusEnum.Building || voyage?.Status == VoyageStatusEnum.Open || voyage?.Status == VoyageStatusEnum.InProgress)
                         return child.Id;
                 }
             }

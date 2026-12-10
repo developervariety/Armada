@@ -254,7 +254,7 @@ namespace Armada.Core.Services
                 incident.AutoCloseHeld = true;
                 incident.AutoCloseHoldReason = normalized;
                 incident.AutoCloseHeldUtc = DateTime.UtcNow;
-                incident.AutoCloseHeldBy = auth.UserId;
+                incident.AutoCloseHeldBy = Normalize(auth.UserId) ?? Normalize(auth.PrincipalDisplay) ?? Normalize(auth.CredentialId);
                 StampUpdate(incident);
                 await WriteSnapshotAsync(auth, incident, token).ConfigureAwait(false);
                 OnIncidentChanged?.Invoke(incident);

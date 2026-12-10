@@ -5,7 +5,7 @@ namespace Armada.Core.Models
 
     /// <summary>
     /// One mission's vessel footprint inside active work, as fleet-capacity admission counts it.
-    /// A mission in an Open or InProgress voyage belongs to that voyage's work unit whatever its own
+    /// A mission in a Building, Open, or InProgress voyage belongs to that voyage's work unit whatever its own
     /// status; a mission with no voyage is its own work unit while its status is active.
     /// </summary>
     public sealed class ActiveWorkFootprint
@@ -17,6 +17,7 @@ namespace Armada.Core.Models
         /// </summary>
         public static readonly IReadOnlyList<VoyageStatusEnum> ActiveVoyageStatuses = new VoyageStatusEnum[]
         {
+            VoyageStatusEnum.Building,
             VoyageStatusEnum.Open,
             VoyageStatusEnum.InProgress
         };

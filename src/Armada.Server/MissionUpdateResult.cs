@@ -21,6 +21,11 @@ namespace Armada.Server
         public const string LinkNotFoundCode = "mission_link_not_found";
 
         /// <summary>
+        /// Refusal code for a mission that was deleted before the update saved.
+        /// </summary>
+        public const string NotFoundCode = "mission_not_found";
+
+        /// <summary>
         /// True when the mission was updated.
         /// </summary>
         public bool Succeeded { get; private set; }
@@ -44,6 +49,11 @@ namespace Armada.Server
         /// True when the refusal is a link that names no visible mission.
         /// </summary>
         public bool LinkNotFound => !Succeeded && String.Equals(Code, LinkNotFoundCode, StringComparison.Ordinal);
+
+        /// <summary>
+        /// True when the target mission or a referenced link was not found.
+        /// </summary>
+        public bool IsNotFound => LinkNotFound || (!Succeeded && String.Equals(Code, NotFoundCode, StringComparison.Ordinal));
 
         #endregion
 

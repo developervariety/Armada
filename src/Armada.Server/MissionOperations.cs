@@ -395,6 +395,10 @@ namespace Armada.Server
                     return true;
                 }, token).ConfigureAwait(false);
             }
+            catch (KeyNotFoundException ex)
+            {
+                return MissionUpdateResult.Refused(existing, MissionUpdateResult.NotFoundCode, ex.Message);
+            }
             catch (MissionStaleWriteException ex)
             {
                 return MissionUpdateResult.Refused(existing, MissionStaleWriteException.ReasonCode, ex.Message);

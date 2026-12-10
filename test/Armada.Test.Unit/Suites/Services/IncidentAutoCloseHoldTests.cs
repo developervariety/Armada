@@ -4,6 +4,7 @@ namespace Armada.Test.Unit.Suites.Services
     using System.Collections.Generic;
     using System.Text.Json;
     using System.Threading.Tasks;
+    using SyslogLogging;
     using Armada.Core.Database;
     using Armada.Core.Enums;
     using Armada.Core.Models;
@@ -15,7 +16,6 @@ namespace Armada.Test.Unit.Suites.Services
     using Armada.Server.Routes;
     using Armada.Test.Common;
     using Armada.Test.Unit.TestHelpers;
-    using SyslogLogging;
 
     /// <summary>
     /// Behavioural coverage for the per-incident auto-close hold: the lifecycle sweep keeps a held incident open while
@@ -263,6 +263,34 @@ namespace Armada.Test.Unit.Suites.Services
                             ParseArgs("{\"incidentId\":\"inc_missing_mcp\"}")).ConfigureAwait(false);
                         AssertContains("incident_not_found", JsonSerializer.Serialize(missing), "An unknown incident is refused by name.");
                     }
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("Hold and clear refuse callers from another tenant", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    HeldIncidentFixture fixture = await CreateMonitoringIncidentAsync(testDb, "ten_inc_hold_owner", "usr_inc_hold_owner").ConfigureAwait(false);
+                    await EnsureTenantAndUserAsync(testDb, "ten_inc_hold_other", "usr_inc_hold_other").ConfigureAwait(false);
+                    AuthContext otherTenant = AuthContext.Authenticated("ten_inc_hold_other", "usr_inc_hold_other", false, true, "UnitTest");
+
+                    IncidentAutoCloseHoldRoutes routes = new IncidentAutoCloseHoldRoutes(fixture.Incidents);
+                    IncidentAutoCloseHoldOutcome crossHold = await routes.HoldAsync(
+                        otherTenant,
+                        fixture.Incident.Id,
+                        JsonSerializer.Serialize(new IncidentAutoCloseHoldRequest { Reason = HoldReason })).ConfigureAwait(false);
+                    AssertEqual(404, crossHold.StatusCode, "Hold route refuses a caller from another tenant.");
+                    AssertEqual("incident_not_found", crossHold.Code);
+
+                    Incident held = await fixture.Incidents.HoldAutoCloseAsync(fixture.Auth, fixture.Incident.Id, HoldReason).ConfigureAwait(false);
+                    AssertTrue(held.AutoCloseHeld);
+
+                    IncidentAutoCloseHoldOutcome crossClear = await routes.ClearAsync(otherTenant, fixture.Incident.Id).ConfigureAwait(false);
+                    AssertEqual(404, crossClear.StatusCode, "Clear route refuses a caller from another tenant.");
+                    AssertEqual("incident_not_found", crossClear.Code);
+
+                    Incident stillHeld = (await fixture.Incidents.ReadAsync(fixture.Auth, fixture.Incident.Id).ConfigureAwait(false))!;
+                    AssertTrue(stillHeld.AutoCloseHeld, "Another tenant cannot clear the owning tenant's hold.");
                 }
             }).ConfigureAwait(false);
         }

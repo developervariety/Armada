@@ -40,9 +40,11 @@ namespace Armada.Core.Services
             }
             else
             {
+                List<Voyage> building = await ReadVoyagePagesAsync(VoyageStatusEnum.Building, token).ConfigureAwait(false);
                 List<Voyage> open = await ReadVoyagePagesAsync(VoyageStatusEnum.Open, token).ConfigureAwait(false);
                 List<Voyage> inProgress = await ReadVoyagePagesAsync(VoyageStatusEnum.InProgress, token).ConfigureAwait(false);
-                voyages = open
+                voyages = building
+                    .Concat(open)
                     .Concat(inProgress)
                     .GroupBy(voyage => voyage.Id, StringComparer.Ordinal)
                     .Select(group => group.First())

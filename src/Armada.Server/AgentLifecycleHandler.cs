@@ -952,8 +952,9 @@ namespace Armada.Server
                 throw;
             }
 
-            await PersistStartedProcessIdAsync(processId, launchKey, stateOwner).ConfigureAwait(false);
-            await launchIntents.MarkStartedAsync(launchIntent, processId).ConfigureAwait(false);
+            bool pidPersisted = await PersistStartedProcessIdAsync(processId, launchKey, stateOwner).ConfigureAwait(false);
+            if (pidPersisted)
+                await launchIntents.MarkStartedAsync(launchIntent, processId).ConfigureAwait(false);
 
             RegisterMissionProcess(processId, captain.Id, mission.Id, stateOwner);
             _PendingLaunches.TryRemove(launchKey, out _);
@@ -1444,11 +1445,11 @@ namespace Armada.Server
         /// <summary>
         /// Persist a launch PID while the launch key still matches the active assignment.
         /// </summary>
-        private async Task PersistStartedProcessIdAsync(int processId, string launchKey, long expectedOwner)
+        private async Task<bool> PersistStartedProcessIdAsync(int processId, string launchKey, long expectedOwner)
         {
             if (!_PendingLaunches.TryGetValue(launchKey, out (string CaptainId, string MissionId) launch)
                 || !_PendingLaunchOwners.TryGetValue(launchKey, out long pendingOwner) || pendingOwner != expectedOwner)
-                return;
+                return false;
 
             using (IDisposable launchBoundary = await MissionExecutionBoundary.LaunchWrites.AcquireAsync(launch.MissionId).ConfigureAwait(false))
             {
@@ -1464,7 +1465,7 @@ namespace Armada.Server
                         || !_ReplayGenerationByOwner.TryGetValue(expectedOwner, out string? expectedGeneration)
                         || !String.Equals(MissionExecutionBoundary.GenerationOf(mission), expectedGeneration, StringComparison.Ordinal))
                     {
-                        return;
+                        return false;
                     }
 
                     bool captainMatches = captain != null &&
@@ -1481,7 +1482,7 @@ namespace Armada.Server
                         (!mission.ProcessId.HasValue || mission.ProcessId.Value == processId);
 
                     if (!captainMatches || !missionMatches)
-                        return;
+                        return false;
 
                     DateTime? processStartedUtc = ProcessSupervisor.GetRecordedLaunchStartUtc(processId);
                     if (!processStartedUtc.HasValue && _HarborProcessIds.ContainsKey(processId))
@@ -1497,10 +1498,12 @@ namespace Armada.Server
                     if (!mission.StartedUtc.HasValue)
                         mission.StartedUtc = DateTime.UtcNow;
                     await _Database.Missions.UpdateAsync(mission).ConfigureAwait(false);
+                    return true;
                 }
                 catch (Exception ex)
                 {
                     _Logging.Warn(_Header + "failed to persist launch process " + processId + " for launch " + launchKey + ": " + ex.Message);
+                    return false;
                 }
             }
         }

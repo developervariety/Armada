@@ -51,6 +51,18 @@ namespace Armada.Core.Services
 
         private const string _SectionSeparator = "\n\n---\n\n";
 
+        private static readonly string[] _SectionOpeningMarkers = new string[]
+        {
+            ReviewFeedbackMarker,
+            ReviewerGuidanceMarker,
+            MissionRestartService.BlockedFindingHeading,
+            "<!-- ARMADA:ARCHITECT-HANDOFF -->",
+            "<!-- ARMADA:HANDOFF:",
+            "<!-- ARMADA:STAGE-CHAIN -->",
+            PriorJudgeFindingsBlock.BeginMarker,
+            RescueMissionMarker.Marker
+        };
+
         #endregion
 
         #region Public-Methods
@@ -134,24 +146,65 @@ namespace Armada.Core.Services
         }
 
         /// <summary>
-        /// Remove a section that starts at a marker, and any separator line before it, from the end of a text.
+        /// Remove one marker-opened section, and any separator line before it, while preserving earlier and later
+        /// sections.
         /// </summary>
         /// <param name="text">Text; may be null.</param>
         /// <param name="marker">Marker that opens the section.</param>
-        /// <returns>The text before the section.</returns>
+        /// <returns>The text with that section removed.</returns>
         public static string StripMarkerSection(string? text, string marker)
         {
             string current = text ?? String.Empty;
             int index = current.IndexOf(marker, StringComparison.Ordinal);
             if (index < 0) return current;
-            string kept = current.Substring(0, index).TrimEnd();
-            if (kept.EndsWith("---", StringComparison.Ordinal)) kept = kept.Substring(0, kept.Length - 3).TrimEnd();
-            return kept;
+
+            bool _;
+            string cleanPrefix = TrimTrailingSeparator(current.Substring(0, index), out _);
+            int nextBoundary = FindNextSectionStart(current, index + marker.Length);
+            if (nextBoundary < 0) return cleanPrefix;
+
+            string between = current.Substring(index + marker.Length, nextBoundary - (index + marker.Length));
+            bool hadSeparatorBeforeNext;
+            TrimTrailingSeparator(between, out hadSeparatorBeforeNext);
+            string suffix = current.Substring(nextBoundary);
+            if (cleanPrefix.Length == 0) return suffix;
+            return cleanPrefix + (hadSeparatorBeforeNext ? _SectionSeparator : "\n\n") + suffix;
         }
 
         #endregion
 
         #region Private-Methods
+
+        private static int FindNextSectionStart(string text, int startIndex)
+        {
+            int earliest = -1;
+            foreach (string openingMarker in _SectionOpeningMarkers)
+            {
+                int found = text.IndexOf(openingMarker, startIndex, StringComparison.Ordinal);
+                if (found >= 0 && (earliest < 0 || found < earliest)) earliest = found;
+            }
+
+            return earliest;
+        }
+
+        private static string TrimTrailingSeparator(string value, out bool hadSeparator)
+        {
+            string trimmed = value.TrimEnd();
+            if (String.Equals(trimmed, "---", StringComparison.Ordinal))
+            {
+                hadSeparator = true;
+                return String.Empty;
+            }
+
+            if (trimmed.EndsWith("\n---", StringComparison.Ordinal))
+            {
+                hadSeparator = true;
+                return trimmed.Substring(0, trimmed.Length - 3).TrimEnd();
+            }
+
+            hadSeparator = false;
+            return trimmed;
+        }
 
         private static MissionNote? Latest(IReadOnlyList<MissionNote> notes, MissionNoteKindEnum kind)
         {

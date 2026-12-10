@@ -300,6 +300,7 @@ namespace Armada.Core.Services
             // live, and the objective scheduler counts both as active. Reading one of the two would
             // silently skip every ordinary voyage while appearing to work on rescues.
             List<Voyage> live = new List<Voyage>();
+            live.AddRange(await _Database.Voyages.EnumerateByStatusAsync(VoyageStatusEnum.Building, token).ConfigureAwait(false));
             live.AddRange(await _Database.Voyages.EnumerateByStatusAsync(VoyageStatusEnum.Open, token).ConfigureAwait(false));
             live.AddRange(await _Database.Voyages.EnumerateByStatusAsync(VoyageStatusEnum.InProgress, token).ConfigureAwait(false));
 
