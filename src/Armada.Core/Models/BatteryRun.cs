@@ -86,6 +86,26 @@ namespace Armada.Core.Models
         }
 
         /// <summary>
+        /// Pipeline the run's tasks ran under, or null for the fixture's Worker-only pipeline. The run stores it with
+        /// each task result, so a stored run read before its first task finishes reports null.
+        /// </summary>
+        public string? Pipeline
+        {
+            get => _Pipeline ?? _Results.Select(r => r.Pipeline).FirstOrDefault(p => !String.IsNullOrWhiteSpace(p));
+            set => _Pipeline = value;
+        }
+
+        /// <summary>
+        /// Captain staffed for each persona of <see cref="Pipeline"/>, or null without a pipeline. Stored with each
+        /// task result, like <see cref="Pipeline"/>.
+        /// </summary>
+        public List<CaptainAssignmentOverride>? CaptainOverrides
+        {
+            get => _CaptainOverrides ?? _Results.Select(r => r.CaptainOverrides).FirstOrDefault(o => o != null && o.Count > 0);
+            set => _CaptainOverrides = value;
+        }
+
+        /// <summary>
         /// Tasks graded Passed.
         /// </summary>
         public int Passed => _Results.Count(r => r.Grade == BatteryTaskGradeEnum.Passed);
@@ -107,6 +127,8 @@ namespace Armada.Core.Models
         private string _Id = Constants.IdGenerator.GenerateKSortable(Constants.BatteryRunIdPrefix, 24);
         private string _PackId = String.Empty;
         private List<BatteryTaskResult> _Results = new List<BatteryTaskResult>();
+        private string? _Pipeline = null;
+        private List<CaptainAssignmentOverride>? _CaptainOverrides = null;
 
         #endregion
 

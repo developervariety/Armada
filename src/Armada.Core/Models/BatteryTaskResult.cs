@@ -1,6 +1,7 @@
 namespace Armada.Core.Models
 {
     using System;
+    using System.Collections.Generic;
     using Armada.Core.Enums;
 
     /// <summary>
@@ -79,6 +80,16 @@ namespace Armada.Core.Models
         /// The grading evidence.
         /// </summary>
         public BatteryGradeDetails Details { get; set; } = new BatteryGradeDetails();
+
+        /// <summary>
+        /// Pipeline the task ran under, or null for the fixture's Worker-only pipeline.
+        /// </summary>
+        public string? Pipeline { get; set; } = null;
+
+        /// <summary>
+        /// Captain staffed for each persona of <see cref="Pipeline"/>, or null without a pipeline.
+        /// </summary>
+        public List<CaptainAssignmentOverride>? CaptainOverrides { get; set; } = null;
 
         #endregion
 

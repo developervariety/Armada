@@ -152,7 +152,7 @@ namespace Armada.Server.Routes
             api => api
                 .WithTag("Battery")
                 .WithSummary("Start a battery run")
-                .WithDescription("Starts a run of one pack against one captain and returns the queued run (202). Each task resets the pack's fixture repository, dispatches a real evaluation voyage on the fixture vessel with landing mode None, and grades the resulting worktree on the Admiral host. The run spends the captain's tokens. createFixtureVessel creates the pack's fixture vessel when it does not exist.")
+                .WithDescription("Starts a run of one pack against one captain and returns the queued run (202). Each task resets the pack's fixture repository, dispatches a real evaluation voyage on the fixture vessel with landing mode None, and grades the resulting worktree on the Admiral host. The run spends the captain's tokens. createFixtureVessel creates the pack's fixture vessel when it does not exist. pipeline runs each task through every stage of that pipeline; captainOverrides then names one captain per persona of the pipeline (the Worker entry must name captainId and is added when absent). A stage that runs on another captain makes the task CouldNotRun. Pipeline runs start only over REST.")
                 .WithRequestBody(OpenApiJson.BodyFor<BatteryRunRequest>("Battery run request", true))
                 .WithResponse(202, OpenApiJson.For<BatteryRun>("Queued battery run"))
                 .WithResponse(400, OpenApiJson.For<ApiErrorResponse>("Invalid request"))

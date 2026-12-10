@@ -1,6 +1,7 @@
 namespace Armada.Core.Services
 {
     using System;
+    using System.Collections.Generic;
     using Armada.Core.Models;
 
     /// <summary>
@@ -32,6 +33,16 @@ namespace Armada.Core.Services
         /// How long to wait for the mission to finish, in milliseconds.
         /// </summary>
         public int TimeoutMs { get; }
+
+        /// <summary>
+        /// Pipeline to dispatch under, or null for the fixture's Worker-only pipeline with <see cref="Captain"/>.
+        /// </summary>
+        public string? Pipeline { get; set; } = null;
+
+        /// <summary>
+        /// Captain per persona used with <see cref="Pipeline"/>; ignored without it.
+        /// </summary>
+        public List<CaptainAssignmentOverride>? CaptainOverrides { get; set; } = null;
 
         /// <summary>
         /// Instantiate.

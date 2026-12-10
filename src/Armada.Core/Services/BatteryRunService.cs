@@ -117,7 +117,8 @@ namespace Armada.Core.Services
         /// <returns>The queued run.</returns>
         /// <exception cref="ArgumentNullException">Thrown when request is null.</exception>
         /// <exception cref="ArgumentException">Thrown for a missing, unknown or malformed pack or captain, a captain that
-        /// is not available, a fixture vessel that lands work, or a missing fixture vessel that was not asked to be created.</exception>
+        /// is not available, a fixture vessel that lands work, a missing fixture vessel that was not asked to be created,
+        /// or an unusable pipeline or staffing (see <see cref="ResolveStaffingAsync"/>).</exception>
         /// <exception cref="InvalidOperationException">Thrown when the captain already has a battery run in progress.</exception>
         public async Task<BatteryRun> StartAsync(BatteryRunRequest request, string? userId, CancellationToken token = default)
         {
@@ -131,6 +132,7 @@ namespace Armada.Core.Services
             if (!pack.IsValid) throw new ArgumentException("Battery pack '" + pack.Id + "' is malformed: " + String.Join(" ", pack.Errors), nameof(request));
 
             string tenantId = captain.TenantId ?? Constants.DefaultTenantId;
+            BatteryStaffing? staffing = await ResolveStaffingAsync(request, captain, tenantId, token).ConfigureAwait(false);
             Vessel vessel = await _Fixtures.EnsureVesselAsync(pack, tenantId, null, request.CreateFixtureVessel, token).ConfigureAwait(false);
             if (vessel.LandingMode != LandingModeEnum.None)
                 throw new ArgumentException("Fixture vessel " + vessel.Name + " must have landing mode None so battery work is never landed.", nameof(request));
@@ -142,7 +144,9 @@ namespace Armada.Core.Services
                 CaptainId = captain.Id,
                 CaptainName = captain.Name,
                 PackId = pack.Id,
-                PackVersion = pack.Manifest!.Version
+                PackVersion = pack.Manifest!.Version,
+                Pipeline = staffing?.Pipeline,
+                CaptainOverrides = staffing?.Overrides
             };
             if (!_RunByCaptain.TryAdd(captain.Id, run.Id))
                 throw new InvalidOperationException("Captain " + captain.Id + " already has a battery run in progress (" + _RunByCaptain[captain.Id] + ").");
@@ -159,7 +163,7 @@ namespace Armada.Core.Services
 
             CancellationTokenSource cancellation = new CancellationTokenSource();
             _Cancellations[run.Id] = cancellation;
-            _Running[run.Id] = Task.Run(() => ExecuteAsync(run, pack, vessel, captain, cancellation.Token));
+            _Running[run.Id] = Task.Run(() => ExecuteAsync(run, pack, vessel, captain, staffing, cancellation.Token));
             return run;
         }
 
@@ -234,11 +238,25 @@ namespace Armada.Core.Services
             return interrupted;
         }
 
+        /// <summary>
+        /// The captain staffed for a persona, or null when the staffing names none for it.
+        /// </summary>
+        /// <param name="overrides">Staffing, or null.</param>
+        /// <param name="persona">Persona of a stage, or null for the Worker.</param>
+        /// <returns>Captain identifier, or null.</returns>
+        public static string? StaffedCaptainId(IEnumerable<CaptainAssignmentOverride>? overrides, string? persona)
+        {
+            if (overrides == null) return null;
+            string wanted = String.IsNullOrWhiteSpace(persona) ? PersonaCatalog.Worker : persona!;
+            CaptainAssignmentOverride? match = overrides.FirstOrDefault(o => !String.IsNullOrWhiteSpace(o.CaptainId) && PersonaCatalog.Matches(o.Persona, wanted));
+            return match?.CaptainId;
+        }
+
         #endregion
 
         #region Private-Methods
 
-        private async Task ExecuteAsync(BatteryRun run, BatteryPack pack, Vessel vessel, Captain captain, CancellationToken token)
+        private async Task ExecuteAsync(BatteryRun run, BatteryPack pack, Vessel vessel, Captain captain, BatteryStaffing? staffing, CancellationToken token)
         {
             BatteryTaskDefinition? current = null;
             DateTime currentStartedUtc = DateTime.UtcNow;
@@ -250,7 +268,7 @@ namespace Armada.Core.Services
                     token.ThrowIfCancellationRequested();
                     current = task;
                     currentStartedUtc = DateTime.UtcNow;
-                    BatteryTaskResult result = await RunTaskAsync(run, pack, task, vessel, captain, missingTools, token).ConfigureAwait(false);
+                    BatteryTaskResult result = await RunTaskAsync(run, pack, task, vessel, captain, staffing, missingTools, token).ConfigureAwait(false);
                     run.Results.Add(result);
                     current = null;
                     await _Database.BatteryRuns.UpdateAsync(run).ConfigureAwait(false);
@@ -273,7 +291,9 @@ namespace Armada.Core.Services
                         CompletedUtc = DateTime.UtcNow,
                         Grade = BatteryTaskGradeEnum.CouldNotRun,
                         Summary = "Could not run.",
-                        Reason = CancelledReason
+                        Reason = CancelledReason,
+                        Pipeline = staffing?.Pipeline,
+                        CaptainOverrides = staffing?.Overrides
                     });
                     await CancelTaskVoyagesAsync(vessel, current, currentStartedUtc).ConfigureAwait(false);
                 }
@@ -371,9 +391,16 @@ namespace Armada.Core.Services
             }
         }
 
-        private async Task<BatteryTaskResult> RunTaskAsync(BatteryRun run, BatteryPack pack, BatteryTaskDefinition task, Vessel vessel, Captain captain, HashSet<string> missingTools, CancellationToken token)
+        private async Task<BatteryTaskResult> RunTaskAsync(BatteryRun run, BatteryPack pack, BatteryTaskDefinition task, Vessel vessel, Captain captain, BatteryStaffing? staffing, HashSet<string> missingTools, CancellationToken token)
         {
-            BatteryTaskResult result = new BatteryTaskResult { TaskId = task.Id!, Title = task.Title, StartedUtc = DateTime.UtcNow };
+            BatteryTaskResult result = new BatteryTaskResult
+            {
+                TaskId = task.Id!,
+                Title = task.Title,
+                StartedUtc = DateTime.UtcNow,
+                Pipeline = staffing?.Pipeline,
+                CaptainOverrides = staffing?.Overrides
+            };
             Stopwatch clock = Stopwatch.StartNew();
             string? dispatchVoyageId = null;
             try
@@ -402,7 +429,12 @@ namespace Armada.Core.Services
 
                     int timeoutMinutes = task.TimeoutMinutes ?? DefaultTaskTimeoutMinutes;
                     Stopwatch missionClock = Stopwatch.StartNew();
-                    dispatch = await _Dispatcher.RunAsync(new BatteryDispatchRequest(vessel, captain, task.Title!, task.Prompt!, timeoutMinutes * 60000), token).ConfigureAwait(false);
+                    BatteryDispatchRequest dispatchRequest = new BatteryDispatchRequest(vessel, captain, task.Title!, task.Prompt!, timeoutMinutes * 60000)
+                    {
+                        Pipeline = staffing?.Pipeline,
+                        CaptainOverrides = staffing == null ? null : CopyOverrides(staffing.Overrides)
+                    };
+                    dispatch = await _Dispatcher.RunAsync(dispatchRequest, token).ConfigureAwait(false);
                     dispatchVoyageId = dispatch.VoyageId;
                     result.MissionDurationMs = dispatch.VoyageId == null ? null : missionClock.ElapsedMilliseconds;
                 }
@@ -410,7 +442,7 @@ namespace Armada.Core.Services
                 result.VoyageId = dispatch.VoyageId;
                 result.MissionId = dispatch.Mission?.Id;
                 using (dispatch.Workspace as IDisposable)
-                    Apply(result, await GradeAsync(pack, task, captain, dispatch, needed, missingTools).ConfigureAwait(false));
+                    Apply(result, await GradeAsync(pack, task, captain, staffing, dispatch, needed, missingTools).ConfigureAwait(false));
             }
             catch (Exception ex) when (!(ex is OperationCanceledException))
             {
@@ -428,15 +460,16 @@ namespace Armada.Core.Services
             return result;
         }
 
-        private async Task<BatteryGrade> GradeAsync(BatteryPack pack, BatteryTaskDefinition task, Captain captain, BatteryDispatchResult dispatch, List<string> needed, HashSet<string> missingTools)
+        private async Task<BatteryGrade> GradeAsync(BatteryPack pack, BatteryTaskDefinition task, Captain captain, BatteryStaffing? staffing, BatteryDispatchResult dispatch, List<string> needed, HashSet<string> missingTools)
         {
             if (dispatch.FailureReason != null) return CouldNotRun(dispatch.FailureReason);
             Mission? mission = dispatch.Mission;
             if (mission == null) return CouldNotRun("The dispatch produced no mission.");
             if (!mission.IsEvaluation) return CouldNotRun("Mission " + mission.Id + " is not marked as evaluation work, so it is not graded.");
 
-            string? foreign = await FindOtherCaptainAsync(mission, captain).ConfigureAwait(false);
-            if (foreign != null) return CouldNotRun("Captain " + foreign + " ran the mission instead of captain " + captain.Id + ".");
+            string expectedCaptainId = StaffedCaptainId(staffing?.Overrides, mission.Persona) ?? captain.Id;
+            string? foreign = await FindOtherCaptainAsync(mission, expectedCaptainId).ConfigureAwait(false);
+            if (foreign != null) return CouldNotRun("Captain " + foreign + " ran the mission instead of captain " + expectedCaptainId + ".");
 
             if (dispatch.TimedOut)
             {
@@ -463,12 +496,67 @@ namespace Armada.Core.Services
             return await BatteryTaskGrader.GradeAsync(pack, task, workspace).ConfigureAwait(false);
         }
 
-        private async Task<string?> FindOtherCaptainAsync(Mission mission, Captain captain)
+        private async Task<string?> FindOtherCaptainAsync(Mission mission, string captainId)
         {
-            if (!String.IsNullOrEmpty(mission.CaptainId) && !String.Equals(mission.CaptainId, captain.Id, StringComparison.Ordinal)) return mission.CaptainId;
+            if (!String.IsNullOrEmpty(mission.CaptainId) && !String.Equals(mission.CaptainId, captainId, StringComparison.Ordinal)) return mission.CaptainId;
             ProductionFactPage<MissionAttemptProvenance> attempts = await _Database.MissionAttempts.EnumerateByMissionAsync(mission.TenantId, mission.Id, 1000).ConfigureAwait(false);
-            MissionAttemptProvenance? other = attempts.Items.FirstOrDefault(a => !String.IsNullOrEmpty(a.CaptainId) && !String.Equals(a.CaptainId, captain.Id, StringComparison.Ordinal));
+            MissionAttemptProvenance? other = attempts.Items.FirstOrDefault(a => !String.IsNullOrEmpty(a.CaptainId) && !String.Equals(a.CaptainId, captainId, StringComparison.Ordinal));
             return other?.CaptainId;
+        }
+
+        private async Task<BatteryStaffing?> ResolveStaffingAsync(BatteryRunRequest request, Captain captain, string tenantId, CancellationToken token)
+        {
+            if (String.IsNullOrWhiteSpace(request.Pipeline))
+            {
+                if (request.CaptainOverrides != null && request.CaptainOverrides.Count > 0)
+                    throw new ArgumentException("captainOverrides needs a pipeline.", nameof(request));
+                return null;
+            }
+
+            string reference = request.Pipeline!.Trim();
+            Pipeline? pipeline = await _Database.Pipelines.ReadAsync(reference, token).ConfigureAwait(false);
+            if (pipeline != null && pipeline.TenantId != null && !String.Equals(pipeline.TenantId, tenantId, StringComparison.Ordinal)) pipeline = null;
+            pipeline ??= await _Database.Pipelines.ReadByNameAsync(tenantId, reference, token).ConfigureAwait(false);
+            pipeline ??= await _Database.Pipelines.ReadByNameAsync(reference, token).ConfigureAwait(false);
+            if (pipeline != null && pipeline.TenantId != null && !String.Equals(pipeline.TenantId, tenantId, StringComparison.Ordinal)) pipeline = null;
+            if (pipeline == null) throw new ArgumentException("Unknown pipeline '" + reference + "'.", nameof(request));
+            if (!pipeline.Active) throw new ArgumentException("Pipeline " + pipeline.Name + " is inactive.", nameof(request));
+            if (!pipeline.Stages.Any(stage => PersonaCatalog.Matches(stage.PersonaName, PersonaCatalog.Worker)))
+                throw new ArgumentException("Pipeline " + pipeline.Name + " has no Worker stage, so a battery task has no work to grade.", nameof(request));
+
+            List<CaptainAssignmentOverride> overrides = new List<CaptainAssignmentOverride>();
+            foreach (CaptainAssignmentOverride entry in request.CaptainOverrides ?? new List<CaptainAssignmentOverride>())
+            {
+                if (entry == null || String.IsNullOrWhiteSpace(entry.Persona)) throw new ArgumentException("Each captain override names a persona.", nameof(request));
+                if (overrides.Any(o => PersonaCatalog.Matches(o.Persona, entry.Persona)))
+                    throw new ArgumentException("Persona " + entry.Persona + " is staffed twice.", nameof(request));
+                if (String.IsNullOrWhiteSpace(entry.CaptainId)) throw new ArgumentException("The override for persona " + entry.Persona + " names no captain.", nameof(request));
+                string captainId = entry.CaptainId!.Trim();
+                Captain? staffed = await _Database.Captains.ReadAsync(captainId, token).ConfigureAwait(false);
+                if (staffed == null || !String.Equals(staffed.TenantId ?? Constants.DefaultTenantId, tenantId, StringComparison.Ordinal))
+                    throw new ArgumentException("Unknown captain '" + captainId + "' for persona " + entry.Persona + ".", nameof(request));
+                if (PersonaCatalog.Matches(entry.Persona, PersonaCatalog.Worker) && !String.Equals(captainId, captain.Id, StringComparison.Ordinal))
+                    throw new ArgumentException("The Worker override must name the captain under test (" + captain.Id + ").", nameof(request));
+                overrides.Add(new CaptainAssignmentOverride(entry.Persona, captainId, null));
+            }
+
+            if (!overrides.Any(o => PersonaCatalog.Matches(o.Persona, PersonaCatalog.Worker)))
+                overrides.Insert(0, new CaptainAssignmentOverride(PersonaCatalog.Worker, captain.Id, null));
+
+            List<string> unstaffed = pipeline.Stages
+                .Select(stage => stage.PersonaName)
+                .Where(persona => !overrides.Any(o => PersonaCatalog.Matches(o.Persona, persona)))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (unstaffed.Count > 0)
+                throw new ArgumentException("Pipeline " + pipeline.Name + " has stages with no staffed captain: " + String.Join(", ", unstaffed) + ".", nameof(request));
+
+            return new BatteryStaffing(pipeline.Name, overrides);
+        }
+
+        private static List<CaptainAssignmentOverride> CopyOverrides(List<CaptainAssignmentOverride> overrides)
+        {
+            return overrides.Select(o => new CaptainAssignmentOverride(o.Persona, o.CaptainId, o.FallbackTier)).ToList();
         }
 
         private static void Apply(BatteryTaskResult result, BatteryGrade grade)

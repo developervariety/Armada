@@ -16,7 +16,10 @@ namespace Armada.Server
 
     /// <summary>
     /// Real battery dispatch: one evaluation voyage on the fixture vessel with the Worker persona, requesting the
-    /// captain under test. The fixture vessel's landing mode is None. Dispatch waits until completion handling
+    /// captain under test. A request that names a pipeline runs every stage of that pipeline instead, each staffed by
+    /// the captain the request names for its persona; a stage that ran on another captain makes the task CouldNotRun,
+    /// a stage that failed is the graded mission, and otherwise the latest stage that recorded a commit is graded.
+    /// The fixture vessel's landing mode is None. Dispatch waits until completion handling
     /// records the matching gate and final outcome and releases the captain, then grades an isolated checkout of
     /// the recorded commit. A timeout cancels the voyage.
     /// </summary>
@@ -76,10 +79,10 @@ namespace Armada.Server
             if (request == null) throw new ArgumentNullException(nameof(request));
             BatteryDispatchResult result = new BatteryDispatchResult();
 
-            List<CaptainAssignmentOverride> overrides = new List<CaptainAssignmentOverride>
-            {
-                new CaptainAssignmentOverride(PersonaCatalog.Worker, request.Captain.Id, null)
-            };
+            bool pipelineRun = !String.IsNullOrWhiteSpace(request.Pipeline) && request.CaptainOverrides != null && request.CaptainOverrides.Count > 0;
+            List<CaptainAssignmentOverride> overrides = pipelineRun
+                ? request.CaptainOverrides!.Select(o => new CaptainAssignmentOverride(o.Persona, o.CaptainId, o.FallbackTier)).ToList()
+                : new List<CaptainAssignmentOverride> { new CaptainAssignmentOverride(PersonaCatalog.Worker, request.Captain.Id, null) };
 
             Voyage voyage;
             try
@@ -89,7 +92,7 @@ namespace Armada.Server
                     request.Description,
                     request.Vessel.Id,
                     new List<MissionDescription> { new MissionDescription(request.Title, request.Description) },
-                    BatteryFixtureService.PipelineName,
+                    pipelineRun ? request.Pipeline! : BatteryFixtureService.PipelineName,
                     null,
                     null,
                     overrides,
@@ -109,7 +112,7 @@ namespace Armada.Server
             {
                 List<Mission> missions = await _Database.Missions.EnumerateByVoyageAsync(voyage.Id, token).ConfigureAwait(false);
                 current = missions.OrderBy(m => m.CreatedUtc).LastOrDefault();
-                if (current != null && missions.All(m => FinishedStatuses.Contains(m.Status)))
+                if (current != null && (missions.All(m => FinishedStatuses.Contains(m.Status)) || (pipelineRun && StoppedByFailedStage(missions))))
                 {
                     bool completing = false;
                     foreach (Mission mission in missions)
@@ -123,6 +126,11 @@ namespace Armada.Server
                     }
                     if (!completing)
                     {
+                        if (pipelineRun)
+                        {
+                            result.FailureReason = await FindStaffingMismatchAsync(missions, overrides, token).ConfigureAwait(false);
+                            current = SelectGradedStage(missions) ?? current;
+                        }
                         current = await _Database.Missions.ReadAsync(current.Id, token).ConfigureAwait(false) ?? current;
                         break;
                     }
@@ -167,9 +175,64 @@ namespace Armada.Server
             return result;
         }
 
+        /// <summary>
+        /// The stage of a finished pipeline voyage that a battery task is graded on: the first stage that ended Failed,
+        /// Cancelled or LandingFailed; otherwise the latest stage that recorded a commit; otherwise the latest stage.
+        /// </summary>
+        /// <param name="missions">Missions of the voyage.</param>
+        /// <returns>Graded mission, or null for an empty list.</returns>
+        public static Mission? SelectGradedStage(IEnumerable<Mission> missions)
+        {
+            if (missions == null) throw new ArgumentNullException(nameof(missions));
+            List<Mission> ordered = missions
+                .OrderBy(m => m.StageOrder ?? Int32.MaxValue)
+                .ThenBy(m => m.CreatedUtc)
+                .ToList();
+            Mission? failed = ordered.FirstOrDefault(m => m.Status == MissionStatusEnum.Failed
+                || m.Status == MissionStatusEnum.Cancelled || m.Status == MissionStatusEnum.LandingFailed);
+            if (failed != null) return failed;
+            Mission? committed = ordered.LastOrDefault(m => !String.IsNullOrWhiteSpace(m.CommitHash));
+            return committed ?? ordered.LastOrDefault();
+        }
+
+        /// <summary>
+        /// True when a pipeline voyage cannot go further: a stage ended Failed, Cancelled or LandingFailed and every
+        /// unfinished stage is still Pending behind it.
+        /// </summary>
+        /// <param name="missions">Missions of the voyage.</param>
+        /// <returns>True when the voyage is stopped by a failed stage.</returns>
+        public static bool StoppedByFailedStage(IEnumerable<Mission> missions)
+        {
+            if (missions == null) throw new ArgumentNullException(nameof(missions));
+            List<Mission> list = missions.ToList();
+            bool failed = list.Any(m => m.Status == MissionStatusEnum.Failed || m.Status == MissionStatusEnum.Cancelled || m.Status == MissionStatusEnum.LandingFailed);
+            return failed && list.Where(m => !FinishedStatuses.Contains(m.Status)).All(m => m.Status == MissionStatusEnum.Pending);
+        }
+
         #endregion
 
         #region Private-Methods
+
+        private async Task<string?> FindStaffingMismatchAsync(List<Mission> missions, List<CaptainAssignmentOverride> overrides, CancellationToken token)
+        {
+            foreach (Mission mission in missions.OrderBy(m => m.StageOrder ?? Int32.MaxValue).ThenBy(m => m.CreatedUtc))
+            {
+                string? staffed = BatteryRunService.StaffedCaptainId(overrides, mission.Persona);
+                if (staffed == null) continue;
+                string? other = null;
+                if (!String.IsNullOrEmpty(mission.CaptainId) && !String.Equals(mission.CaptainId, staffed, StringComparison.Ordinal))
+                    other = mission.CaptainId;
+                if (other == null)
+                {
+                    ProductionFactPage<MissionAttemptProvenance> attempts = await _Database.MissionAttempts.EnumerateByMissionAsync(mission.TenantId, mission.Id, 1000, token).ConfigureAwait(false);
+                    other = attempts.Items.FirstOrDefault(a => !String.IsNullOrEmpty(a.CaptainId) && !String.Equals(a.CaptainId, staffed, StringComparison.Ordinal))?.CaptainId;
+                }
+                if (other != null)
+                    return "Captain " + other + " ran the " + (mission.Persona ?? PersonaCatalog.Worker) + " stage instead of staffed captain " + staffed + ".";
+            }
+
+            return null;
+        }
 
         private async Task<bool> HasCompletionEvidenceAsync(Mission mission, CancellationToken token)
         {
