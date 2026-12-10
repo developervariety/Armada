@@ -1269,8 +1269,11 @@ namespace Armada.Core.Services
         /// mission dock copies the same directories from the same place, so the consumer suite reads
         /// the trees it reads in a dock; without them every tree-dependent test fails and the gate
         /// blames the producer. The verification only reads the trees, so a link replaces the copy. A
-        /// partial tree the worktree already tracks at that path is moved aside first. A missing source
-        /// is logged and skipped, as a dock does.
+        /// partial tree the worktree already tracks at that path is moved aside first. Only a destination
+        /// that neither lies inside the source checkout nor contains it, compared with the host's letter-case
+        /// rule, is replaced, and only when neither the worktree nor a directory between it and the destination
+        /// is a link.
+        /// A missing source is logged and skipped, as a dock does.
         /// </summary>
         /// <param name="sibling">The consumer's sibling declaration.</param>
         /// <param name="siblingVessel">The sibling vessel.</param>
@@ -1297,8 +1300,15 @@ namespace Armada.Core.Services
                             + siblingVessel.Name + ", path " + artifactPath + "); its tree-dependent tests will not find it");
                         continue;
                     }
-                    if (String.Equals(source, destination, StringComparison.Ordinal))
+                    if (SiblingArtifactPath.SameLocation(source, destination))
                         throw new IOException("consumer_artifact_source_equals_destination: " + artifactPath);
+                    // The destination is moved aside and replaced below, so it must neither lie inside the source
+                    // checkout nor contain it, and neither the worktree nor a directory on the way may be a link
+                    // that carries the replacement into another tree.
+                    if (SiblingArtifactPath.Overlaps(siblingVessel.WorkingDirectory, destination))
+                        throw new IOException("consumer_artifact_destination_inside_source: " + artifactPath);
+                    if (SiblingArtifactPath.HasLinkedComponent(siblingWorktree, destination, includePath: false))
+                        throw new IOException("consumer_artifact_linked_destination_parent: " + artifactPath);
 
                     bool directoryExists = Directory.Exists(destination);
                     bool fileExists = File.Exists(destination);

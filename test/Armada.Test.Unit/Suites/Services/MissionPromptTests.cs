@@ -3037,6 +3037,48 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
+            await RunTest("LaunchPrompt names the landed comparison base for a Judge and for no other persona", async () =>
+            {
+                const string landedTip = "0123456789abcdef0123456789abcdef01234567";
+                Vessel vessel = new Vessel { Id = "vsl_test", Name = "test", DefaultBranch = "main" };
+                Captain captain = new Captain { Name = "captain-1", Runtime = AgentRuntimeEnum.Codex };
+                string worktree = Path.Combine(Path.GetTempPath(), "armada-launch-wt-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(worktree);
+                try
+                {
+                    Dock dock = new Dock("vsl_test");
+                    dock.WorktreePath = worktree;
+                    dock.BranchName = "armada/branch";
+                    dock.GitAnchorsSnapshot = new DockGitAnchorSnapshot();
+                    dock.GitAnchorsSnapshot.Anchors.TargetTip = landedTip;
+                    dock.GitAnchorsSnapshot.Anchors.BaseCommit = "fedcba9876543210fedcba9876543210fedcba98";
+
+                    Mission judge = new Mission("vsl_test") { Title = "Review the change", Persona = "Judge", Mode = MissionModeEnum.Implementation };
+                    string judgePrompt = await MissionPromptBuilder.BuildLaunchPromptAsync(judge, vessel, captain, dock, null).ConfigureAwait(false);
+                    AssertContains("Comparison base: diff the branch against the landed main at " + landedTip + " (git diff " + landedTip + "...HEAD), not origin/main.",
+                        judgePrompt, "A Judge reviews against the landed tip recorded at provisioning.");
+                    AssertContains("do not attribute those files to the author", judgePrompt, "A stale remote is named, not charged to the author.");
+                    AssertFalse(judgePrompt.Contains("fedcba9876543210", StringComparison.Ordinal), "The branch start under review is never the comparison base.");
+
+                    dock.GitAnchorsSnapshot = null;
+                    string unanchored = await MissionPromptBuilder.BuildLaunchPromptAsync(judge, vessel, captain, dock, null).ConfigureAwait(false);
+                    AssertContains("Comparison base: diff the branch against the landed local main (git diff main...HEAD), not origin/main.", unanchored,
+                        "Without a recorded tip the Judge still compares with the landed local branch.");
+
+                    Mission worker = new Mission("vsl_test") { Title = "Implement a thing", Persona = "Worker", Mode = MissionModeEnum.Implementation };
+                    string workerPrompt = await MissionPromptBuilder.BuildLaunchPromptAsync(worker, vessel, captain, dock, null).ConfigureAwait(false);
+                    AssertFalse(workerPrompt.Contains("Comparison base:", StringComparison.Ordinal), "Only a Judge receives the comparison-base line.");
+                }
+                finally
+                {
+                    if (Directory.Exists(worktree))
+                    {
+                        try { Directory.Delete(worktree, true); }
+                        catch { }
+                    }
+                }
+            });
+
             await RunTest("LaunchPrompt Implementation Mission Keeps Completion Clause", async () =>
             {
                 Mission mission = new Mission("vsl_test");

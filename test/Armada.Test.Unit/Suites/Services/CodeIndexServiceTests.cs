@@ -342,6 +342,154 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
+            await RunTest("BuildContextPackAsync reads cited sibling line windows from the declared sibling checkout and names what it left out", async () =>
+            {
+                TestRepository repository = await CreateRepositoryWithFilesAsync(new Dictionary<string, string>
+                {
+                    ["src/Widgets/WidgetParser.cs"] = "namespace Sample\n{\n    public class WidgetParser\n    {\n        public string Parse() => \"primary\";\n    }\n}\n"
+                }).ConfigureAwait(false);
+                StringBuilder codec = new StringBuilder();
+                for (int line = 1; line <= 40; line++) codec.Append("// sibling-codec-line-" + line.ToString("D2") + "\n");
+                TestRepository sibling = await CreateRepositoryWithFilesAsync(new Dictionary<string, string>
+                {
+                    ["src/Codec.cs"] = codec.ToString()
+                }).ConfigureAwait(false);
+                string dataRoot = NewTempDirectory("armada-code-index-data-");
+
+                try
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        Vessel siblingVessel = await CreateVesselAsync(testDb, sibling.Path).ConfigureAwait(false);
+                        Vessel vessel = await CreateVesselAsync(testDb, repository.Path).ConfigureAwait(false);
+                        vessel.SiblingRepos = JsonSerializer.Serialize(new List<SiblingRepo>
+                        {
+                            new SiblingRepo { VesselRef = siblingVessel.Id, RelativePath = "../ReferenceLib" }
+                        });
+                        vessel = await testDb.Driver.Vessels.UpdateAsync(vessel).ConfigureAwait(false);
+                        CodeIndexService service = CreateService(testDb, dataRoot);
+                        await service.UpdateAsync(vessel.Id).ConfigureAwait(false);
+
+                        ContextPackResponse response = await service.BuildContextPackAsync(new ContextPackRequest
+                        {
+                            VesselId = vessel.Id,
+                            Goal = "Audit the widget parser against ../ReferenceLib/src/Codec.cs:20-22, ../ReferenceLib/src/Missing.cs "
+                                + "and ../OtherLib/src/Thing.cs.",
+                            AssignedPaths = new List<string> { "src/Widgets/WidgetParser.cs" },
+                            TokenBudget = 1200,
+                            MaxResults = 1
+                        }).ConfigureAwait(false);
+
+                        string body = File.ReadAllText(response.MaterializedPath);
+                        AssertContains("Sibling inputs in this pack: ../ReferenceLib/src/Codec.cs.", body, "The header names the sibling file the pack holds.");
+                        AssertContains("Sibling inputs not in this pack (read them in the sibling checkout): ../ReferenceLib/src/Missing.cs, ../OtherLib/src/Thing.cs.", body,
+                            "The header names each cited sibling path the pack does not hold.");
+                        AssertContains("../ReferenceLib/src/Missing.cs: the file is not tracked at the sibling's HEAD " + sibling.CommitSha, body,
+                            "An untracked sibling file is named with its reason.");
+                        AssertContains("../OtherLib/src/Thing.cs: no declared sibling checkout leads this path", body,
+                            "A path no declared sibling leads is named with its reason.");
+                        int siblingAt = body.IndexOf("## Sibling files", StringComparison.Ordinal);
+                        AssertTrue(siblingAt > body.IndexOf("## Assigned files", StringComparison.Ordinal), "Sibling files follow the assigned files.");
+                        AssertContains("- Commit: " + sibling.CommitSha, body, "The sibling file names the commit it was read at.");
+                        for (int line = 17; line <= 25; line++)
+                            AssertContains(line + ": // sibling-codec-line-" + line.ToString("D2"), body, "The cited window and its context lines are in the pack.");
+                        AssertFalse(body.Contains("sibling-codec-line-16", StringComparison.Ordinal), "Lines outside the cited window are left out.");
+                        AssertFalse(body.Contains("sibling-codec-line-26", StringComparison.Ordinal), "Lines outside the cited window are left out.");
+                        AssertTrue(response.Metrics.IncludedFiles.Contains("../ReferenceLib/src/Codec.cs"), "Metrics list the sibling file.");
+                    }
+                }
+                finally
+                {
+                    TryDeleteDirectory(repository.Root);
+                    TryDeleteDirectory(sibling.Root);
+                    TryDeleteDirectory(dataRoot);
+                }
+            });
+
+            await RunTest("ContextPackReportOnlyGoal reads contractions, report-delivery phrasing and commit duties the way the dispatch preview does", () =>
+            {
+                List<KeyValuePair<string, bool>> cases = new List<KeyValuePair<string, bool>>
+                {
+                    new KeyValuePair<string, bool>("READ-ONLY audit of src/Parser.cs. Do not commit the results; deliver one complete corrected report.", true),
+                    new KeyValuePair<string, bool>("READ-ONLY audit of src/Parser.cs. Don't commit the results.", true),
+                    new KeyValuePair<string, bool>("Read-only audit of src/Parser.cs. You won't commit the findings.", true),
+                    new KeyValuePair<string, bool>("READ-ONLY audit of src/Parser.cs. It doesn\u2019t commit the results.", true),
+                    new KeyValuePair<string, bool>("Report-only review of src/Parser.cs. Do not change files or commit the results.", true),
+                    new KeyValuePair<string, bool>("Compare src/Parser.cs with the schema and deliver one complete corrected report in your final message.", true),
+                    new KeyValuePair<string, bool>("Compare src/Parser.cs with the schema and return the findings report.", true),
+                    new KeyValuePair<string, bool>("Compare src/Parser.cs with the schema. Put the report in your final message.", true),
+                    new KeyValuePair<string, bool>("Fix src/Parser.cs and commit the fix.", false),
+                    new KeyValuePair<string, bool>("READ-ONLY audit of src/Parser.cs, then commit the corrected census file.", false),
+                    new KeyValuePair<string, bool>("This audit is not report-only: fix src/Parser.cs and commit the fix.", false),
+                    new KeyValuePair<string, bool>("Fix the read-only property in src/Parser.cs.", false),
+                    new KeyValuePair<string, bool>("Accept a report as runtime evidence while you fix src/Parser.cs.", false),
+                    new KeyValuePair<string, bool>("", false)
+                };
+                foreach (KeyValuePair<string, bool> item in cases)
+                {
+                    AssertEqual(item.Value, ContextPackReportOnlyGoal.IsReportOnly(item.Key), item.Key);
+                }
+            });
+
+            await RunTest("BuildContextPackAsync gives a report-only goal's assigned files the whole budget and states every cut", async () =>
+            {
+                StringBuilder big = new StringBuilder();
+                big.Append("namespace Sample\n{\n    public class LedgerAudit\n    {\n");
+                for (int line = 0; line < 60; line++)
+                    big.Append("        // ledger-audit-marker-" + line.ToString("D2") + " keeps the audited body long enough\n");
+                big.Append("    }\n}\n");
+                TestRepository repository = await CreateRepositoryWithFilesAsync(new Dictionary<string, string>
+                {
+                    ["src/LedgerAudit.cs"] = big.ToString()
+                }).ConfigureAwait(false);
+                string dataRoot = NewTempDirectory("armada-code-index-data-");
+
+                try
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        Vessel vessel = await CreateVesselAsync(testDb, repository.Path).ConfigureAwait(false);
+                        CodeIndexService service = CreateService(testDb, dataRoot);
+                        await service.UpdateAsync(vessel.Id).ConfigureAwait(false);
+
+                        ContextPackResponse change = await service.BuildContextPackAsync(new ContextPackRequest
+                        {
+                            VesselId = vessel.Id,
+                            Goal = "Fix the ledger audit in src/LedgerAudit.cs and commit the fix.",
+                            TokenBudget = 1500,
+                            MaxResults = 1
+                        }).ConfigureAwait(false);
+                        string changeBody = File.ReadAllText(change.MaterializedPath);
+                        AssertContains("Truncated for budget (read them in full in the checkout): src/LedgerAudit.cs.", changeBody,
+                            "A cut assigned body is named in the header.");
+                        AssertTrue(change.Warnings.Any(warning => warning.StartsWith("context_pack_assigned_truncated: src/LedgerAudit.cs", StringComparison.Ordinal)),
+                            "A cut assigned body raises a warning.");
+                        AssertContains("Further chunks of src/LedgerAudit.cs are omitted for budget; read the file.", changeBody,
+                            "The cut is stated beside the assigned body.");
+                        AssertFalse(changeBody.Contains("ledger-audit-marker-59", StringComparison.Ordinal),
+                            "A change goal keeps a quarter of the budget for ranked evidence, so the tail of the file is cut.");
+
+                        ContextPackResponse report = await service.BuildContextPackAsync(new ContextPackRequest
+                        {
+                            VesselId = vessel.Id,
+                            Goal = "READ-ONLY audit of src/LedgerAudit.cs. Do not commit the results; deliver one complete corrected report.",
+                            TokenBudget = 1500,
+                            MaxResults = 1
+                        }).ConfigureAwait(false);
+                        string reportBody = File.ReadAllText(report.MaterializedPath);
+                        AssertContains("ledger-audit-marker-59", reportBody, "A report-only audit holds the whole assigned body.");
+                        AssertFalse(reportBody.Contains("Truncated for budget", StringComparison.Ordinal), "Nothing is cut for the report-only audit.");
+                        AssertFalse(report.Warnings.Any(warning => warning.StartsWith("context_pack_assigned_truncated", StringComparison.Ordinal)),
+                            "No truncation warning is raised when nothing is cut.");
+                    }
+                }
+                finally
+                {
+                    TryDeleteDirectory(repository.Root);
+                    TryDeleteDirectory(dataRoot);
+                }
+            });
+
             await RunTest("BuildContextPackAsync states in one line that no indexed chunk is relevant", async () =>
             {
                 TestRepository repository = await CreateRepositoryWithFilesAsync(new Dictionary<string, string>

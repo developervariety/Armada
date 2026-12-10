@@ -67,6 +67,16 @@ namespace Armada.Test.Unit.Suites.Services
             new ParityFixture("var name = \"TruncatesLongestLeafAndStaysValidJsonText\";", false),
             new ParityFixture("using Moq;", false),
             new ParityFixture("string password = GetPassword();", false),
+            // Quoted keys (JSON, YAML) with a quoted credential value; the values are assembled so no source line holds one.
+            new ParityFixture("  \"password\": \"" + "hunter2" + "hunter2" + "\",", true),
+            new ParityFixture("  'api_key': '" + "ABCDEFGH" + "IJKLMNOP01" + "'", true),
+            new ParityFixture("password: '" + "hunter2" + "hunter2" + "'", true),
+            new ParityFixture("{\"seed\": \"" + "abcd1234" + "efgh" + "\"}", true),
+            // Code after a secret-named key is not a credential: a variable, a named argument, a call, a placeholder.
+            new ParityFixture("  \"password\": passwordFieldValue,", false),
+            new ParityFixture("await SignInAsync(user, password: enteredValue);", false),
+            new ParityFixture("  \"api_key\": load_api_key_from_environment(),", false),
+            new ParityFixture("  \"password\": \"${DATABASE_PASSWORD}\",", false),
         };
 
         private static string? FindSh()
@@ -213,6 +223,31 @@ namespace Armada.Test.Unit.Suites.Services
                     bool fired = ConventionChecker.CheckSecretLine(fixture.Line).Count > 0;
                     AssertEqual(fixture.Secret, fired, "server gate on: " + fixture.Line);
                 }
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
+
+            await RunTest("The server gate reads a quoted secret key in JSON and YAML and leaves code after a secret-named key alone", () =>
+            {
+                string jsonPassword = "  \"Password\": \"" + "hunter2" + "hunter2" + "\",";
+                AssertContains("CORE_RULE_5_password_literal", String.Join(",", ConventionChecker.CheckSecretLine(jsonPassword)),
+                    "A quoted password key with a quoted value is a secret.");
+                string yamlKey = "  \"apikey\": '" + "ABCDEFGH" + "IJKLMNOP01" + "'";
+                AssertContains("CORE_RULE_5_apikey_literal", String.Join(",", ConventionChecker.CheckSecretLine(yamlKey)),
+                    "A quoted api key with a single-quoted value is a secret.");
+                string jsonSeed = "{ \"seed\" : \"" + "abcd1234" + "efgh" + "\" }";
+                AssertContains("CORE_RULE_5_seed_literal", String.Join(",", ConventionChecker.CheckSecretLine(jsonSeed)),
+                    "A quoted seed key with a quoted value is a secret.");
+
+                string[] code = new string[]
+                {
+                    "  \"password\": passwordFieldValue,",
+                    "await SignInAsync(user, password: enteredValue);",
+                    "  \"api_key\": load_api_key_from_environment(),",
+                    "  \"password\": \"${DATABASE_PASSWORD}\",",
+                    "  \"seed\": seedFromConfiguration,"
+                };
+                foreach (string line in code)
+                    AssertEqual(0, ConventionChecker.CheckSecretLine(line).Count, "Code after a secret-named key is not a secret: " + line);
                 return Task.CompletedTask;
             }).ConfigureAwait(false);
 

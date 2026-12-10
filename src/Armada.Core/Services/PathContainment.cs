@@ -10,8 +10,10 @@ namespace Armada.Core.Services
     /// path <c>dashboard-backup/x</c>) is outside. The comparison is ordinal on every platform: a
     /// directory can be case-sensitive on any host, so a case-only difference is refused, never accepted.
     /// An ordinal check can refuse a path that is inside the root, but it can never accept one outside it,
-    /// so every write, read and deletion boundary uses it. <see cref="IsWithinHostCasing"/> is the one
-    /// exception, for identity matches where a refusal silently disables a feature.
+    /// so every write, read and deletion boundary uses it. <see cref="IsWithinHostCasing"/> is the
+    /// exception: for identity matches where a refusal silently disables a feature, and for refusals
+    /// (a destination that must NOT overlap a protected tree), where a case-only miss would let the
+    /// write through and a wider match only refuses it.
     /// </summary>
     public static class PathContainment
     {
@@ -37,7 +39,8 @@ namespace Armada.Core.Services
         /// Whether <paramref name="path"/> is <paramref name="rootDirectory"/> itself or lies below it, comparing
         /// letter case the way the host's default file system does: exactly on Linux, ignoring case on Windows
         /// and macOS. Use it only to recognize a location (for example, which vessel checkout holds the running
-        /// server), never to allow a write, read or deletion; those use <see cref="IsWithin"/>.
+        /// server) or to refuse a write that must not reach a protected tree. Never use it to allow a write,
+        /// read or deletion; those use <see cref="IsWithin"/>.
         /// </summary>
         /// <param name="rootDirectory">Root directory; relative, trailing-separator and <c>..</c> forms are normalized.</param>
         /// <param name="path">Candidate path; relative forms resolve against the current directory.</param>

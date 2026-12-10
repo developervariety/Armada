@@ -46,6 +46,10 @@ namespace Armada.Core.Services
         private readonly ConcurrentDictionary<string, LexicalRecordCacheEntry> _LexicalRecordCache = new ConcurrentDictionary<string, LexicalRecordCacheEntry>(StringComparer.OrdinalIgnoreCase);
         private readonly object _LexicalRecordCacheTrimLock = new object();
         private const int _LexicalRecordCacheVesselLimit = 4;
+        // A ranked evidence chunk shows at most this many characters; an assigned file shows up to its entry budget.
+        private const int _RankedChunkContentLimit = 1200;
+        // Lines shown around each cited line range of a sibling file.
+        private const int _SiblingWindowPadding = 3;
         private const string _EmbeddingStateDisabled = "Disabled";
         private const string _EmbeddingStateUnavailable = "Unavailable";
         private const string _EmbeddingStateComplete = "Complete";
@@ -962,12 +966,18 @@ namespace Armada.Core.Services
             List<string> siblingPaths = MergeManifest(
                 request.SiblingPaths, ContextPackManifest.ExtractSiblingPaths(request.Goal), ContextPackManifest.MaxSiblingPaths);
             ContextPackStartRefState startState = await ResolveStartRefStateAsync(request.VesselId, request.StartRef, search.Status, token).ConfigureAwait(false);
+            // A report-only goal changes nothing, so the files it names are its evidence: they take the whole
+            // budget, and the sibling files it cites take a larger share beside them.
+            bool reportOnly = ContextPackReportOnlyGoal.IsReportOnly(request.Goal);
             ContextPackAssignedSection assignedSection = await BuildAssignedSectionAsync(
-                request.VesselId, search.Status, assignedPaths, startState, tokenBudget, token).ConfigureAwait(false);
+                request.VesselId, search.Status, assignedPaths, startState, tokenBudget, reportOnly, token).ConfigureAwait(false);
+            int siblingCharBudget = Math.Max(2000, tokenBudget * 4) / (reportOnly ? 2 : 4);
+            ContextPackSiblingSection siblingSection = await BuildSiblingSectionAsync(
+                request.VesselId, request.Goal, siblingPaths, siblingCharBudget, token).ConfigureAwait(false);
             List<CodeSearchResult> relatedResults = SelectRelatedResults(search.Results, assignedSection.MatchedPaths, assignedPaths, request.Goal);
 
-            string header = BuildContextPackHeader(request.Goal, search.Status, request.LexicalOnly, startState, assignedPaths, siblingPaths, assignedSection);
-            string markdown = BuildContextPackMarkdown(header, tokenBudget, assignedSection, relatedResults, search.Status, startState);
+            string header = BuildContextPackHeader(request.Goal, search.Status, request.LexicalOnly, startState, assignedPaths, siblingSection, assignedSection);
+            string markdown = BuildContextPackMarkdown(header, tokenBudget, assignedSection, siblingSection, relatedResults, search.Status, startState);
             if (graphExpansion.Used)
             {
                 markdown = markdown.TrimEnd() + "\n\n" + graphExpansion.Markdown.TrimEnd() + "\n";
@@ -1038,8 +1048,10 @@ namespace Armada.Core.Services
 
             // A summarized pack keeps the header and the assigned files verbatim, so the staged file still
             // names its goal, commit and roots and still holds the files the mission must read or change.
+            string verbatim = (String.IsNullOrEmpty(assignedSection.Markdown) ? "" : assignedSection.Markdown.TrimEnd() + "\n\n")
+                + (String.IsNullOrEmpty(siblingSection.Markdown) ? "" : siblingSection.Markdown.TrimEnd() + "\n\n");
             string staged = isSummarized
-                ? header + "\n" + (String.IsNullOrEmpty(assignedSection.Markdown) ? "" : assignedSection.Markdown.TrimEnd() + "\n\n## Summary\n\n") + summarizedMarkdown!.Trim() + "\n"
+                ? header + "\n" + (verbatim.Length == 0 ? "" : verbatim + "## Summary\n\n") + summarizedMarkdown!.Trim() + "\n"
                 : markdown;
             string materializedPath = await WriteContextPackAsync(request.VesselId, staged, token).ConfigureAwait(false);
 
@@ -1058,6 +1070,8 @@ namespace Armada.Core.Services
             response.PrestagedFiles.Add(new PrestagedFile(materializedPath, "_briefing/context-pack.md"));
             foreach (string assignedWarning in assignedSection.Warnings)
                 warnings.Add(assignedWarning);
+            foreach (string siblingWarning in siblingSection.Warnings)
+                warnings.Add(siblingWarning);
             foreach (string w in warnings)
                 response.Warnings.Add(w);
             long totalElapsedMs = (long)_TimeProvider.GetElapsedTime(totalStarted).TotalMilliseconds;
@@ -1069,7 +1083,7 @@ namespace Armada.Core.Services
                 searchElapsedMs: searchElapsedMs,
                 summarizerElapsedMs: summarizerElapsedMs,
                 totalElapsedMs: totalElapsedMs);
-            foreach (string assignedPath in assignedSection.MatchedPaths)
+            foreach (string assignedPath in assignedSection.MatchedPaths.Concat(siblingSection.IncludedPaths))
             {
                 if (!response.Metrics.IncludedFiles.Contains(assignedPath, StringComparer.OrdinalIgnoreCase))
                     response.Metrics.IncludedFiles.Add(assignedPath);
@@ -4041,7 +4055,7 @@ namespace Armada.Core.Services
             bool lexicalOnly,
             ContextPackStartRefState startState,
             List<string> assignedPaths,
-            List<string> siblingPaths,
+            ContextPackSiblingSection siblingSection,
             ContextPackAssignedSection assignedSection)
         {
             string vesselLabel = String.IsNullOrWhiteSpace(status.VesselName) ? status.VesselId : status.VesselName;
@@ -4062,12 +4076,21 @@ namespace Armada.Core.Services
             builder.AppendLine("Commit check: " + DescribeCommitCheck(startState, assignedSection));
             builder.AppendLine("Covered roots: the " + vesselLabel + " repository at the indexed commit"
                 + (assignedSection.ReadAtStartCount > 0 ? ", plus the assigned files marked as read at the start commit" : "")
-                + ". Sibling repositories, mounted evidence trees and changes after the indexed commit are not in this pack; read or search them directly.");
+                + (siblingSection.IncludedPaths.Count > 0 ? ", plus the cited sibling files under Sibling files, read in their sibling checkouts" : "")
+                + ". Other sibling content, mounted evidence trees and changes after the indexed commit are not in this pack; read or search them directly.");
             builder.AppendLine(assignedPaths.Count == 0
                 ? "Assigned files: none named by the mission."
                 : "Assigned files: " + String.Join(", ", assignedPaths) + " (" + assignedSection.MatchedPaths.Count + " found, " + assignedSection.MissingPaths.Count + " not found).");
-            if (siblingPaths.Count > 0)
-                builder.AppendLine("Sibling inputs not in this pack (read them in the sibling checkout): " + String.Join(", ", siblingPaths) + ".");
+            if (siblingSection.IncludedPaths.Count > 0)
+                builder.AppendLine("Sibling inputs in this pack: " + String.Join(", ", siblingSection.IncludedPaths) + ".");
+            if (siblingSection.MissingPaths.Count > 0)
+            {
+                builder.AppendLine("Sibling inputs not in this pack (read them in the sibling checkout): " + String.Join(", ", siblingSection.MissingPaths) + ".");
+                builder.AppendLine("Why not in this pack: " + String.Join("; ", siblingSection.MissingReasons) + ".");
+            }
+            List<string> truncated = assignedSection.TruncatedPaths.Concat(siblingSection.TruncatedPaths).ToList();
+            if (truncated.Count > 0)
+                builder.AppendLine("Truncated for budget (read them in full in the checkout): " + String.Join(", ", truncated) + ".");
             if (lexicalOnly)
                 builder.AppendLine("Search: lexical only. The full pack for this goal could not be built, so this pack ranks chunks by the goal's words alone.");
             return builder.ToString();
@@ -4184,6 +4207,234 @@ namespace Armada.Core.Services
         }
 
         /// <summary>
+        /// Read the sibling-checkout files the mission cites into the pack. A cited path such as
+        /// <c>../Sibling/src/File.cs</c> is matched to the vessel's declared sibling whose relative path leads it,
+        /// and the file is read at that sibling repository's HEAD on this host: only the cited line windows when
+        /// the mission cites line ranges, otherwise the file up to the entry budget. Local read only; nothing is
+        /// fetched, cloned, embedded or sent anywhere, and secret-shaped paths are never read. Every cited path
+        /// that is not read is named with its reason, and every cut is stated.
+        /// </summary>
+        private async Task<ContextPackSiblingSection> BuildSiblingSectionAsync(
+            string vesselId,
+            string goal,
+            List<string> siblingPaths,
+            int charBudget,
+            CancellationToken token)
+        {
+            ContextPackSiblingSection section = new ContextPackSiblingSection();
+            if (siblingPaths.Count == 0) return section;
+
+            Vessel? vessel = null;
+            try
+            {
+                vessel = await _Database.Vessels.ReadAsync(vesselId, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _Logging.Warn(_Header + "context pack could not read vessel " + vesselId + " for its sibling files: " + ex.Message);
+            }
+
+            List<SiblingRepo> siblings = (vessel?.GetSiblingRepos() ?? new List<SiblingRepo>())
+                .Where(item => item != null && !String.IsNullOrWhiteSpace(item.VesselRef) && NormalizeSiblingRoot(item.RelativePath).Length > 0)
+                .ToList();
+            List<CitedLineRange> ranges = CitedLineRangeChecker.Parse(goal);
+            int perEntryBudget = Math.Max(800, charBudget / siblingPaths.Count);
+
+            StringBuilder builder = new StringBuilder();
+            foreach (string cited in siblingPaths)
+            {
+                string normalized = cited.Replace('\\', '/').Trim();
+                SiblingRepo? sibling = siblings
+                    .Where(item => normalized.StartsWith(NormalizeSiblingRoot(item.RelativePath) + "/", StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(item => NormalizeSiblingRoot(item.RelativePath).Length)
+                    .FirstOrDefault();
+                if (sibling == null)
+                {
+                    section.MarkMissing(cited, "no declared sibling checkout leads this path");
+                    continue;
+                }
+
+                string root = NormalizeSiblingRoot(sibling.RelativePath);
+                string relative = normalized.Substring(root.Length + 1);
+                if (relative.Length == 0
+                    || relative.StartsWith("-", StringComparison.Ordinal)
+                    || relative.StartsWith("/", StringComparison.Ordinal)
+                    || relative.Split('/').Any(segment => segment == ".." || segment == "."))
+                {
+                    section.MarkMissing(cited, "the path climbs out of the sibling checkout");
+                    continue;
+                }
+
+                string fileName = Path.GetFileName(relative);
+                if (IsSecretOrCredentialPath(fileName, Path.GetExtension(relative), "/" + relative.Trim('/') + "/"))
+                {
+                    section.MarkMissing(cited, "secret-shaped paths are never read into a pack");
+                    continue;
+                }
+
+                Vessel? siblingVessel = await TryReadSiblingVesselAsync(sibling.VesselRef!, token).ConfigureAwait(false);
+                if (siblingVessel == null
+                    || (vessel != null && !String.IsNullOrEmpty(vessel.TenantId) && !String.IsNullOrEmpty(siblingVessel.TenantId)
+                        && !String.Equals(vessel.TenantId, siblingVessel.TenantId, StringComparison.Ordinal)))
+                {
+                    section.MarkMissing(cited, "the sibling vessel " + sibling.VesselRef + " is not registered");
+                    continue;
+                }
+
+                string? repoPath = await TryFindExistingRepositoryPathAsync(siblingVessel, token).ConfigureAwait(false);
+                string? commit = repoPath == null ? null : await TryResolveCommitAsync(repoPath, "HEAD", token).ConfigureAwait(false);
+                if (repoPath == null || commit == null)
+                {
+                    section.MarkMissing(cited, "the sibling checkout is not on this host");
+                    continue;
+                }
+
+                string content;
+                try
+                {
+                    content = await RunGitAsync(repoPath, token, "show", commit + ":" + relative).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _Logging.Debug(_Header + "could not read sibling file " + relative + " at " + commit + ": " + ex.Message);
+                    section.MarkMissing(cited, "the file is not tracked at the sibling's HEAD " + commit);
+                    continue;
+                }
+
+                List<CitedLineRange> windows = ranges
+                    .Where(range => String.Equals(range.Path.Replace('\\', '/'), normalized, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(range => range.StartLine)
+                    .ToList();
+                if (AppendSiblingFile(builder, cited, root, commit, NormalizeLineEndings(content), windows, perEntryBudget))
+                {
+                    section.TruncatedPaths.Add(cited);
+                    section.Warnings.Add("context_pack_sibling_truncated: " + cited + " is cut for budget; the pack says so and the captain reads the rest");
+                }
+                section.IncludedPaths.Add(cited);
+            }
+
+            if (section.IncludedPaths.Count > 0)
+            {
+                section.Markdown = "## Sibling files\n\nCited files from the vessel's declared sibling checkouts, read at each sibling's HEAD commit.\n"
+                    + builder.ToString();
+            }
+            return section;
+        }
+
+        private async Task<Vessel?> TryReadSiblingVesselAsync(string vesselRef, CancellationToken token)
+        {
+            try
+            {
+                Vessel? byId = await _Database.Vessels.ReadAsync(vesselRef, token).ConfigureAwait(false);
+                if (byId != null) return byId;
+                return await _Database.Vessels.ReadByNameAsync(vesselRef, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _Logging.Warn(_Header + "context pack could not read sibling vessel " + vesselRef + ": " + ex.Message);
+                return null;
+            }
+        }
+
+        private static string NormalizeSiblingRoot(string? relativePath)
+        {
+            string root = (relativePath ?? "").Replace('\\', '/').Trim().TrimEnd('/');
+            while (root.StartsWith("./", StringComparison.Ordinal)) root = root.Substring(2);
+            return root;
+        }
+
+        // Returns true when the sibling file was cut for budget. Cited line ranges are shown as numbered windows
+        // with a few lines of context; a file cited without lines is shown from the top.
+        private static bool AppendSiblingFile(
+            StringBuilder builder,
+            string cited,
+            string root,
+            string commit,
+            string content,
+            List<CitedLineRange> windows,
+            int budget)
+        {
+            string[] lines = content.TrimEnd('\n').Split('\n');
+            string language = Path.GetExtension(cited).TrimStart('.');
+            builder.AppendLine();
+            builder.AppendLine("### " + cited + " (sibling " + root + ")");
+            builder.AppendLine();
+            builder.AppendLine("- Commit: " + commit);
+
+            bool truncated = false;
+            int used = 0;
+            if (windows.Count == 0)
+            {
+                string body = String.Join("\n", lines);
+                if (body.Length > budget)
+                {
+                    body = body.Substring(0, budget).TrimEnd() + "\n...";
+                    truncated = true;
+                }
+                builder.AppendLine();
+                builder.AppendLine("```" + language);
+                builder.AppendLine(body);
+                builder.AppendLine("```");
+            }
+            else
+            {
+                foreach (CitedLineRange window in windows)
+                {
+                    int start = Math.Max(1, window.StartLine - _SiblingWindowPadding);
+                    int end = Math.Min(lines.Length, window.EndLine + _SiblingWindowPadding);
+                    if (start > lines.Length)
+                    {
+                        builder.AppendLine();
+                        builder.AppendLine("Lines " + window.StartLine + "-" + window.EndLine + " are past the end of the file (" + lines.Length + " lines).");
+                        continue;
+                    }
+
+                    StringBuilder numbered = new StringBuilder();
+                    for (int line = start; line <= end; line++) numbered.AppendLine(line + ": " + lines[line - 1]);
+                    string body = numbered.ToString().TrimEnd();
+                    if (used > 0 && used + body.Length > budget)
+                    {
+                        builder.AppendLine();
+                        builder.AppendLine("Further cited windows of " + cited + " are omitted for budget; read them in the sibling checkout.");
+                        return true;
+                    }
+                    if (body.Length > budget)
+                    {
+                        body = body.Substring(0, budget).TrimEnd() + "\n...";
+                        truncated = true;
+                    }
+
+                    builder.AppendLine();
+                    builder.AppendLine("Lines " + start + "-" + end + " (cited " + window.StartLine + "-" + window.EndLine + "):");
+                    builder.AppendLine();
+                    builder.AppendLine("```" + language);
+                    builder.AppendLine(body);
+                    builder.AppendLine("```");
+                    used += body.Length;
+                }
+            }
+
+            if (truncated)
+            {
+                builder.AppendLine();
+                builder.AppendLine("The body of " + cited + " is cut for budget; read the rest in the sibling checkout.");
+            }
+            return truncated;
+        }
+
+        /// <summary>
         /// Read one file at the mission's start commit from the local repository. Local read only: nothing
         /// is embedded, summarized or sent anywhere. Secret-shaped paths are never read.
         /// </summary>
@@ -4227,6 +4478,7 @@ namespace Armada.Core.Services
             List<string> assignedPaths,
             ContextPackStartRefState startState,
             int tokenBudget,
+            bool reportOnly,
             CancellationToken token)
         {
             ContextPackAssignedSection section = new ContextPackAssignedSection();
@@ -4234,7 +4486,8 @@ namespace Armada.Core.Services
 
             List<CodeIndexRecord> records = await ReadRecordsAsync(vesselId, status.Freshness, token).ConfigureAwait(false);
             int charBudget = Math.Max(2000, tokenBudget * 4);
-            int perEntryBudget = Math.Max(1200, (charBudget * 3 / 4) / assignedPaths.Count);
+            int assignedShare = reportOnly ? charBudget : charBudget * 3 / 4;
+            int perEntryBudget = Math.Max(1200, assignedShare / assignedPaths.Count);
 
             StringBuilder builder = new StringBuilder();
             builder.AppendLine("## Assigned files");
@@ -4258,7 +4511,7 @@ namespace Armada.Core.Services
                         : null;
                     if (fromStart != null)
                     {
-                        AppendFileReadAtStart(builder, entry, startState, fromStart, perEntryBudget);
+                        if (AppendFileReadAtStart(builder, entry, startState, fromStart, perEntryBudget)) section.MarkTruncated(entry);
                         section.MatchedPaths.Add(entry);
                         section.ReadAtStartCount++;
                     }
@@ -4281,7 +4534,7 @@ namespace Armada.Core.Services
                         string? fromStart = await TryReadAtStartCommitAsync(startState, path, token).ConfigureAwait(false);
                         if (fromStart != null)
                         {
-                            AppendFileReadAtStart(builder, path, startState, fromStart, perEntryBudget);
+                            if (AppendFileReadAtStart(builder, path, startState, fromStart, perEntryBudget)) section.MarkTruncated(path);
                             section.ReadAtStartCount++;
                         }
                         else
@@ -4295,7 +4548,8 @@ namespace Armada.Core.Services
                         continue;
                     }
 
-                    AppendIndexedChunks(builder, records.Where(r => String.Equals(r.Path, path, StringComparison.OrdinalIgnoreCase)), perEntryBudget);
+                    if (AppendIndexedChunks(builder, records.Where(r => String.Equals(r.Path, path, StringComparison.OrdinalIgnoreCase)), perEntryBudget))
+                        section.MarkTruncated(path);
                 }
             }
 
@@ -4303,28 +4557,36 @@ namespace Armada.Core.Services
             return section;
         }
 
-        private static void AppendIndexedChunks(StringBuilder builder, IEnumerable<CodeIndexRecord> chunks, int budget)
+        // Returns true when the file's chunks were cut for budget. A chunk of an assigned file is shown up to the
+        // entry budget, never cut at the ranked-evidence chunk limit, and every cut is stated in the pack.
+        private static bool AppendIndexedChunks(StringBuilder builder, IEnumerable<CodeIndexRecord> chunks, int budget)
         {
             int used = 0;
+            bool truncated = false;
             foreach (CodeIndexRecord record in chunks.OrderBy(r => r.StartLine))
             {
-                string section = FormatChunk(record, null);
+                int remaining = Math.Max(_RankedChunkContentLimit, budget - used);
+                string section = FormatChunk(record, null, remaining);
                 if (used > 0 && used + section.Length > budget)
                 {
                     builder.AppendLine();
                     builder.AppendLine("Further chunks of " + record.Path + " are omitted for budget; read the file.");
-                    return;
+                    return true;
                 }
 
+                if ((record.Content ?? "").Trim().Length > remaining) truncated = true;
                 builder.Append(section);
                 used += section.Length;
             }
+            return truncated;
         }
 
-        private static void AppendFileReadAtStart(StringBuilder builder, string path, ContextPackStartRefState startState, string content, int budget)
+        // Returns true when the file body was cut for budget; the cut is stated beside the body.
+        private static bool AppendFileReadAtStart(StringBuilder builder, string path, ContextPackStartRefState startState, string content, int budget)
         {
             string body = NormalizeLineEndings(content).TrimEnd();
-            if (body.Length > budget) body = body.Substring(0, budget).TrimEnd() + "\n...";
+            bool truncated = body.Length > budget;
+            if (truncated) body = body.Substring(0, budget).TrimEnd() + "\n...";
             string language = Path.GetExtension(path).TrimStart('.');
 
             builder.AppendLine();
@@ -4335,14 +4597,20 @@ namespace Armada.Core.Services
             builder.AppendLine("```" + language);
             builder.AppendLine(body);
             builder.AppendLine("```");
+            if (truncated)
+            {
+                builder.AppendLine();
+                builder.AppendLine("The body of " + path + " is cut for budget; read the rest in the checkout.");
+            }
+            return truncated;
         }
 
-        private static string FormatChunk(CodeIndexRecord record, double? score)
+        private static string FormatChunk(CodeIndexRecord record, double? score, int contentLimit = _RankedChunkContentLimit)
         {
             string content = (record.Content ?? "").Trim();
-            if (content.Length > 1200)
+            if (content.Length > contentLimit)
             {
-                content = content.Substring(0, 1200).TrimEnd() + "\n...";
+                content = content.Substring(0, contentLimit).TrimEnd() + "\n...";
             }
 
             StringBuilder section = new StringBuilder();
@@ -4411,6 +4679,7 @@ namespace Armada.Core.Services
             string header,
             int tokenBudget,
             ContextPackAssignedSection assignedSection,
+            ContextPackSiblingSection siblingSection,
             List<CodeSearchResult> relatedResults,
             CodeIndexStatus status,
             ContextPackStartRefState startState)
@@ -4426,6 +4695,14 @@ namespace Armada.Core.Services
                 builder.Append(assignedSection.Markdown.TrimEnd());
                 builder.AppendLine();
                 builder.AppendLine();
+            }
+
+            if (!String.IsNullOrEmpty(siblingSection.Markdown))
+            {
+                builder.Append(siblingSection.Markdown.TrimEnd());
+                builder.AppendLine();
+                builder.AppendLine();
+                hasAssigned = true;
             }
 
             if (relatedResults.Count == 0)
@@ -4587,6 +4864,36 @@ namespace Armada.Core.Services
             public int ReadAtStartCount { get; set; }
 
             public List<string> Warnings { get; } = new List<string>();
+
+            public List<string> TruncatedPaths { get; } = new List<string>();
+
+            public void MarkTruncated(string path)
+            {
+                if (TruncatedPaths.Contains(path, StringComparer.OrdinalIgnoreCase)) return;
+                TruncatedPaths.Add(path);
+                Warnings.Add("context_pack_assigned_truncated: " + path + " is cut for budget; the pack says so and the captain reads the rest");
+            }
+        }
+
+        private sealed class ContextPackSiblingSection
+        {
+            public string Markdown { get; set; } = "";
+
+            public List<string> IncludedPaths { get; } = new List<string>();
+
+            public List<string> MissingPaths { get; } = new List<string>();
+
+            public List<string> MissingReasons { get; } = new List<string>();
+
+            public List<string> TruncatedPaths { get; } = new List<string>();
+
+            public List<string> Warnings { get; } = new List<string>();
+
+            public void MarkMissing(string path, string reason)
+            {
+                MissingPaths.Add(path);
+                MissingReasons.Add(path + ": " + reason);
+            }
         }
 
         private sealed class GraphContextPackExpansion

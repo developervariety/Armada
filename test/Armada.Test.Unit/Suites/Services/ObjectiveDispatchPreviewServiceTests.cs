@@ -1607,6 +1607,194 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             }).ConfigureAwait(false);
 
+            await RunTest("Question 2 reads read-only census reports by delivery phrasing, not a bare report substring", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    PreviewHarness harness = await PreviewHarness.CreateAsync(testDb, includeUnitTestCommand: true).ConfigureAwait(false);
+                    Objective objective = harness.CreateReadyObjective("read-only-census-kind-preview");
+
+                    // Shapes of the read-only census and comparison descriptions that read as committed work or as
+                    // undecided while the brief forbids every repository change and asks only for a final report.
+                    const string readOnlyCensus = "READ-ONLY census. Compare the dispatch preview source against each census row at the target tip "
+                        + "and list every mismatch. Do not change the repository, do not commit, and do not run builds or tests. "
+                        + "Deliver one COMPLETE corrected report in your final message.";
+                    const string reportOnlyHeading = "REPORT-ONLY:\nCompare the census file at docs/census.md against the source at the tip "
+                        + "and return the corrected rows. Make no repository changes and do not commit the census file. "
+                        + "The deliverable is one COMPLETE corrected report.";
+                    const string finalMessageComparison = "Read-only source comparison at the landed tip. Report every mismatch with its file and line "
+                        + "in your final message; no repository changes, no commits.";
+                    const string incidentalReport = "Repair the two source defects and add executable regression tests in the two existing files. "
+                        + "The new guard implements the check after accepting a report as runtime evidence.";
+
+                    List<KeyValuePair<ObjectiveKindEnum, KeyValuePair<string, PreflightFactStatusEnum>>> cases =
+                        new List<KeyValuePair<ObjectiveKindEnum, KeyValuePair<string, PreflightFactStatusEnum>>>
+                    {
+                        Case(ObjectiveKindEnum.Research, readOnlyCensus, PreflightFactStatusEnum.Pass),
+                        Case(ObjectiveKindEnum.Research, reportOnlyHeading, PreflightFactStatusEnum.Pass),
+                        Case(ObjectiveKindEnum.Research, finalMessageComparison, PreflightFactStatusEnum.Pass),
+                        Case(ObjectiveKindEnum.Feature, readOnlyCensus, PreflightFactStatusEnum.Fail),
+                        // An incidental "a report" inside another clause is not a report deliverable.
+                        Case(ObjectiveKindEnum.Bug, incidentalReport, PreflightFactStatusEnum.Unknown),
+                        Case(ObjectiveKindEnum.Bug, incidentalReport + " Commit the source fixes and executable regression tests in the two existing files.",
+                            PreflightFactStatusEnum.Pass),
+                        // Committed duties still win over a read-only marker or stay undecided beside a report.
+                        Case(ObjectiveKindEnum.Research, "READ-ONLY census of the fixtures first, then write the census file at docs/census.md.",
+                            PreflightFactStatusEnum.Unknown),
+                        Case(ObjectiveKindEnum.Research, "Write the census file at docs/census.md and deliver one COMPLETE corrected report.",
+                            PreflightFactStatusEnum.Unknown),
+                        Case(ObjectiveKindEnum.Research, "This audit is not read-only: commit the corrected census file.", PreflightFactStatusEnum.Fail),
+                        Case(ObjectiveKindEnum.Bug, "Do not break the parser and commit the fix with a regression test.", PreflightFactStatusEnum.Pass),
+                        Case(ObjectiveKindEnum.Research, "Do not commit the census file; produce a report to the owner.", PreflightFactStatusEnum.Pass),
+                        // A read-only property under change is code work, never a report marker.
+                        Case(ObjectiveKindEnum.Bug, "Make the Name property read-only and commit the regression test.", PreflightFactStatusEnum.Pass),
+                        Case(ObjectiveKindEnum.Refactor, "Make the cache key read-only.", PreflightFactStatusEnum.Unknown)
+                    };
+                    foreach (KeyValuePair<ObjectiveKindEnum, KeyValuePair<string, PreflightFactStatusEnum>> item in cases)
+                    {
+                        objective.Kind = item.Key;
+                        objective.Description = item.Value.Key;
+                        ObjectiveDispatchPreview result = await harness.Service.PreviewAsync(harness.Auth, objective).ConfigureAwait(false);
+                        ObjectiveDispatchPreflightFact fact = result.Preflight.Facts.Single(entry => entry.QuestionNumber == 2);
+                        AssertEqual(item.Value.Value, fact.Status, "Kind " + item.Key + ": " + item.Value.Key + " (" + fact.Detail + ")");
+                    }
+
+                    // The fact is evidence only: the read-only census preview stays ready with no preflight error.
+                    objective.Kind = ObjectiveKindEnum.Research;
+                    objective.Description = readOnlyCensus;
+                    ObjectiveDispatchPreview census = await harness.Service.PreviewAsync(harness.Auth, objective).ConfigureAwait(false);
+                    AssertFalse(census.Preflight.Facts.Any(fact => fact.Status == PreflightFactStatusEnum.Fail && fact.QuestionNumber == 2),
+                        "the read-only census preview carries no failed question 2 fact");
+                    AssertTrue(census.Preflight.IsComplete, "recorded answers still complete the preflight");
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("Question 1 resolves a dotted identifier through a positional record parameter and reports a type-only match as Unknown", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    PreviewHarness harness = await PreviewHarness.CreateAsync(testDb, includeUnitTestCommand: true).ConfigureAwait(false);
+                    string repository = harness.RepositoryDirectory;
+                    Directory.CreateDirectory(Path.Combine(repository, "Services"));
+                    File.WriteAllText(Path.Combine(repository, "Services", "SampleProcessor.cs"),
+                        "namespace Sample.Services\n{\n"
+                        + "    public sealed record SampleStatus(DateTimeOffset? RecordedAt, string Phase, int PendingCount, string? LastError);\n\n"
+                        + "    public sealed class SampleProcessor\n    {\n"
+                        + "        public SampleStatus Status { get; private set; } = new SampleStatus(null, \"waiting\", 0, null);\n"
+                        + "        public ProcessorState State { get; } = new ProcessorState();\n"
+                        + "    }\n}\n");
+                    File.WriteAllText(Path.Combine(repository, "Services", "ProcessorState.cs"),
+                        "namespace Sample.Services\n{\n    public sealed class ProcessorState\n    {\n        public DateTimeOffset? Since { get; set; }\n    }\n}\n");
+                    await TestGit.InitializeAsync(repository).ConfigureAwait(false);
+
+                    LoggingModule logging = new LoggingModule();
+                    logging.Settings.EnableConsole = false;
+                    WorkflowProfileService profiles = new WorkflowProfileService(testDb.Driver, logging);
+                    ObjectiveDispatchPreviewService service = new ObjectiveDispatchPreviewService(testDb.Driver, profiles,
+                        new VesselReadinessService(testDb.Driver, profiles, logging), new GitService(logging), new ArmadaSettings());
+                    Objective objective = harness.CreateReadyObjective("dotted-identifier-preview");
+
+                    List<KeyValuePair<string, PreflightFactStatusEnum>> cases = new List<KeyValuePair<string, PreflightFactStatusEnum>>
+                    {
+                        new KeyValuePair<string, PreflightFactStatusEnum>("Read `SampleStatus.RecordedAt` before scheduling.", PreflightFactStatusEnum.Pass),
+                        new KeyValuePair<string, PreflightFactStatusEnum>("Read `SampleStatus.PendingCount` before scheduling.", PreflightFactStatusEnum.Pass),
+                        new KeyValuePair<string, PreflightFactStatusEnum>("Read `ProcessorState.Since` before scheduling.", PreflightFactStatusEnum.Pass),
+                        new KeyValuePair<string, PreflightFactStatusEnum>("Read `SampleStatus.Missing` before scheduling.", PreflightFactStatusEnum.Unknown),
+                        new KeyValuePair<string, PreflightFactStatusEnum>("Read `State.Since` before scheduling.", PreflightFactStatusEnum.Unknown),
+                        new KeyValuePair<string, PreflightFactStatusEnum>("Read `MissingStatus.RecordedAt` before scheduling.", PreflightFactStatusEnum.Fail),
+                        new KeyValuePair<string, PreflightFactStatusEnum>("Read `SampleStatus.Missing` and `MissingStatus.RecordedAt`.", PreflightFactStatusEnum.Fail)
+                    };
+                    foreach (KeyValuePair<string, PreflightFactStatusEnum> item in cases)
+                    {
+                        objective.Description = item.Key;
+                        ObjectiveDispatchPreview result = await service.PreviewAsync(harness.Auth, objective).ConfigureAwait(false);
+                        ObjectiveDispatchPreflightFact fact = result.Preflight.Facts.Single(entry => entry.QuestionNumber == 1);
+                        AssertEqual(item.Value, fact.Status, item.Key + " (" + fact.Detail + ")");
+                    }
+
+                    objective.Description = "Read `SampleStatus.RecordedAt` before scheduling.";
+                    ObjectiveDispatchPreview positional = await service.PreviewAsync(harness.Auth, objective).ConfigureAwait(false);
+                    AssertContains("Services/SampleProcessor.cs", positional.Preflight.Facts.Single(entry => entry.QuestionNumber == 1).Detail,
+                        "the fact names the file whose positional record declares the member");
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("Readiness and preview name a push remote whose content drifted from the landed branch, and pass identical content", async () =>
+            {
+                string root = Path.Combine(Path.GetTempPath(), "armada-bare-drift-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(root);
+                try
+                {
+                    string remote = Path.Combine(root, "remote.git");
+                    string work = Path.Combine(root, "work");
+                    string bare = Path.Combine(root, "bare.git");
+                    await TestGit.RunAsync(root, "init", "--bare", "--initial-branch=main", remote).ConfigureAwait(false);
+                    Directory.CreateDirectory(work);
+                    File.WriteAllText(Path.Combine(work, "landed.txt"), "first landing\n");
+                    await TestGit.InitializeAsync(work).ConfigureAwait(false);
+                    await TestGit.RunAsync(work, "push", "--quiet", remote, "main").ConfigureAwait(false);
+                    await TestGit.RunAsync(root, "clone", "--bare", "--quiet", remote, bare).ConfigureAwait(false);
+
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        PreviewHarness harness = await PreviewHarness.CreateAsync(testDb, includeUnitTestCommand: true).ConfigureAwait(false);
+                        harness.Vessel.LocalPath = bare;
+                        harness.Vessel.DefaultBranch = "main";
+                        await testDb.Driver.Vessels.UpdateAsync(harness.Vessel).ConfigureAwait(false);
+                        LoggingModule logging = new LoggingModule();
+                        logging.Settings.EnableConsole = false;
+                        VesselReadinessService readiness = new VesselReadinessService(testDb.Driver, new WorkflowProfileService(testDb.Driver, logging), logging);
+
+                        VesselReadinessResult same = await readiness.EvaluateAsync(harness.Auth, harness.Vessel, includeWorkflowRequirements: false).ConfigureAwait(false);
+                        AssertFalse(same.Issues.Any(issue => issue.Code.StartsWith("bare_remote_", StringComparison.Ordinal)),
+                            "a landed branch the remote already holds raises nothing");
+
+                        // A landing on the bare that was never pushed: the remote lags with different content.
+                        File.WriteAllText(Path.Combine(work, "landed.txt"), "second landing\n");
+                        await TestGit.CommitAsync(work).ConfigureAwait(false);
+                        await TestGit.RunAsync(work, "push", "--quiet", bare, "main").ConfigureAwait(false);
+                        string bareTip = await TestGit.RunAsync(bare, "rev-parse", "refs/heads/main").ConfigureAwait(false);
+                        VesselReadinessResult drift = await readiness.EvaluateAsync(harness.Auth, harness.Vessel, includeWorkflowRequirements: false).ConfigureAwait(false);
+                        VesselReadinessIssue? driftIssue = drift.Issues.FirstOrDefault(issue => issue.Code == VesselReadinessService.BareRemoteContentDriftIssueCode);
+                        AssertNotNull(driftIssue, "a remote that lags the landed content raises the drift warning");
+                        AssertEqual(ReadinessSeverityEnum.Warning, driftIssue!.Severity, "content drift is a warning, not a dispatch block");
+                        AssertContains("Vessel " + harness.Vessel.Name, driftIssue.Message, "the warning names the vessel");
+                        AssertContains(bareTip.Substring(0, 12), driftIssue.Message, "the warning names the landed tip");
+                        AssertContains("1 commit(s) the remote lacks", driftIssue.Message, "the warning gives the commit count");
+                        AssertContains("1 file(s) differ", driftIssue.Message, "the warning counts the drifted files");
+
+                        Objective objective = harness.CreateReadyObjective("bare-remote-drift-preview");
+                        ObjectiveDispatchPreview preview = await harness.Service.PreviewAsync(harness.Auth, objective).ConfigureAwait(false);
+                        ObjectiveDispatchPreviewIssue? previewIssue = preview.Issues.FirstOrDefault(issue => issue.Code == VesselReadinessService.BareRemoteContentDriftIssueCode);
+                        AssertNotNull(previewIssue, "the dispatch preview names the drift before dispatch");
+                        AssertEqual(ReadinessSeverityEnum.Warning, previewIssue!.Severity, "the preview warning never blocks dispatch");
+                        AssertEqual(1, preview.Issues.Count(issue => issue.Code == VesselReadinessService.BareRemoteContentDriftIssueCode),
+                            "the drift is named once even when several checks read readiness");
+
+                        // The merge queue pushed its own merge with the same tree: diverged commits, identical content.
+                        string tree = await TestGit.RunAsync(bare, "rev-parse", "refs/heads/main^{tree}").ConfigureAwait(false);
+                        string remoteTip = await TestGit.RunAsync(remote, "rev-parse", "refs/heads/main").ConfigureAwait(false);
+                        await TestGit.RunAsync(work, "fetch", "--quiet", remote, "main").ConfigureAwait(false);
+                        string twin = await TestGit.RunAsync(work, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "commit-tree", tree, "-p", remoteTip, "-m", "Queue merge").ConfigureAwait(false);
+                        await TestGit.RunAsync(work, "push", "--quiet", remote, twin + ":refs/heads/main").ConfigureAwait(false);
+                        VesselReadinessResult identical = await readiness.EvaluateAsync(harness.Auth, harness.Vessel, includeWorkflowRequirements: false).ConfigureAwait(false);
+                        AssertFalse(identical.Issues.Any(issue => issue.Code == VesselReadinessService.BareRemoteContentDriftIssueCode),
+                            "diverged tips with identical content raise no warning");
+                        VesselReadinessIssue? sameContent = identical.Issues.FirstOrDefault(issue => issue.Code == VesselReadinessService.BareRemoteSameContentIssueCode);
+                        AssertNotNull(sameContent, "diverged tips with identical content are reported as normal");
+                        AssertEqual(ReadinessSeverityEnum.Info, sameContent!.Severity, "identical content is informational only");
+                        AssertEqual(bareTip, await TestGit.RunAsync(bare, "rev-parse", "refs/heads/main").ConfigureAwait(false),
+                            "the probe never moves the landed branch");
+                    }
+                }
+                finally
+                {
+                    try { Directory.Delete(root, true); }
+                    catch { }
+                }
+            }).ConfigureAwait(false);
+
             await RunTest("Preflight facts resolve recover refs and citations at the target tip", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
@@ -2812,6 +3000,13 @@ namespace Armada.Test.Unit.Suites.Services
                             cases.Add(new CoverageParityCase { HighState = highState, Request = request, Routing = routing });
                 return cases;
             }
+        }
+
+        private static KeyValuePair<ObjectiveKindEnum, KeyValuePair<string, PreflightFactStatusEnum>> Case(
+            ObjectiveKindEnum kind, string description, PreflightFactStatusEnum expected)
+        {
+            return new KeyValuePair<ObjectiveKindEnum, KeyValuePair<string, PreflightFactStatusEnum>>(
+                kind, new KeyValuePair<string, PreflightFactStatusEnum>(description, expected));
         }
 
         private static void SetAnswer(ObjectivePreflight preflight, int number, ObjectivePreflightAnswerEnum answer)

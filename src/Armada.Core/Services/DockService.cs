@@ -1700,6 +1700,8 @@ namespace Armada.Core.Services
         /// WorkingDirectory into the dock sibling worktree so consumer build probes resolve them.
         /// No-op when ExtractionArtifactPaths is empty or the sibling has no VesselRef.
         /// Records skipped paths for the dock event when a source is absent or outside its checkout.
+        /// Refuses a destination that lies inside the source checkout or contains it (letter case compared
+        /// the host's way), or that the worktree root or a directory on its way reaches through a link.
         /// </summary>
         private async Task ProvisionSiblingArtifactsAsync(SiblingRepo sibling, string siblingWorktreePath, List<string> artifactSkips, CancellationToken token)
         {
@@ -1762,8 +1764,15 @@ namespace Armada.Core.Services
                 Stopwatch copyElapsed = Stopwatch.StartNew();
                 try
                 {
-                    if (String.Equals(sourceDir, destDir, StringComparison.Ordinal))
+                    if (SiblingArtifactPath.SameLocation(sourceDir!, destDir))
                         throw new IOException("sibling_artifact_source_equals_destination");
+                    // The copy writes, replaces and deletes at the destination, so the destination must neither lie
+                    // inside the source checkout nor contain it, and neither it, the worktree, nor a directory on its
+                    // way may be a link into another tree.
+                    if (SiblingArtifactPath.Overlaps(siblingVessel.WorkingDirectory, destDir))
+                        throw new IOException("sibling_artifact_destination_inside_source");
+                    if (SiblingArtifactPath.HasLinkedComponent(siblingWorktreePath, destDir, includePath: true))
+                        throw new IOException("sibling_artifact_linked_destination");
                     if (kind == SiblingArtifactKindEnum.File)
                     {
                         FileInfo sourceFile = new FileInfo(sourceDir!);

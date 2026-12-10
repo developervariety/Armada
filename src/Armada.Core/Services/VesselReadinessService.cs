@@ -20,6 +20,18 @@ namespace Armada.Core.Services
     /// </summary>
     public class VesselReadinessService
     {
+        /// <summary>
+        /// Issue code for a push remote whose default branch differs in content from the bare repository's landed
+        /// default branch. Reviewers who diff against the remote see that drift as foreign work.
+        /// </summary>
+        public const string BareRemoteContentDriftIssueCode = "bare_remote_content_drift";
+
+        /// <summary>
+        /// Issue code (Info) for a push remote whose default branch is a different commit with the same content as
+        /// the landed default branch, which is normal when a merge queue writes its own merge to the remote.
+        /// </summary>
+        public const string BareRemoteSameContentIssueCode = "bare_remote_same_content";
+
         private static readonly Regex _TokenRegex = new Regex("^\\s*(?:\"([^\"]+)\"|'([^']+)'|([^\\s]+))", RegexOptions.Compiled);
         // Shell builtins are never PATH executables, so probing them as command dependencies
         // always fails. "exit", "return" and ":" matter in particular: a command segment such as
@@ -216,6 +228,9 @@ namespace Armada.Core.Services
                     "The configured bare repository path does not exist. Armada can usually recover it from RepoUrl on the next dock provisioning run.",
                     vessel.LocalPath);
             }
+
+            if (bareRepoExists && !String.IsNullOrWhiteSpace(vessel.DefaultBranch))
+                await ProbeBareRemoteDivergenceAsync(result, vessel, vessel.LocalPath!, vessel.DefaultBranch!).ConfigureAwait(false);
 
             if (String.IsNullOrWhiteSpace(vessel.DefaultBranch))
             {
@@ -1200,6 +1215,99 @@ namespace Armada.Core.Services
                     !String.IsNullOrWhiteSpace(profile.RollbackVerificationCommand)
                     || environments.Any(environment => !String.IsNullOrWhiteSpace(environment.RollbackVerificationCommand))
             };
+        }
+
+        /// <summary>
+        /// Compare the bare repository's landed default branch with the same branch on its push remote. Reviewers
+        /// diff a branch against <c>origin/&lt;branch&gt;</c>, so a remote that lags the landed main shows landed work
+        /// as foreign in every later diff. Tips that differ only by merge commits with the same tree are normal (a
+        /// local landing and a merge-queue push each write their own merge) and are reported as Info. Tips whose
+        /// content differs raise a Warning that names the vessel, both tips and the commit counts. The remote tip
+        /// is fetched into the bare repository's object store only (no ref is written) when it is not already
+        /// there. A probe that cannot reach the remote records why at debug level and adds no issue.
+        /// </summary>
+        private async Task ProbeBareRemoteDivergenceAsync(VesselReadinessResult result, Vessel vessel, string barePath, string defaultBranch)
+        {
+            string branch = defaultBranch.Trim();
+            if (branch.Length == 0 || branch.StartsWith("-", StringComparison.Ordinal)) return;
+            string branchRef = "refs/heads/" + branch;
+            try
+            {
+                string bareTip = (await RunGitCommandAsync(barePath, "rev-parse", "--verify", "--quiet", branchRef + "^{commit}").ConfigureAwait(false)).Trim();
+                string remoteListing = await RunGitCommandAsync(barePath, "ls-remote", "origin", branchRef).ConfigureAwait(false);
+                string remoteTip = remoteListing
+                    .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(line => line.Split('\t'))
+                    .Where(parts => parts.Length == 2 && String.Equals(parts[1].Trim(), branchRef, StringComparison.Ordinal))
+                    .Select(parts => parts[0].Trim())
+                    .FirstOrDefault() ?? String.Empty;
+                if (bareTip.Length == 0 || remoteTip.Length == 0 || String.Equals(bareTip, remoteTip, StringComparison.OrdinalIgnoreCase)) return;
+
+                if (!await CommitExistsAsync(barePath, remoteTip).ConfigureAwait(false))
+                {
+                    // An empty refmap keeps the fetch from updating any ref, so the landed branch is never moved.
+                    await RunGitCommandAsync(barePath, "fetch", "--quiet", "--no-tags", "--refmap=", "origin", branchRef).ConfigureAwait(false);
+                }
+                if (!await CommitExistsAsync(barePath, remoteTip).ConfigureAwait(false))
+                {
+                    AddIssue(result, BareRemoteContentDriftIssueCode, ReadinessSeverityEnum.Warning,
+                        "Push remote differs from the landed branch",
+                        "Vessel " + vessel.Name + ": origin/" + branch + " is at " + ShortSha(remoteTip) + " but the landed " + branch + " is at "
+                        + ShortSha(bareTip) + ", and the remote commit could not be read to compare content. Reviewers who diff against origin/"
+                        + branch + " may see landed work as foreign.",
+                        vessel.Name);
+                    return;
+                }
+
+                int bareOnly = ParseCount(await RunGitCommandAsync(barePath, "rev-list", "--count", remoteTip + ".." + bareTip).ConfigureAwait(false));
+                int remoteOnly = ParseCount(await RunGitCommandAsync(barePath, "rev-list", "--count", bareTip + ".." + remoteTip).ConfigureAwait(false));
+                string changed = await RunGitCommandAsync(barePath, "diff", "--name-only", remoteTip, bareTip, "--").ConfigureAwait(false);
+                int changedFiles = changed.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
+                string tips = "Vessel " + vessel.Name + ": the landed " + branch + " is at " + ShortSha(bareTip) + " and origin/" + branch + " is at "
+                    + ShortSha(remoteTip) + "; the landed branch has " + bareOnly + " commit(s) the remote lacks and the remote has " + remoteOnly
+                    + " commit(s) the landed branch lacks.";
+                if (changedFiles == 0)
+                {
+                    AddIssue(result, BareRemoteSameContentIssueCode, ReadinessSeverityEnum.Info,
+                        "Push remote holds the landed content under other commits",
+                        tips + " Their content is identical, so this is normal and needs no action; do not reset either branch.",
+                        vessel.Name);
+                    return;
+                }
+
+                AddIssue(result, BareRemoteContentDriftIssueCode, ReadinessSeverityEnum.Warning,
+                    "Push remote differs from the landed branch",
+                    tips + " " + changedFiles + " file(s) differ. Reviewers who diff against origin/" + branch
+                        + " see that drift as foreign work; push the landed " + branch + " to origin before trusting such a diff.",
+                    vessel.Name);
+            }
+            catch (Exception ex)
+            {
+                _Logging.Debug("[VesselReadinessService] bare-versus-remote divergence probe skipped for vessel " + vessel.Id + ": " + ex.Message);
+            }
+        }
+
+        private static async Task<bool> CommitExistsAsync(string repositoryPath, string sha)
+        {
+            try
+            {
+                await RunGitCommandAsync(repositoryPath, "cat-file", "-e", sha + "^{commit}").ConfigureAwait(false);
+                return true;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
+        private static int ParseCount(string output)
+        {
+            return Int32.TryParse(output.Trim(), out int count) ? count : 0;
+        }
+
+        private static string ShortSha(string sha)
+        {
+            return sha.Length > 12 ? sha.Substring(0, 12) : sha;
         }
 
         private static async Task<string> RunGitCommandAsync(string workingDirectory, params string[] args)

@@ -50,6 +50,9 @@ namespace Armada.Core.Services
         private static readonly Regex _RecordIdPattern = new Regex(@"^(?<prefix>[a-z]{2,5})_[0-9a-z]{8}(?<tail>_[A-Za-z0-9]{4,})?$", RegexOptions.Compiled);
         private static readonly HashSet<string> _RecordIdPrefixes = ReadRecordIdPrefixes();
 
+        private static readonly Regex _SimpleIdentifierPattern = new Regex(@"^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.Compiled);
+        private static readonly string[] _TypeDeclarationKeywords = { "class", "struct", "record", "record struct", "record class", "interface", "enum" };
+
         #endregion
 
         #region Public-Members
@@ -504,24 +507,7 @@ namespace Armada.Core.Services
             Objective objective, ObjectivePreflight preflight, string description)
         {
             const int question = 2;
-            string[] reportWords = { "deliver a report", "deliverable is a report", "report only, no code", "a report", "produce a report", "findings report", "report to the owner" };
-            string[] committedWords = { "commit a", "commit the", "committed doc", "committed document", "committed test", "census file", "census document", "ledger row", "discoveries.d", "write a file", "record a file" };
-            string committedPattern = @"\b(?:" + String.Join("|", committedWords.Select(Regex.Escape)) + ")";
-            string described = Regex.Replace(description.ToLowerInvariant(),
-                @"\b(?:no|without)\s+committed\s+tests?\b|\b(?:not|never)\s+(?:(?:add|write|deliver|produce|create|include|require|commit)\s+)?(?:any\s+)?committed\s+tests?\b",
-                String.Empty, RegexOptions.CultureInvariant);
-            // Separate optional document work after review is not the current delivery contract.
-            // A current commit duty before that condition must still participate in classification.
-            string lower = String.Join(" ", Regex.Split(described, @"(?<=[.!?;])\s+|\r?\n")
-                .Where(statement => Regex.IsMatch(statement.Split(',', 2)[0], committedPattern, RegexOptions.CultureInvariant)
-                    || !Regex.IsMatch(statement.Trim(),
-                        @"^[^,;.!?\r\n]+\b(?:writes|updates|changes),\s*if\s+needed,\s+(?:is|are)\s+separate\s+committed\s+document\s+work\s+after\s+review[.!]?$",
-                        RegexOptions.CultureInvariant)));
-            // A negated report deliverable does not cancel a later positive report obligation.
-            string positiveReport = Regex.Replace(lower, @"\b(?:not|never)\s+(?:a\s+)?report(?:[- ]only)?(?:\s+audit)?\b",
-                String.Empty, RegexOptions.CultureInvariant);
-            bool report = reportWords.Any(word => positiveReport.Contains(word));
-            bool committed = Regex.IsMatch(lower, committedPattern, RegexOptions.CultureInvariant);
+            ReportDeliverableReading.Read(description, out bool report, out bool committed);
 
             PreflightFactStatusEnum status;
             string detail;
@@ -754,7 +740,17 @@ namespace Armada.Core.Services
             // whether every failure lies outside it.
             int outsideIssues = readings.Where(reading => reading.Outside).Sum(reading => reading.Issues.Count);
 
-            if (issues.Count == 0)
+            List<string> uncertain = readings.SelectMany(reading => reading.Uncertain).ToList();
+            if (issues.Count == 0 && uncertain.Count > 0)
+            {
+                // A type that resolves without its member is not evidence of a false claim: the member may be a
+                // property chain or a declaration form the reader does not parse.
+                fact.Status = PreflightFactStatusEnum.Unknown;
+                List<string> parts = new List<string>(uncertain);
+                parts.Add("Every other citation resolves. Read at " + RevisionLabel(readLabel) + ".");
+                fact.Detail = String.Join(" ", parts);
+            }
+            else if (issues.Count == 0)
             {
                 fact.Status = PreflightFactStatusEnum.Pass;
                 List<string> parts = new List<string> { "Every cited path:line and backticked identifier resolves at the target tip (" + RevisionLabel(readLabel) + ")." };
@@ -919,7 +915,18 @@ namespace Armada.Core.Services
                 readings.Add(reading);
                 GitAnchorPriorArt search = await _Git.SearchTrackedContentOnRevisionAsync(
                     repositoryPath, revision, identifier, 1, token).ConfigureAwait(false);
-                if (!search.Found) reading.Issues.Add("`" + identifier + "` does not resolve: identifier not found.");
+                if (search.Found) continue;
+                DottedIdentifierReading? dotted = await ReadDottedIdentifierAsync(repositoryPath, revision, identifier, token).ConfigureAwait(false);
+                if (dotted == null || !dotted.TypeFound)
+                    reading.Issues.Add("`" + identifier + "` does not resolve: identifier not found.");
+                else if (dotted.DeclaringPath != null && dotted.MemberFound)
+                    reading.Notes.Add("`" + identifier + "` resolves as member `" + dotted.Member + "` of `" + dotted.Type + "` in `" + dotted.DeclaringPath + "`.");
+                else if (dotted.DeclaringPath != null)
+                    reading.Uncertain.Add("`" + identifier + "`: `" + dotted.Type + "` is declared in `" + dotted.DeclaringPath
+                        + "`, but the member `" + dotted.Member + "` was not found there.");
+                else
+                    reading.Uncertain.Add("`" + identifier + "`: `" + dotted.Type + "` resolves, but no declaration of it was found to check the member `"
+                        + dotted.Member + "` against.");
             }
             foreach (CitedLineRange range in ranges)
             {
@@ -939,6 +946,77 @@ namespace Armada.Core.Services
                 else reading.Issues.Add(issue + (range.StartLine > lines.Count ? " Reason: line out of range." : " Reason: outside the declaration span."));
             }
             return readings;
+        }
+
+        // Reads a dotted identifier the tree does not hold as written: the last segment is the member and the one
+        // before it the type. The type is looked up first; its declaring file (found by a declaration search, or a
+        // file named after the type) is then read for the member, including a positional record's
+        // primary-constructor parameters. Null when the identifier has no type and member to split.
+        private async Task<DottedIdentifierReading?> ReadDottedIdentifierAsync(
+            string repositoryPath, string revision, string identifier, CancellationToken token)
+        {
+            string[] segments = identifier.Split('.');
+            if (segments.Length < 2) return null;
+            string member = segments[segments.Length - 1];
+            string type = segments[segments.Length - 2];
+            if (!_SimpleIdentifierPattern.IsMatch(member) || !_SimpleIdentifierPattern.IsMatch(type)) return null;
+
+            DottedIdentifierReading result = new DottedIdentifierReading { Type = type, Member = member };
+            GitAnchorPriorArt typeSearch = await _Git.SearchTrackedContentOnRevisionAsync(
+                repositoryPath, revision, type, 0, token).ConfigureAwait(false);
+            if (!typeSearch.Found) return result;
+            result.TypeFound = true;
+
+            List<string> files = new List<string>();
+            foreach (string keyword in _TypeDeclarationKeywords)
+            {
+                GitAnchorPriorArt declared = await _Git.SearchTrackedContentOnRevisionAsync(
+                    repositoryPath, revision, keyword + " " + type, 3, token).ConfigureAwait(false);
+                if (!declared.Found) continue;
+                foreach (string location in declared.SampleLocations)
+                {
+                    int colon = location.LastIndexOf(':');
+                    string path = colon > 0 ? location.Substring(0, colon) : location;
+                    if (!files.Contains(path, StringComparer.Ordinal)) files.Add(path);
+                }
+            }
+            foreach (string candidate in await _Git.ListTrackedPathCandidatesAsync(repositoryPath, revision, type + ".cs", token).ConfigureAwait(false))
+            {
+                if (!files.Contains(candidate, StringComparer.Ordinal)) files.Add(candidate);
+            }
+
+            foreach (string path in files.Take(6))
+            {
+                IReadOnlyList<string>? lines = await _Git.ReadFileLinesOnRevisionAsync(repositoryPath, revision, path, token).ConfigureAwait(false);
+                if (lines == null) continue;
+                string text = String.Join("\n", lines);
+                if (!Regex.IsMatch(text, @"\b(?:class|struct|record|interface|enum)\s+(?:class\s+|struct\s+)?" + Regex.Escape(type) + @"\b",
+                    RegexOptions.CultureInvariant)) continue;
+                result.DeclaringPath ??= path;
+                if (DeclaresMember(text, type, member))
+                {
+                    result.DeclaringPath = path;
+                    result.MemberFound = true;
+                    return result;
+                }
+            }
+            return result;
+        }
+
+        // Whether a declaring file holds the member: a positional record parameter of the type, or a member
+        // declaration (property, field, method, event, constant or enum value) by that name.
+        private static bool DeclaresMember(string text, string type, string member)
+        {
+            string name = Regex.Escape(member);
+            foreach (Match record in Regex.Matches(text,
+                @"\brecord\s+(?:class\s+|struct\s+)?" + Regex.Escape(type) + @"\s*(?:<[^>()]*>)?\s*\(([^)]*)\)",
+                RegexOptions.CultureInvariant))
+            {
+                if (Regex.IsMatch(record.Groups[1].Value, @"\b" + name + @"\s*(?:=[^,]*)?(?:,|$)", RegexOptions.CultureInvariant)) return true;
+            }
+            if (Regex.IsMatch(text, @"[\w>\]?)]\s+" + name + @"\s*(?:\{|=>|=|;|\(|<)", RegexOptions.CultureInvariant)) return true;
+            return Regex.IsMatch(text, @"(?:^|[{,])\s*" + name + @"\s*(?:=\s*[^,}\n]+)?\s*(?:,|\}|$)", RegexOptions.Multiline | RegexOptions.CultureInvariant)
+                && Regex.IsMatch(text, @"\benum\s+" + Regex.Escape(type) + @"\b", RegexOptions.CultureInvariant);
         }
 
         // A name that matched several files of a declared sibling is ambiguous: a warning when several hold the
@@ -969,6 +1047,18 @@ namespace Armada.Core.Services
             public List<string> Notes { get; } = new List<string>();
             public List<string> Drifts { get; } = new List<string>();
             public List<string> Ambiguities { get; } = new List<string>();
+            public List<string> Uncertain { get; } = new List<string>();
+        }
+
+        // How a dotted identifier (`Type.Member`) reads when the whole text is not in the tree: whether the type
+        // name is, the file that declares it, and whether that declaration holds the member.
+        private sealed class DottedIdentifierReading
+        {
+            public string Type { get; set; } = String.Empty;
+            public string Member { get; set; } = String.Empty;
+            public bool TypeFound { get; set; } = false;
+            public string? DeclaringPath { get; set; } = null;
+            public bool MemberFound { get; set; } = false;
         }
 
         // The target branch and its tip, read beside a start commit that is not on the branch.
@@ -2353,6 +2443,14 @@ namespace Armada.Core.Services
                 || String.Equals(issue.Code, "command_dependency_missing", StringComparison.OrdinalIgnoreCase)))
             {
                 AddIssue(result, issue.Code, "verification", ReadinessSeverityEnum.Error, issue.Message, issue.RelatedValue);
+            }
+            // A push remote whose content drifted from the landed branch makes every reviewer diff against it show
+            // landed work as foreign, so the preview names it before dispatch. It never blocks dispatch.
+            foreach (VesselReadinessIssue issue in readiness.Issues.Where(issue =>
+                String.Equals(issue.Code, VesselReadinessService.BareRemoteContentDriftIssueCode, StringComparison.Ordinal)))
+            {
+                if (result.Issues.Any(existing => String.Equals(existing.Code, issue.Code, StringComparison.Ordinal))) continue;
+                AddIssue(result, issue.Code, "target", ReadinessSeverityEnum.Warning, issue.Message, issue.RelatedValue);
             }
             AddRequiredCheck(result, type, _WorkflowProfiles.ResolveCommand(profile, type), inputsReady, true);
         }

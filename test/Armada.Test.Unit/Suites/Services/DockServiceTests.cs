@@ -2880,6 +2880,252 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
+            await RunTest("ProvisionAsync refuses to copy a sibling artifact through a linked directory in the sibling checkout", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    LoggingModule logging = new LoggingModule();
+                    logging.Settings.EnableConsole = false;
+
+                    ArmadaSettings settings = new ArmadaSettings();
+                    string root = Path.Combine(Path.GetTempPath(), "armada_test_artifact_guard_" + Guid.NewGuid().ToString("N"));
+                    settings.DocksDirectory = Path.Combine(root, "docks");
+                    settings.ReposDirectory = Path.Combine(root, "repos");
+                    settings.LogDirectory = Path.Combine(root, "logs");
+                    try
+                    {
+                        string external = Path.Combine(root, "external-target");
+                        Directory.CreateDirectory(external);
+                        File.WriteAllText(Path.Combine(external, "keep.txt"), "outside bytes");
+                        // The source checkout holds the artifact; for the containment case it is also the tree
+                        // the dock directory lives in, so the destination would land inside the source.
+                        string hostWorkDir = Path.Combine(root, "host");
+                        string sourceDir = Path.Combine(hostWorkDir, "output", "extracted-artifacts");
+                        Directory.CreateDirectory(sourceDir);
+                        File.WriteAllText(Path.Combine(sourceDir, "fault.json"), "{\"fault\":1}");
+
+                        Vessel siblingVessel = new Vessel("ExampleSiblingGuarded", "https://github.com/test/example-sibling-guarded.git");
+                        siblingVessel.LocalPath = Path.Combine(settings.ReposDirectory, "ExampleSiblingGuarded.git");
+                        siblingVessel.WorkingDirectory = hostWorkDir;
+                        siblingVessel = await testDb.Driver.Vessels.CreateAsync(siblingVessel).ConfigureAwait(false);
+
+                        List<SiblingRepo> siblings = new List<SiblingRepo>
+                        {
+                            new SiblingRepo
+                            {
+                                VesselRef = siblingVessel.Id,
+                                RepoUrl = "https://github.com/test/example-sibling-guarded.git",
+                                RelativePath = "../ExampleSiblingGuarded",
+                                BranchStrategy = SiblingBranchStrategyEnum.DefaultOnly,
+                                DefaultBranch = "main",
+                                ExtractionArtifactPaths = new List<string> { Path.Combine("output", "extracted-artifacts") }
+                            }
+                        };
+
+                        Vessel vessel = new Vessel("service-a-guarded", "https://github.com/test/service-a.git");
+                        vessel.LocalPath = Path.Combine(settings.ReposDirectory, "service-a-guarded.git");
+                        vessel.SiblingRepos = JsonSerializer.Serialize(siblings);
+                        vessel = await testDb.Driver.Vessels.CreateAsync(vessel).ConfigureAwait(false);
+                        Captain captain = new Captain("captain-guarded");
+                        captain = await testDb.Driver.Captains.CreateAsync(captain).ConfigureAwait(false);
+
+                        GitInfoGitService git = new LinkedArtifactParentGitService("ExampleSiblingGuarded", "output", external);
+                        DockService service = new DockService(logging, testDb.Driver, settings, git);
+                        Dock? dock = await service.ProvisionAsync(vessel, captain, "armada/captain-guarded/msn_guard", "msn_guard").ConfigureAwait(false);
+                        AssertNotNull(dock, "The dock is provisioned; a refused artifact is a recorded skip");
+
+                        string siblingWorktree = Path.GetFullPath(Path.Combine(dock!.WorktreePath!, "../ExampleSiblingGuarded"));
+                        AssertTrue(new DirectoryInfo(Path.Combine(siblingWorktree, "output")).LinkTarget != null, "The sibling checkout holds a linked directory");
+                        AssertFalse(Directory.Exists(Path.Combine(external, "extracted-artifacts")), "No artifact is written through the linked directory");
+                        AssertEqual(1, Directory.GetFileSystemEntries(external).Length, "The linked target keeps only its own content");
+                        AssertEqual("outside bytes", File.ReadAllText(Path.Combine(external, "keep.txt")), "The linked target keeps its bytes");
+                        string reason = "sibling_artifact_linked_destination";
+                        AssertEqual("{\"fault\":1}", File.ReadAllText(Path.Combine(sourceDir, "fault.json")), "The source artifact keeps its bytes");
+                        List<ArmadaEvent> skips = await testDb.Driver.Events.EnumerateByTypeAsync("dock.sibling_artifact_skipped", 50).ConfigureAwait(false);
+                        AssertEqual(1, skips.Count, "The refused artifact is reported for the dock");
+                        AssertContains(reason, skips[0].Message + " " + skips[0].Payload, "The event names why the destination was refused");
+                    }
+                    finally
+                    {
+                        if (Directory.Exists(root)) { try { Directory.Delete(root, true); } catch { } }
+                    }
+                }
+            });
+
+            await RunTest("ProvisionAsync refuses to copy a sibling artifact to a destination inside the source checkout", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    LoggingModule logging = new LoggingModule();
+                    logging.Settings.EnableConsole = false;
+
+                    ArmadaSettings settings = new ArmadaSettings();
+                    string root = Path.Combine(Path.GetTempPath(), "armada_test_artifact_guard_" + Guid.NewGuid().ToString("N"));
+                    settings.DocksDirectory = Path.Combine(root, "docks");
+                    settings.ReposDirectory = Path.Combine(root, "repos");
+                    settings.LogDirectory = Path.Combine(root, "logs");
+                    try
+                    {
+                        string external = Path.Combine(root, "external-target");
+                        Directory.CreateDirectory(external);
+                        File.WriteAllText(Path.Combine(external, "keep.txt"), "outside bytes");
+                        // The source checkout holds the artifact; for the containment case it is also the tree
+                        // the dock directory lives in, so the destination would land inside the source.
+                        string hostWorkDir = root;
+                        string sourceDir = Path.Combine(hostWorkDir, "output", "extracted-artifacts");
+                        Directory.CreateDirectory(sourceDir);
+                        File.WriteAllText(Path.Combine(sourceDir, "fault.json"), "{\"fault\":1}");
+
+                        Vessel siblingVessel = new Vessel("ExampleSiblingGuarded", "https://github.com/test/example-sibling-guarded.git");
+                        siblingVessel.LocalPath = Path.Combine(settings.ReposDirectory, "ExampleSiblingGuarded.git");
+                        siblingVessel.WorkingDirectory = hostWorkDir;
+                        siblingVessel = await testDb.Driver.Vessels.CreateAsync(siblingVessel).ConfigureAwait(false);
+
+                        List<SiblingRepo> siblings = new List<SiblingRepo>
+                        {
+                            new SiblingRepo
+                            {
+                                VesselRef = siblingVessel.Id,
+                                RepoUrl = "https://github.com/test/example-sibling-guarded.git",
+                                RelativePath = "../ExampleSiblingGuarded",
+                                BranchStrategy = SiblingBranchStrategyEnum.DefaultOnly,
+                                DefaultBranch = "main",
+                                ExtractionArtifactPaths = new List<string> { Path.Combine("output", "extracted-artifacts") }
+                            }
+                        };
+
+                        Vessel vessel = new Vessel("service-a-guarded", "https://github.com/test/service-a.git");
+                        vessel.LocalPath = Path.Combine(settings.ReposDirectory, "service-a-guarded.git");
+                        vessel.SiblingRepos = JsonSerializer.Serialize(siblings);
+                        vessel = await testDb.Driver.Vessels.CreateAsync(vessel).ConfigureAwait(false);
+                        Captain captain = new Captain("captain-guarded");
+                        captain = await testDb.Driver.Captains.CreateAsync(captain).ConfigureAwait(false);
+
+                        GitInfoGitService git = new GitInfoGitService();
+                        DockService service = new DockService(logging, testDb.Driver, settings, git);
+                        Dock? dock = await service.ProvisionAsync(vessel, captain, "armada/captain-guarded/msn_guard", "msn_guard").ConfigureAwait(false);
+                        AssertNotNull(dock, "The dock is provisioned; a refused artifact is a recorded skip");
+
+                        string siblingWorktree = Path.GetFullPath(Path.Combine(dock!.WorktreePath!, "../ExampleSiblingGuarded"));
+                        AssertFalse(Directory.Exists(Path.Combine(siblingWorktree, "output", "extracted-artifacts")),
+                            "No artifact is copied to a destination inside the source checkout");
+                        string reason = "sibling_artifact_destination_inside_source";
+                        AssertEqual("{\"fault\":1}", File.ReadAllText(Path.Combine(sourceDir, "fault.json")), "The source artifact keeps its bytes");
+                        List<ArmadaEvent> skips = await testDb.Driver.Events.EnumerateByTypeAsync("dock.sibling_artifact_skipped", 50).ConfigureAwait(false);
+                        AssertEqual(1, skips.Count, "The refused artifact is reported for the dock");
+                        AssertContains(reason, skips[0].Message + " " + skips[0].Payload, "The event names why the destination was refused");
+                    }
+                    finally
+                    {
+                        if (Directory.Exists(root)) { try { Directory.Delete(root, true); } catch { } }
+                    }
+                }
+            });
+
+            await RunTest("ProvisionAsync refuses to copy a sibling artifact to a destination that contains the source checkout", async () =>
+            {
+                string root = Path.Combine(Path.GetTempPath(), "armada_test_artifact_guard_" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    ArmadaSettings settings = GuardedArtifactSettings(root);
+                    // The source checkout lies inside the sibling worktree's artifact directory, so replacing that
+                    // directory would delete the source checkout with it.
+                    string siblingWorktree = GuardedSiblingWorktree(settings);
+                    string hostWorkDir = Path.Combine(siblingWorktree, "output", "host");
+                    string sourceFile = Path.Combine(hostWorkDir, "output", "fault.json");
+                    GitInfoGitService git = new SiblingWorktreeHookGitService("ExampleSiblingGuarded", worktree =>
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(sourceFile)!);
+                        File.WriteAllText(sourceFile, "{\"fault\":1}");
+                    });
+                    List<ArmadaEvent> skips = await ProvisionGuardedSiblingArtifactAsync(settings, hostWorkDir, "output", git).ConfigureAwait(false);
+
+                    AssertEqual("{\"fault\":1}", File.ReadAllText(sourceFile), "The source checkout keeps its artifact");
+                    AssertEqual(1, skips.Count, "The refused artifact is reported for the dock");
+                    AssertContains("sibling_artifact_destination_inside_source", skips[0].Message + " " + skips[0].Payload,
+                        "The event names why the destination was refused");
+                }
+                finally
+                {
+                    if (Directory.Exists(root)) { try { Directory.Delete(root, true); } catch { } }
+                }
+            });
+
+            await RunTest("ProvisionAsync refuses to copy a sibling artifact when the sibling worktree root is a link into the source checkout", async () =>
+            {
+                string root = Path.Combine(Path.GetTempPath(), "armada_test_artifact_guard_" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    ArmadaSettings settings = GuardedArtifactSettings(root);
+                    string hostWorkDir = Path.Combine(root, "host");
+                    string sourceDir = Path.Combine(hostWorkDir, "output", "extracted-artifacts");
+                    Directory.CreateDirectory(sourceDir);
+                    File.WriteAllText(Path.Combine(sourceDir, "fault.json"), "{\"fault\":1}");
+                    // The worktree text path is outside the source checkout, but the root itself is a link into it,
+                    // so every write under it lands in the source checkout.
+                    GitInfoGitService git = new SiblingWorktreeHookGitService("ExampleSiblingGuarded", worktree =>
+                    {
+                        Directory.CreateDirectory(Path.Combine(hostWorkDir, ".git", "info"));
+                        Directory.Delete(worktree, true);
+                        Directory.CreateSymbolicLink(worktree, hostWorkDir);
+                    });
+                    List<ArmadaEvent> skips = await ProvisionGuardedSiblingArtifactAsync(settings, hostWorkDir,
+                        Path.Combine("output", "extracted-artifacts"), git).ConfigureAwait(false);
+
+                    AssertTrue(new DirectoryInfo(GuardedSiblingWorktree(settings)).LinkTarget != null, "The sibling worktree root is a link");
+                    AssertEqual("{\"fault\":1}", File.ReadAllText(Path.Combine(sourceDir, "fault.json")), "The source artifact keeps its bytes");
+                    AssertEqual(1, Directory.GetFileSystemEntries(sourceDir).Length, "Nothing is written into the source artifact directory");
+                    AssertEqual(1, skips.Count, "The refused artifact is reported for the dock");
+                    AssertContains("sibling_artifact_linked_destination", skips[0].Message + " " + skips[0].Payload,
+                        "The event names why the destination was refused");
+                }
+                finally
+                {
+                    if (Directory.Exists(root)) { try { Directory.Delete(root, true); } catch { } }
+                }
+            });
+
+            await RunTest("ProvisionAsync compares a sibling artifact destination with the source checkout using the host's letter-case rule", async () =>
+            {
+                string parent = Path.GetTempPath();
+                string name = "armada_test_artifact_guard_" + Guid.NewGuid().ToString("N");
+                string root = Path.Combine(parent, name);
+                string caseVariantRoot = Path.Combine(parent, name.ToUpperInvariant());
+                try
+                {
+                    // The source checkout is the test root; the docks directory names the same root in upper case.
+                    string hostWorkDir = root;
+                    string sourceDir = Path.Combine(hostWorkDir, "output", "extracted-artifacts");
+                    Directory.CreateDirectory(sourceDir);
+                    File.WriteAllText(Path.Combine(sourceDir, "fault.json"), "{\"fault\":1}");
+                    ArmadaSettings settings = GuardedArtifactSettings(caseVariantRoot);
+                    List<ArmadaEvent> skips = await ProvisionGuardedSiblingArtifactAsync(settings, hostWorkDir,
+                        Path.Combine("output", "extracted-artifacts"), new GitInfoGitService()).ConfigureAwait(false);
+
+                    string destination = Path.Combine(GuardedSiblingWorktree(settings), "output", "extracted-artifacts", "fault.json");
+                    if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
+                    {
+                        // Windows and macOS file systems ignore case by default, so the destination is inside the source.
+                        AssertEqual(1, skips.Count, "The refused artifact is reported for the dock");
+                        AssertContains("sibling_artifact_destination_inside_source", skips[0].Message + " " + skips[0].Payload,
+                            "A case-only spelling of the source checkout is refused");
+                        AssertFalse(File.Exists(destination), "No artifact is copied into the source checkout");
+                    }
+                    else
+                    {
+                        // Linux compares case exactly, so the upper-case directory is a different tree and is copied.
+                        AssertEqual(0, skips.Count, "A case-distinct destination on a case-sensitive host is not refused");
+                        AssertEqual("{\"fault\":1}", File.ReadAllText(destination), "The artifact is copied to the case-distinct tree");
+                    }
+                    AssertEqual("{\"fault\":1}", File.ReadAllText(Path.Combine(sourceDir, "fault.json")), "The source artifact keeps its bytes");
+                }
+                finally
+                {
+                    if (Directory.Exists(root)) { try { Directory.Delete(root, true); } catch { } }
+                    if (Directory.Exists(caseVariantRoot)) { try { Directory.Delete(caseVariantRoot, true); } catch { } }
+                }
+            });
+
             await RunTest("ProvisionAsync skips artifact copy when sibling WorkingDirectory is not configured", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
@@ -3531,12 +3777,118 @@ namespace Armada.Test.Unit.Suites.Services
             public string? ExternalDirectory { get; set; }
         }
 
+        private static ArmadaSettings GuardedArtifactSettings(string root)
+        {
+            ArmadaSettings settings = new ArmadaSettings();
+            settings.DocksDirectory = Path.Combine(root, "docks");
+            settings.ReposDirectory = Path.Combine(root, "repos");
+            settings.LogDirectory = Path.Combine(root, "logs");
+            return settings;
+        }
+
+        private static string GuardedSiblingWorktree(ArmadaSettings settings)
+        {
+            return Path.GetFullPath(Path.Combine(settings.DocksDirectory, "service-a-guarded", "msn_guard", "ExampleSiblingGuarded"));
+        }
+
+        /// <summary>
+        /// Provisions a dock whose one sibling declares one extraction artifact path, and returns the recorded
+        /// artifact skip events.
+        /// </summary>
+        private static async Task<List<ArmadaEvent>> ProvisionGuardedSiblingArtifactAsync(ArmadaSettings settings, string hostWorkDir, string artifactPath, GitInfoGitService git)
+        {
+            using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+            {
+                LoggingModule logging = new LoggingModule();
+                logging.Settings.EnableConsole = false;
+
+                Vessel siblingVessel = new Vessel("ExampleSiblingGuarded", "https://github.com/test/example-sibling-guarded.git");
+                siblingVessel.LocalPath = Path.Combine(settings.ReposDirectory, "ExampleSiblingGuarded.git");
+                siblingVessel.WorkingDirectory = hostWorkDir;
+                siblingVessel = await testDb.Driver.Vessels.CreateAsync(siblingVessel).ConfigureAwait(false);
+
+                List<SiblingRepo> siblings = new List<SiblingRepo>
+                {
+                    new SiblingRepo
+                    {
+                        VesselRef = siblingVessel.Id,
+                        RepoUrl = "https://github.com/test/example-sibling-guarded.git",
+                        RelativePath = "../ExampleSiblingGuarded",
+                        BranchStrategy = SiblingBranchStrategyEnum.DefaultOnly,
+                        DefaultBranch = "main",
+                        ExtractionArtifactPaths = new List<string> { artifactPath }
+                    }
+                };
+
+                Vessel vessel = new Vessel("service-a-guarded", "https://github.com/test/service-a.git");
+                vessel.LocalPath = Path.Combine(settings.ReposDirectory, "service-a-guarded.git");
+                vessel.SiblingRepos = JsonSerializer.Serialize(siblings);
+                vessel = await testDb.Driver.Vessels.CreateAsync(vessel).ConfigureAwait(false);
+                Captain captain = await testDb.Driver.Captains.CreateAsync(new Captain("captain-guarded")).ConfigureAwait(false);
+
+                DockService service = new DockService(logging, testDb.Driver, settings, git);
+                Dock? dock = await service.ProvisionAsync(vessel, captain, "armada/captain-guarded/msn_guard", "msn_guard").ConfigureAwait(false);
+                if (dock == null) throw new InvalidOperationException("The dock was not provisioned; a refused artifact is a recorded skip.");
+                if (!String.Equals(Path.GetFullPath(Path.Combine(dock.WorktreePath!, "../ExampleSiblingGuarded")), GuardedSiblingWorktree(settings), StringComparison.Ordinal))
+                    throw new InvalidOperationException("The sibling worktree is not where the test expects it.");
+                return await testDb.Driver.Events.EnumerateByTypeAsync("dock.sibling_artifact_skipped", 50).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// Creates a named sibling checkout and then runs a callback on it, so a test can shape the checkout the way
+        /// a misconfigured host would.
+        /// </summary>
+        private sealed class SiblingWorktreeHookGitService : GitInfoGitService
+        {
+            private readonly string _SiblingName;
+            private readonly Action<string> _AfterCreate;
+
+            public SiblingWorktreeHookGitService(string siblingName, Action<string> afterCreate)
+            {
+                _SiblingName = siblingName;
+                _AfterCreate = afterCreate;
+            }
+
+            public override async Task CreateWorktreeAsync(string repoPath, string worktreePath, string branchName, string baseBranch = "main", bool detached = false, CancellationToken token = default)
+            {
+                await base.CreateWorktreeAsync(repoPath, worktreePath, branchName, baseBranch, detached, token).ConfigureAwait(false);
+                if (String.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(worktreePath)), _SiblingName, StringComparison.Ordinal))
+                    _AfterCreate(worktreePath);
+            }
+        }
+
         private class GitInfoGitService : LockingGitService
         {
             public override Task CreateWorktreeAsync(string repoPath, string worktreePath, string branchName, string baseBranch = "main", bool detached = false, CancellationToken token = default)
             {
                 Directory.CreateDirectory(Path.Combine(worktreePath, ".git", "info"));
                 return Task.CompletedTask;
+            }
+        }
+
+        /// <summary>
+        /// Creates a named sibling checkout whose tree holds a directory that is a symbolic link to another tree, as a
+        /// tracked symlink in a real checkout would.
+        /// </summary>
+        private sealed class LinkedArtifactParentGitService : GitInfoGitService
+        {
+            private readonly string _SiblingName;
+            private readonly string _LinkName;
+            private readonly string _LinkTarget;
+
+            public LinkedArtifactParentGitService(string siblingName, string linkName, string linkTarget)
+            {
+                _SiblingName = siblingName;
+                _LinkName = linkName;
+                _LinkTarget = linkTarget;
+            }
+
+            public override async Task CreateWorktreeAsync(string repoPath, string worktreePath, string branchName, string baseBranch = "main", bool detached = false, CancellationToken token = default)
+            {
+                await base.CreateWorktreeAsync(repoPath, worktreePath, branchName, baseBranch, detached, token).ConfigureAwait(false);
+                if (String.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(worktreePath)), _SiblingName, StringComparison.Ordinal))
+                    Directory.CreateSymbolicLink(Path.Combine(worktreePath, _LinkName), _LinkTarget);
             }
         }
 

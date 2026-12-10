@@ -77,10 +77,14 @@ namespace Armada.Core.Services
             // Every PEM private-key header: bare, RSA, EC, DSA, OPENSSH, ENCRYPTED.
             ("CORE_RULE_5_private_key", new Regex(@"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----", RegexOptions.Compiled)),
             ("CORE_RULE_5_base64_chunk", _Base64ChunkPattern),
-            ("CORE_RULE_5_password_literal", new Regex(@"password\s*[:=]\s*""\w{8,}""", RegexOptions.Compiled | RegexOptions.IgnoreCase)),
-            ("CORE_RULE_5_apikey_literal", new Regex(@"api_?key\s*[:=]\s*""\w{16,}""", RegexOptions.Compiled | RegexOptions.IgnoreCase)),
+            // The literal rules take the key bare or quoted (JSON, YAML: "password": "...") and the value in single or
+            // double quotes. They fire only on a quoted value, so code after a secret-named key (a call, a variable,
+            // a named argument such as password: passwordValue) is never read as a credential. Each pattern is also
+            // a POSIX extended regex: the dock hooks match it with grep -E, so it uses no back-reference or lookaround.
+            ("CORE_RULE_5_password_literal", new Regex(@"password[""']?\s*[:=]\s*[""']\w{8,}[""']", RegexOptions.Compiled | RegexOptions.IgnoreCase)),
+            ("CORE_RULE_5_apikey_literal", new Regex(@"api_?key[""']?\s*[:=]\s*[""']\w{16,}[""']", RegexOptions.Compiled | RegexOptions.IgnoreCase)),
             ("CORE_RULE_5_bearer_literal", new Regex(@"bearer\s+[A-Za-z0-9._~-]{20,}", RegexOptions.Compiled | RegexOptions.IgnoreCase)),
-            ("CORE_RULE_5_seed_literal", new Regex(@"\bseed\s*[:=]\s*""[A-Za-z0-9+/\s]{8,}""", RegexOptions.Compiled | RegexOptions.IgnoreCase)),
+            ("CORE_RULE_5_seed_literal", new Regex(@"\bseed[""']?\s*[:=]\s*[""'][A-Za-z0-9+/\s]{8,}[""']", RegexOptions.Compiled | RegexOptions.IgnoreCase)),
             ("CORE_RULE_12_spec_plan_ref", new Regex(@"(see plan|per the.*(spec|plan)|tracked in TODO|superpowers/(plans|specs)|TODO\.md)", RegexOptions.Compiled | RegexOptions.IgnoreCase)),
         };
 

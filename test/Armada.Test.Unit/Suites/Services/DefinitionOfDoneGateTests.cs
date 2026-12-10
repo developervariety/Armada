@@ -28,6 +28,152 @@ namespace Armada.Test.Unit.Suites.Services
         protected override async Task RunTestsAsync()
         {
             await RunDeclaredProfileAdmissionTestsAsync().ConfigureAwait(false);
+            await RunTest("Consumer verification refuses an artifact destination under a linked directory or inside the source checkout", async () =>
+            {
+                string root = Path.Combine(Path.GetTempPath(), "armada-dod-artifact-guard-" + Guid.NewGuid().ToString("N"));
+                string host = Path.Combine(root, "host-producer");
+                string worktree = Path.Combine(root, "verify", "Producer");
+                string external = Path.Combine(root, "external-target");
+                try
+                {
+                    Directory.CreateDirectory(Path.Combine(host, "linked-parent", "generated"));
+                    File.WriteAllText(Path.Combine(host, "linked-parent", "generated", "source.txt"), "source bytes");
+                    Directory.CreateDirectory(Path.Combine(external, "generated"));
+                    File.WriteAllText(Path.Combine(external, "generated", "keep.txt"), "outside bytes");
+                    Directory.CreateDirectory(worktree);
+                    Directory.CreateSymbolicLink(Path.Combine(worktree, "linked-parent"), external);
+
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        LoggingModule logging = new LoggingModule();
+                        logging.Settings.EnableConsole = false;
+                        DefinitionOfDoneGate gate = new DefinitionOfDoneGate(new DefinitionOfDoneSettings(), testDb.Driver, logging);
+                        Vessel siblingVessel = new Vessel("Producer", "https://example.invalid/producer.git") { WorkingDirectory = host };
+
+                        string RefusalOf(string artifact, string targetRoot)
+                        {
+                            List<string> links = new List<string>();
+                            try
+                            {
+                                gate.LinkSiblingArtifacts(new SiblingRepo { ExtractionArtifactPaths = new List<string> { artifact } },
+                                    siblingVessel, targetRoot, links);
+                            }
+                            catch (IOException ex)
+                            {
+                                AssertEqual(0, links.Count, "A refused artifact creates no link.");
+                                return ex.InnerException?.Message ?? ex.Message;
+                            }
+                            return "linked " + links.Count;
+                        }
+
+                        string linkedRefusal = RefusalOf("linked-parent/generated", worktree);
+                        AssertContains("consumer_artifact_linked_destination_parent", linkedRefusal, "A destination under a linked directory is refused.");
+                        AssertEqual("outside bytes", File.ReadAllText(Path.Combine(external, "generated", "keep.txt")),
+                            "The linked target keeps its tree in place.");
+                        AssertFalse(new DirectoryInfo(Path.Combine(external, "generated")).LinkTarget != null, "No link is written into the linked target.");
+
+                        // A verification worktree inside the source checkout would replace the source's own tree.
+                        string nested = Path.Combine(host, "nested-verify");
+                        Directory.CreateDirectory(Path.Combine(nested, "linked-parent", "generated"));
+                        File.WriteAllText(Path.Combine(nested, "linked-parent", "generated", "inner.txt"), "inner source bytes");
+                        string insideRefusal = RefusalOf("linked-parent/generated", nested);
+                        AssertContains("consumer_artifact_destination_inside_source", insideRefusal, "A destination inside the source checkout is refused.");
+                        AssertEqual("inner source bytes", File.ReadAllText(Path.Combine(nested, "linked-parent", "generated", "inner.txt")),
+                            "The source checkout keeps its own tree.");
+
+                        string plain = Path.Combine(root, "verify", "Plain");
+                        Directory.CreateDirectory(plain);
+                        AssertEqual("linked 1", RefusalOf("linked-parent/generated", plain), "A contained destination with no linked directory is still linked.");
+                        AssertEqual("source bytes", File.ReadAllText(Path.Combine(plain, "linked-parent", "generated", "source.txt")),
+                            "The valid link reads the source bytes.");
+                    }
+                }
+                finally
+                {
+                    try { if (Directory.Exists(root)) Directory.Delete(root, true); }
+                    catch { }
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("Consumer verification refuses a destination that contains the source checkout, reaches it through a linked worktree root, or names it in other letter case", async () =>
+            {
+                string root = Path.Combine(Path.GetTempPath(), "armada-dod-artifact-overlap-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        LoggingModule logging = new LoggingModule();
+                        logging.Settings.EnableConsole = false;
+                        DefinitionOfDoneGate gate = new DefinitionOfDoneGate(new DefinitionOfDoneSettings(), testDb.Driver, logging);
+
+                        string RefusalOf(Vessel siblingVessel, string artifact, string targetRoot)
+                        {
+                            List<string> links = new List<string>();
+                            try
+                            {
+                                gate.LinkSiblingArtifacts(new SiblingRepo { ExtractionArtifactPaths = new List<string> { artifact } },
+                                    siblingVessel, targetRoot, links);
+                            }
+                            catch (IOException ex)
+                            {
+                                AssertEqual(0, links.Count, "A refused artifact creates no link.");
+                                return ex.InnerException?.Message ?? ex.Message;
+                            }
+                            return "linked " + links.Count;
+                        }
+
+                        // The source checkout sits inside the destination: moving the destination aside would carry
+                        // the whole source checkout with it.
+                        string outerWorktree = Path.Combine(root, "verify-outer");
+                        string nestedHost = Path.Combine(outerWorktree, "output", "host");
+                        Directory.CreateDirectory(Path.Combine(nestedHost, "output"));
+                        File.WriteAllText(Path.Combine(nestedHost, "output", "source.txt"), "nested source bytes");
+                        Vessel nestedVessel = new Vessel("Producer", "https://example.invalid/producer.git") { WorkingDirectory = nestedHost };
+                        AssertContains("consumer_artifact_destination_inside_source", RefusalOf(nestedVessel, "output", outerWorktree),
+                            "A destination that contains the source checkout is refused.");
+                        AssertEqual("nested source bytes", File.ReadAllText(Path.Combine(nestedHost, "output", "source.txt")),
+                            "The source checkout stays where it was.");
+
+                        // The verification worktree root is itself a link into the source checkout.
+                        string host = Path.Combine(root, "host-producer");
+                        Directory.CreateDirectory(Path.Combine(host, "linked-parent", "generated"));
+                        File.WriteAllText(Path.Combine(host, "linked-parent", "generated", "source.txt"), "source bytes");
+                        Vessel siblingVessel = new Vessel("Producer", "https://example.invalid/producer.git") { WorkingDirectory = host };
+                        string linkedWorktree = Path.Combine(root, "verify-linked");
+                        Directory.CreateSymbolicLink(linkedWorktree, host);
+                        AssertContains("consumer_artifact_linked_destination_parent", RefusalOf(siblingVessel, "linked-parent/generated", linkedWorktree),
+                            "A destination under a linked worktree root is refused.");
+                        AssertEqual("source bytes", File.ReadAllText(Path.Combine(host, "linked-parent", "generated", "source.txt")),
+                            "The source tree behind the linked worktree root keeps its bytes.");
+                        AssertFalse(new DirectoryInfo(Path.Combine(host, "linked-parent", "generated")).LinkTarget != null,
+                            "No link replaces the source tree.");
+
+                        // The worktree names a directory inside the source checkout in other letter case. Windows and
+                        // macOS file systems ignore case by default, so there it is the source checkout and is refused;
+                        // Linux compares case exactly, so there it is a different directory and is linked.
+                        string caseVariant = Path.Combine(root, "HOST-PRODUCER", "nested-verify");
+                        string caseRefusal = RefusalOf(siblingVessel, "linked-parent/generated", caseVariant);
+                        if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
+                        {
+                            AssertContains("consumer_artifact_destination_inside_source", caseRefusal,
+                                "A destination inside the source checkout spelled in other letter case is refused.");
+                            AssertFalse(Directory.Exists(Path.Combine(host, "nested-verify")), "Nothing is written into the source checkout.");
+                        }
+                        else
+                        {
+                            AssertEqual("linked 1", caseRefusal, "A case-distinct directory on a case-sensitive host is a different tree.");
+                        }
+                        AssertEqual("source bytes", File.ReadAllText(Path.Combine(host, "linked-parent", "generated", "source.txt")),
+                            "The source checkout keeps its bytes.");
+                    }
+                }
+                finally
+                {
+                    try { if (Directory.Exists(root)) Directory.Delete(root, true); }
+                    catch { }
+                }
+            }).ConfigureAwait(false);
+
             await RunTest("Consumer verification links a sibling's extraction artifacts and removing the link leaves the source tree", async () =>
             {
                 string root = Path.Combine(Path.GetTempPath(), "armada-dod-artifacts-" + Guid.NewGuid().ToString("N"));

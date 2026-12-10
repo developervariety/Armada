@@ -279,6 +279,8 @@ namespace Armada.Core.Services
             sections.Add("Role: " + BuildBootstrapRoleSummary(mission.Persona, mission.IsReadOnlyMode, mission.Mode));
             sections.Add("Mission: " + mission.Title);
             sections.Add("Branch: " + (dock.BranchName ?? mission.BranchName ?? vessel.DefaultBranch ?? "main"));
+            string? comparisonBase = BuildJudgeComparisonBaseLine(mission, vessel, dock);
+            if (comparisonBase != null) sections.Add(comparisonBase);
 
             string instructionDirective = BuildInstructionDirective(
                 dock.WorktreePath,
@@ -329,6 +331,34 @@ namespace Armada.Core.Services
             string overflowMessage = "\n\n" + instructionDirective + " contains the remaining context. If this launch prompt was truncated, keep working from that file, read in bounded pages to its end.";
             int allowed = Math.Max(256, MaxLaunchPromptChars - overflowMessage.Length);
             return Task.FromResult(SanitizeLaunchText(prompt.Substring(0, allowed).TrimEnd() + overflowMessage));
+        }
+
+        /// <summary>
+        /// The comparison base a Judge reviews against: the landed default branch as the dock holds it, named by
+        /// commit when the dock recorded the target tip at provisioning. A push remote can lag the landed branch,
+        /// and then <c>origin/&lt;branch&gt;</c> shows landed work as extra files in the diff; the line tells the Judge
+        /// to name such a stale base instead of charging the author with unrelated commits. Null for any persona
+        /// other than Judge.
+        /// </summary>
+        /// <param name="mission">Mission being launched.</param>
+        /// <param name="vessel">Vessel the mission targets.</param>
+        /// <param name="dock">Dock the mission runs in.</param>
+        /// <returns>The comparison-base line, or null when the mission is not a Judge.</returns>
+        public static string? BuildJudgeComparisonBaseLine(Mission mission, Vessel vessel, Dock? dock)
+        {
+            if (mission == null) throw new ArgumentNullException(nameof(mission));
+            if (vessel == null) throw new ArgumentNullException(nameof(vessel));
+            if (PersonaCatalog.NormalizeName(mission.Persona ?? PersonaCatalog.Worker) != PersonaCatalog.Judge) return null;
+
+            string branch = String.IsNullOrWhiteSpace(vessel.DefaultBranch) ? "main" : vessel.DefaultBranch.Trim();
+            GitAnchors? anchors = dock?.GitAnchorsSnapshot?.Anchors;
+            // The target tip is the landed branch at provisioning. The anchors' base commit is where the dock's
+            // branch starts, which for a Judge is the work under review, so it is never the comparison base.
+            string landed = !String.IsNullOrWhiteSpace(anchors?.TargetTip) ? anchors!.TargetTip.Trim() : String.Empty;
+            string named = landed.Length > 0 ? "the landed " + branch + " at " + landed : "the landed local " + branch;
+            return "Comparison base: diff the branch against " + named + " (git diff " + (landed.Length > 0 ? landed : branch) + "...HEAD),"
+                + " not origin/" + branch + ". When origin/" + branch + " differs from that base, its extra files are a stale remote:"
+                + " name the stale base in your review and do not attribute those files to the author.";
         }
 
         /// <summary>
