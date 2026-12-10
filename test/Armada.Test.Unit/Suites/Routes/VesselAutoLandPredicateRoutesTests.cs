@@ -1,7 +1,9 @@
 namespace Armada.Test.Unit.Suites.Routes
 {
     using System;
+    using System.Net.Http;
     using System.Text.Json;
+    using Armada.Core;
     using Armada.Core.Models;
     using Armada.Server.Mcp;
     using Armada.Server.Mcp.Tools;
@@ -10,7 +12,8 @@ namespace Armada.Test.Unit.Suites.Routes
 
     /// <summary>
     /// Tests for the autoLandPredicate field exposed via VesselRoutes (REST) and McpVesselTools (MCP).
-    /// Covers: DB round-trip, validation error on bad JSON, and partial-update no-clobber semantics.
+    /// Covers: DB round-trip, validation error on bad JSON, partial-update no-clobber semantics, and the refusal of a
+    /// partial body on the whole-vessel replacement surfaces (REST PUT and WebSocket update_vessel).
     /// </summary>
     public class VesselAutoLandPredicateRoutesTests : TestSuite
     {
@@ -62,6 +65,70 @@ namespace Armada.Test.Unit.Suites.Routes
                     object result = await addHandler!(args).ConfigureAwait(false);
                     string resultJson = JsonSerializer.Serialize(result);
                     AssertContains("invalid autoLandPredicate JSON", resultJson, "Error response must contain validation message");
+                }
+            });
+
+            await RunTest("PartialVesselBody_RestPutAndWebSocketUpdate_RefusedNamingMissingFields_VesselUnchanged", async () =>
+            {
+                using (SurfaceParityHarness harness = await SurfaceParityHarness.StartAsync().ConfigureAwait(false))
+                {
+                    Vessel original = await harness.Driver.Vessels.CreateAsync(new Vessel("partial-body-vessel", "https://github.com/test/partial-body.git")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId
+                    }).ConfigureAwait(false);
+                    string path = "/api/v1/vessels/" + original.Id;
+
+                    SurfaceReply restPartial = await harness.RestAsync(HttpMethod.Put, path, new { JudgeFindingThreshold = 9 }).ConfigureAwait(false);
+                    AssertEqual(400, restPartial.Status, "a partial PUT is a client error, not a server failure: " + restPartial);
+                    AssertContains("replaces the whole vessel", restPartial.Body);
+                    AssertContains("Name, RepoUrl", restPartial.Body, "the refusal names the missing fields");
+                    AssertFalse(restPartial.Body.Contains("constraint", StringComparison.OrdinalIgnoreCase), "no raw database error: " + restPartial);
+
+                    SurfaceReply restNullBranch = await harness.RestAsync(HttpMethod.Put, path, new
+                    {
+                        Name = original.Name,
+                        RepoUrl = original.RepoUrl,
+                        DefaultBranch = (string?)null
+                    }).ConfigureAwait(false);
+                    AssertEqual(400, restNullBranch.Status, restNullBranch.ToString());
+                    AssertContains("DefaultBranch", restNullBranch.Body, "a null default branch is named");
+
+                    SurfaceReply wsPartial = await harness.WebSocketAsync("update_vessel", original.Id, new { JudgeFindingThreshold = 9 }).ConfigureAwait(false);
+                    AssertContains("\"command.error\"", wsPartial.Body, "a partial update_vessel is refused: " + wsPartial);
+                    AssertContains("\"code\":\"invalid\"", wsPartial.Body, "the refusal carries the invalid-request code: " + wsPartial);
+                    AssertContains("Name, RepoUrl", wsPartial.Body, "the refusal names the missing fields");
+
+                    SurfaceReply wsNameOnly = await harness.WebSocketAsync("update_vessel", original.Id, new { Name = "renamed-without-repo" }).ConfigureAwait(false);
+                    AssertContains("\"command.error\"", wsNameOnly.Body, wsNameOnly.ToString());
+                    AssertContains("missing RepoUrl", wsNameOnly.Body, "a body without the repository URL is named");
+
+                    Vessel? stored = await harness.Driver.Vessels.ReadAsync(original.Id).ConfigureAwait(false);
+                    AssertNotNull(stored);
+                    AssertEqual(original.Name, stored!.Name, "no refused update renamed the vessel");
+                    AssertEqual(original.RepoUrl, stored.RepoUrl, "no refused update cleared the repository URL");
+                    AssertEqual(original.DefaultBranch, stored.DefaultBranch, "no refused update changed the default branch");
+                    AssertEqual(original.JudgeFindingThreshold, stored.JudgeFindingThreshold, "no refused update changed the setting");
+
+                    // The read-modify-write the message describes works on both surfaces.
+                    SurfaceReply restWhole = await harness.RestAsync(HttpMethod.Put, path, new
+                    {
+                        Name = stored.Name,
+                        RepoUrl = stored.RepoUrl,
+                        DefaultBranch = stored.DefaultBranch,
+                        JudgeFindingThreshold = 9
+                    }).ConfigureAwait(false);
+                    AssertEqual(200, restWhole.Status, restWhole.ToString());
+                    AssertEqual(9, (await harness.Driver.Vessels.ReadAsync(original.Id).ConfigureAwait(false))!.JudgeFindingThreshold);
+                    SurfaceReply wsWhole = await harness.WebSocketAsync("update_vessel", original.Id, new
+                    {
+                        Name = stored.Name,
+                        RepoUrl = stored.RepoUrl,
+                        DefaultBranch = stored.DefaultBranch,
+                        JudgeFindingThreshold = 7
+                    }).ConfigureAwait(false);
+                    AssertContains("\"command.result\"", wsWhole.Body, wsWhole.ToString());
+                    AssertEqual(7, (await harness.Driver.Vessels.ReadAsync(original.Id).ConfigureAwait(false))!.JudgeFindingThreshold);
                 }
             });
 

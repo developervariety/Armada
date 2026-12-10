@@ -338,6 +338,13 @@ namespace Armada.Server.Routes
                     req.Http.Response.StatusCode = 400;
                     return new ApiErrorResponse { Error = ApiResultEnum.BadRequest, Message = updateAlpError };
                 }
+                string? updateMissingFields = VesselReplacementFields.MissingFieldsMessage(
+                    JsonSerializer.Deserialize<VesselReplacementFields>(updateBodyText, _jsonOptions), "PUT /api/v1/vessels/{id}");
+                if (updateMissingFields != null)
+                {
+                    req.Http.Response.StatusCode = 400;
+                    return new ApiErrorResponse { Error = ApiResultEnum.BadRequest, Message = updateMissingFields };
+                }
                 Vessel updated = JsonSerializer.Deserialize<Vessel>(updateBodyText, _jsonOptions)
                     ?? throw new InvalidOperationException("Request body could not be deserialized as Vessel.");
                 string? generatedRefusal = Armada.Core.Services.GeneratedArtifactLanding.ValidateDeclaration(updated.GeneratedArtifacts);
@@ -376,10 +383,11 @@ namespace Armada.Server.Routes
             api => api
                 .WithTag("Vessels")
                 .WithSummary("Update a vessel")
-                .WithDescription("Updates an existing vessel by ID.")
+                .WithDescription("Replaces an existing vessel by ID. The body is the whole vessel; a body without Name or RepoUrl, or with DefaultBranch null, is refused with 400 naming the missing fields.")
                 .WithParameter(OpenApiParameterMetadata.Path("id", "Vessel ID (vsl_ prefix)"))
                 .WithRequestBody(OpenApiJson.BodyFor<Vessel>("Updated vessel data", true))
                 .WithResponse(200, OpenApiJson.For<Vessel>("Updated vessel"))
+                .WithResponse(400, OpenApiResponseMetadata.BadRequest())
                 .WithResponse(404, OpenApiResponseMetadata.NotFound())
                 .WithSecurity("ApiKey"));
 

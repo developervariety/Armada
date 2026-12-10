@@ -460,6 +460,13 @@ namespace Armada.Server.WebSocket
             Vessel? existVessel = await _Database.Vessels.ReadAsync(updVesselId).ConfigureAwait(false);
             if (existVessel == null)
                 return NotFound("update_vessel", "Vessel not found");
+            // update_vessel replaces the whole vessel, so a body that names only the setting being changed is refused
+            // by name before it is read as a vessel, by the rule REST PUT applies.
+            WebSocketDataCommand<VesselReplacementFields>? updVesselFields =
+                JsonSerializer.Deserialize<WebSocketDataCommand<VesselReplacementFields>>(rawBody, _JsonOptions);
+            string? updVesselMissing = VesselReplacementFields.MissingFieldsMessage(updVesselFields?.Data, "update_vessel");
+            if (updVesselMissing != null)
+                return new { type = "command.error", action = "update_vessel", error = updVesselMissing, code = "invalid" };
             Vessel updVessel = JsonSerializer.Deserialize<WebSocketDataCommand<Vessel>>(rawBody, _JsonOptions)?.Data!;
             VesselUpdateMerge.KeepServerOwnedFields(existVessel, updVessel);
             string? updatePathError = Armada.Core.Authorization.VesselPathPolicy.ApplyUpdate(caller, existVessel, updVessel, out bool updatePathForbidden);
