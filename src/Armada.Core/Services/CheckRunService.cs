@@ -1255,6 +1255,7 @@ namespace Armada.Core.Services
 
             CommandExecutionResult execution;
             CheckExecutionContextReceipt? executionContext = null;
+            CheckRunReuseKey? reuseKey = null;
 
             try
             {
@@ -1272,6 +1273,11 @@ namespace Armada.Core.Services
                     executionCommand = StripNoRestore(run.Command);
 
                 CheckRun? satisfied = await TryCompleteFromGatePassAsync(run, profile, token).ConfigureAwait(false);
+                if (satisfied != null) return satisfied;
+
+                // A full native pass with the same tree, workflow profile and sibling commits ran this exact work.
+                reuseKey = await ComputeReuseKeyAsync(run, vessel, profile, harborSelected, siblingPins, token).ConfigureAwait(false);
+                satisfied = await TryCompleteFromReusedPassAsync(run, reuseKey, token).ConfigureAwait(false);
                 if (satisfied != null) return satisfied;
 
                 if (!harborSelected && IsIsolatedCheckoutType(run.Type))
@@ -1302,7 +1308,8 @@ namespace Armada.Core.Services
 
                     // A gate ahead of this check can publish its pass while the check waits. Read the
                     // evidence again before starting the command so that wait does not cause a duplicate run.
-                    satisfied = await TryCompleteFromGatePassAsync(run, profile, token).ConfigureAwait(false);
+                    satisfied = await TryCompleteFromGatePassAsync(run, profile, token).ConfigureAwait(false)
+                        ?? await TryCompleteFromReusedPassAsync(run, reuseKey, token).ConfigureAwait(false);
                     if (satisfied != null)
                     {
                         await CleanupIsolatedCheckoutAsync(isolatedCheckout, CancellationToken.None).ConfigureAwait(false);
@@ -1393,7 +1400,10 @@ namespace Armada.Core.Services
 
             run = await CompleteExecutionAsync(run, token).ConfigureAwait(false);
             if (execution.ExitCode == 0 && harborExecution == null)
+            {
                 await RecordExecutionContextAsync(run, executionContext, token).ConfigureAwait(false);
+                await RecordReuseKeyAsync(run, reuseKey, token).ConfigureAwait(false);
+            }
             OnCheckRunChanged?.Invoke(run);
             return run;
         }

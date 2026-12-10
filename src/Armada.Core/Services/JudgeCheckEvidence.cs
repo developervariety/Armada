@@ -95,6 +95,10 @@ namespace Armada.Core.Services
                 return "Executed: UnitTest Check `" + passing.Id + "` (" + label + ") ran its command and passed at commit `" + commit + "`, the commit under review. ";
 
             string sourceCommit = String.IsNullOrWhiteSpace(passing.SatisfiedBy.CommitHash) ? commit : passing.SatisfiedBy.CommitHash.Trim();
+            if (String.Equals(passing.SatisfiedBy.Kind, CheckRunSatisfiedBy.CheckRunReuse, StringComparison.Ordinal))
+                return "Reused: UnitTest Check `" + passing.Id + "` (" + label + ") passed at commit `" + commit + "`, the commit under review, "
+                    + "by reusing the full pass of Check `" + passing.SatisfiedBy.SourceCheckRunId + "` at commit `" + sourceCommit + "` over the same source tree `"
+                    + passing.SatisfiedBy.TreeHash + "`, workflow profile and sibling commits; this Check ran no command. ";
             return "Adopted from DoD: UnitTest Check `" + passing.Id + "` (" + label + ") passed at commit `" + commit + "`, the commit under review, "
                 + "by adopting the definition-of-done gate pass of mission `" + passing.SatisfiedBy.MissionId + "` at commit `" + sourceCommit + "`; "
                 + "this Check ran no command. ";
@@ -115,7 +119,11 @@ namespace Armada.Core.Services
                     .Append(", commit `").Append(run.CommitHash).Append('`');
                 if (run.Source == CheckRunSourceEnum.Armada && CheckRunGateRules.IsNativeSlopRun(run))
                     section.Append("; Armada native reviewed-diff classifier");
-                if (run.SatisfiedBy != null)
+                if (run.SatisfiedBy != null && String.Equals(run.SatisfiedBy.Kind, CheckRunSatisfiedBy.CheckRunReuse, StringComparison.Ordinal))
+                    section.Append("; reused the full pass of Check `").Append(run.SatisfiedBy.SourceCheckRunId)
+                        .Append("` at commit `").Append(run.SatisfiedBy.CommitHash).Append("`, same tree `").Append(run.SatisfiedBy.TreeHash)
+                        .Append("`; this Check ran no command");
+                else if (run.SatisfiedBy != null)
                     section.Append("; adopted ").Append(run.SatisfiedBy.Kind).Append(" evidence from mission `")
                         .Append(run.SatisfiedBy.MissionId).Append("`, commit `").Append(run.SatisfiedBy.CommitHash)
                         .Append("`; this Check ran no command");
