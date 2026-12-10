@@ -83,6 +83,9 @@ namespace Armada.Test.Unit.Suites.Routes
                     AssertEqual(400, restPartial.Status, "a partial PUT is a client error, not a server failure: " + restPartial);
                     AssertContains("replaces the whole vessel", restPartial.Body);
                     AssertContains("Name, RepoUrl", restPartial.Body, "the refusal names the missing fields");
+                    AssertContains("for example JudgeFindingThreshold", restPartial.Body, "the refusal's example names a vessel field: " + restPartial);
+                    AssertNotNull(typeof(Vessel).GetProperty("JudgeFindingThreshold"), "the example field the refusal names is a real vessel property");
+                    AssertFalse(restPartial.Body.Contains("MaxParallelVoyages", StringComparison.Ordinal), "the refusal names no field this vessel does not have: " + restPartial);
                     AssertFalse(restPartial.Body.Contains("constraint", StringComparison.OrdinalIgnoreCase), "no raw database error: " + restPartial);
 
                     SurfaceReply restNullBranch = await harness.RestAsync(HttpMethod.Put, path, new
@@ -98,6 +101,7 @@ namespace Armada.Test.Unit.Suites.Routes
                     AssertContains("\"command.error\"", wsPartial.Body, "a partial update_vessel is refused: " + wsPartial);
                     AssertContains("\"code\":\"invalid\"", wsPartial.Body, "the refusal carries the invalid-request code: " + wsPartial);
                     AssertContains("Name, RepoUrl", wsPartial.Body, "the refusal names the missing fields");
+                    AssertContains("for example JudgeFindingThreshold", wsPartial.Body, "the WebSocket refusal's example names a vessel field: " + wsPartial);
 
                     SurfaceReply wsNameOnly = await harness.WebSocketAsync("update_vessel", original.Id, new { Name = "renamed-without-repo" }).ConfigureAwait(false);
                     AssertContains("\"command.error\"", wsNameOnly.Body, wsNameOnly.ToString());

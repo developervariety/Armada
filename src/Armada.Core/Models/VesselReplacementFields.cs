@@ -8,7 +8,8 @@ namespace Armada.Core.Models
     /// carry. An update replaces the whole vessel, so a body that sends only the setting being changed would store a
     /// vessel without a repository URL, or under the default name. Each surface reads the same body into this class,
     /// with the serializer options it reads the <see cref="Vessel"/> with, and refuses the update when
-    /// <see cref="MissingFieldsMessage"/> names a missing field, before the vessel is read or anything is written.
+    /// <see cref="MissingFieldsMessage"/> names a missing field, before the body is read as a <see cref="Vessel"/> or
+    /// anything is written.
     /// </summary>
     public sealed class VesselReplacementFields
     {
@@ -62,7 +63,7 @@ namespace Armada.Core.Models
             List<string> missing = MissingFields(fields);
             if (missing.Count == 0) return null;
             return surface + " replaces the whole vessel, and the body is missing " + String.Join(", ", missing)
-                + ". Read the vessel (GET /api/v1/vessels/{id}), change the fields you need (for example MaxParallelVoyages),"
+                + ". Read the vessel (GET /api/v1/vessels/{id}), change the fields you need (for example JudgeFindingThreshold),"
                 + " and send the whole vessel back. Nothing was changed.";
         }
 

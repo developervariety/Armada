@@ -176,6 +176,93 @@ namespace Armada.Test.Unit.Suites.Services
             await RunEntryPointComparisonTestAsync();
             await RunVesselHoldTestsAsync();
             await RunVesselHoldEntryPointTestAsync();
+            await RunCrossTenantVesselHoldTestAsync();
+        }
+
+        private async Task RunCrossTenantVesselHoldTestAsync()
+        {
+            await RunTest("A caller from another tenant dispatching to a held vessel is told vessel_not_found and never sees the hold", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())
+                {
+                    LoggingModule logging = new LoggingModule();
+                    logging.Settings.EnableConsole = false;
+                    DispatchHold hold = new DispatchHold();
+                    AdmiralService admiral = BuildAdmiral(testDb, logging, hold, 100);
+                    ObjectiveService objectives = new ObjectiveService(testDb.Driver);
+                    AuthContext owner = McpTestCaller.Operator;
+                    AuthContext otherTenant = AuthContext.Authenticated("ten_hold_other", "usr_hold_other", false, true, "UnitTest");
+
+                    Vessel held = await testDb.Driver.Vessels.CreateAsync(new Vessel
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId,
+                        Name = "vh-xt-held",
+                        RepoUrl = "https://git.example.com/vh-xt-held.git",
+                        DefaultBranch = "main"
+                    });
+                    await TestDatabaseHelper.SeedEligibleDispatchCaptainAsync(testDb, held, "Worker", "TestEngineer", "Judge", "Linter").ConfigureAwait(false);
+                    await hold.EngageVesselAsync(held.Id, "consumer gap open", "session-hold");
+
+                    VoyageDispatchService service = new VoyageDispatchService(testDb.Driver, admiral, logging, null, objectives);
+
+                    SharedVoyageDispatchRequest Request(AuthContext caller)
+                    {
+                        return new SharedVoyageDispatchRequest
+                        {
+                            Title = "cross tenant hold",
+                            VesselId = held.Id,
+                            CodeContextMode = "off",
+                            ObjectiveAuthContext = caller,
+                            Missions = new List<MissionDescription> { new MissionDescription("only", "d") }
+                        };
+                    }
+
+                    void AssertHidden(string surface, int statusCode, string body)
+                    {
+                        AssertEqual(404, statusCode, surface + " answers 404 for another tenant's held vessel: " + body);
+                        AssertContains("vessel_not_found", body, surface + " names vessel_not_found");
+                        AssertFalse(body.Contains("hold_active", StringComparison.Ordinal), surface + " does not reveal the hold: " + body);
+                        AssertFalse(body.Contains("consumer gap open", StringComparison.Ordinal), surface + " does not reveal the hold reason: " + body);
+                        AssertFalse(body.Contains("session-hold", StringComparison.Ordinal), surface + " does not reveal the holder: " + body);
+                    }
+
+                    int voyagesBefore = (await testDb.Driver.Voyages.EnumerateAsync()).Count;
+
+                    VoyageDispatchResult? preconditions = await service.ValidatePreconditionsAsync(Request(otherTenant));
+                    AssertNotNull(preconditions, "the preconditions refuse another tenant's vessel");
+                    AssertHidden("VoyageDispatchService preconditions", preconditions!.StatusCode, JsonSerializer.Serialize(preconditions.Value));
+
+                    VoyageDispatchResult dispatched = await service.DispatchAsync(Request(otherTenant));
+                    AssertHidden("VoyageDispatchService dispatch", dispatched.StatusCode, JsonSerializer.Serialize(dispatched.Value));
+
+                    using (VoyageRouteHost voyageRest = VoyageRouteHost.Start(testDb, admiral, objectives, logging, otherTenant))
+                    {
+                        string body = JsonSerializer.Serialize(new
+                        {
+                            Title = "cross tenant hold rest",
+                            VesselId = held.Id,
+                            CodeContextMode = "off",
+                            Missions = new[] { new { Title = "only", Description = "d" } }
+                        });
+                        using (StringContent content = new StringContent(body, Encoding.UTF8, "application/json"))
+                        using (HttpResponseMessage response = await voyageRest.Client.PostAsync("api/v1/voyages", content))
+                        {
+                            AssertHidden("rest POST /api/v1/voyages", (int)response.StatusCode, await response.Content.ReadAsStringAsync());
+                        }
+                    }
+
+                    AssertEqual(voyagesBefore, (await testDb.Driver.Voyages.EnumerateAsync()).Count, "no voyage is written for another tenant's vessel");
+
+                    // The vessel's own tenant still sees the hold by name, so the refusal above is the scope, not a cleared hold.
+                    VoyageDispatchResult? ownerRefused = await service.ValidatePreconditionsAsync(Request(owner));
+                    AssertNotNull(ownerRefused, "the owning tenant is refused while the vessel is held");
+                    string ownerBody = JsonSerializer.Serialize(ownerRefused!.Value);
+                    AssertEqual(409, ownerRefused.StatusCode, "the owning tenant receives the hold conflict: " + ownerBody);
+                    AssertContains(DispatchHoldActiveException.VesselReasonCode, ownerBody, "the owning tenant sees the vessel hold code");
+                    AssertContains("consumer gap open", ownerBody, "the owning tenant sees the hold reason");
+                }
+            });
         }
 
         private async Task RunSharedHoldTestAsync()

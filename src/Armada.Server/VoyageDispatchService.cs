@@ -98,9 +98,11 @@ namespace Armada.Server
 
             // The hold refuses at submission, before anything is accepted. The MCP dispatch runs these
             // preconditions synchronously and only then accepts a background job, so a job is never
-            // accepted into a queue that the restart the hold announces would erase. The fleet-wide
-            // hold and a hold on the request's vessel refuse the same way.
-            VoyageDispatchResult? held = HoldRefusalResult(request.VesselId);
+            // accepted into a queue that the restart the hold announces would erase. Only the fleet-wide
+            // hold is checked here: it names no vessel. A hold on the request's vessel is checked once the
+            // vessel is read in the caller's scope below, so a caller who cannot see the vessel is told it
+            // was not found and never learns that it exists or why it is held.
+            VoyageDispatchResult? held = HoldRefusalResult(null);
             if (held != null) return held;
 
             try
@@ -128,6 +130,9 @@ namespace Armada.Server
                 Action = "Register the vessel via armada_add_vessel or verify the vesselId.",
                 VesselId = vesselId
             });
+
+            VoyageDispatchResult? vesselHeld = HoldRefusalResult(dispatchVessel.Id);
+            if (vesselHeld != null) return vesselHeld;
 
             VoyageDispatchResult? referenceValidation = await ValidateCallerReferencesAsync(request, token).ConfigureAwait(false);
             if (referenceValidation != null) return referenceValidation;

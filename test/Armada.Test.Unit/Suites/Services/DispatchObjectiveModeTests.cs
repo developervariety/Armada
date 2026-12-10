@@ -913,6 +913,43 @@ namespace Armada.Test.Unit.Suites.Services
                     "a voyage created without missions still reads as zero missions");
             });
 
+            await RunTest("A pipeline that skipping reduces to one unreviewed Worker still reports its skipped stage in voyage.dispatched", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    ServiceHarness harness = await ServiceHarness.CreateAsync(testDb).ConfigureAwait(false);
+                    await TestDatabaseHelper.SeedEligibleDispatchCaptainAsync(testDb, harness.Vessel, "Worker").ConfigureAwait(false);
+                    Pipeline recorded = new Pipeline("RecordedSkipSingleStage");
+                    recorded.Stages = new List<PipelineStage>
+                    {
+                        new PipelineStage(1, "Worker"),
+                        new PipelineStage(2, "Recorder")
+                    };
+                    recorded = await testDb.Driver.Pipelines.CreateAsync(recorded).ConfigureAwait(false);
+                    AssertTrue(AdmiralService.UsesPipelineStages(recorded), "the full pipeline is multi-stage");
+
+                    StageSkipRequest? skip = PipelineStageSkip.FromOperator(
+                        new List<string> { "Recorder" }, "no record needed for this change", McpTestCaller.Operator);
+                    AssertNotNull(skip, "the operator skip is built");
+                    Voyage voyage = await harness.Admiral.DispatchVoyageAsync(
+                        "recorded-skip",
+                        "Change one thing.",
+                        harness.Vessel.Id,
+                        new List<MissionDescription> { new MissionDescription("Change", "Change.") },
+                        recorded.Id,
+                        null,
+                        skip).ConfigureAwait(false);
+
+                    List<Mission> missions = await testDb.Driver.Missions.EnumerateByVoyageAsync(voyage.Id).ConfigureAwait(false);
+                    AssertEqual(1, missions.Count, "skipping the Recorder leaves the single-stage Worker dispatch");
+                    List<ArmadaEvent> dispatched = (await testDb.Driver.Events.EnumerateByTypeAsync(VoyageDispatchedEvent.EventType, 50).ConfigureAwait(false))
+                        .Where(evt => evt.VoyageId == voyage.Id).ToList();
+                    AssertEqual(1, dispatched.Count, "one voyage.dispatched event for the voyage");
+                    AssertEqual("Voyage dispatched: recorded-skip (1 mission; 1 stage skipped)", dispatched[0].Message,
+                        "the single-stage dispatch path still counts the stage the skip removed");
+                }
+            });
+
             await RunTest("Alias dispatch and a skipped whole order group chain the remaining stages across the gap", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))

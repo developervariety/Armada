@@ -288,7 +288,7 @@ namespace Armada.Core.Services
             List<SelectedPlaybook>? selectedPlaybooks,
             CancellationToken token = default)
         {
-            return await DispatchSingleStageVoyageAsync(title, description, vesselId, missionDescriptions, selectedPlaybooks, null, token).ConfigureAwait(false);
+            return await DispatchSingleStageVoyageAsync(title, description, vesselId, missionDescriptions, selectedPlaybooks, null, 0, token).ConfigureAwait(false);
         }
 
         private async Task<Voyage> DispatchSingleStageVoyageAsync(
@@ -298,6 +298,7 @@ namespace Armada.Core.Services
             List<MissionDescription> missionDescriptions,
             List<SelectedPlaybook>? selectedPlaybooks,
             string? stagePersona,
+            int skippedStageCount,
             CancellationToken token)
         {
             if (String.IsNullOrEmpty(title)) throw new ArgumentNullException(nameof(title));
@@ -371,7 +372,7 @@ namespace Armada.Core.Services
             await capacityAdmission.VerifyOwnershipAsync(token).ConfigureAwait(false);
             QueueVoyageAssignments(voyage.Id, vessel.Id, assignmentMissionIds);
 
-            await VoyageDispatchedEvent.EmitAsync(_Database, _Logging, voyage, vessel.Id, missionDescriptions.Count).ConfigureAwait(false);
+            await VoyageDispatchedEvent.EmitAsync(_Database, _Logging, voyage, vessel.Id, missionDescriptions.Count, skippedStageCount).ConfigureAwait(false);
             return voyage;
             }
             catch
@@ -444,11 +445,13 @@ namespace Armada.Core.Services
             PipelineStageSkipResult skipResult = PipelineStageSkip.Apply(resolvedPipeline, stageSkip);
             Pipeline? pipeline = skipResult.Pipeline;
 
-            // Only an absent pipeline or one unheld Worker uses the legacy flat dispatch path.
+            // Only an absent pipeline or one unheld Worker uses the legacy flat dispatch path. A pipeline that
+            // skipping reduced to that one stage still reports how many stages it skipped.
             if (!UsesPipelineStages(pipeline))
             {
                 Voyage workerVoyage = await DispatchSingleStageVoyageAsync(
-                    title, description, vesselId, missionDescriptions, selectedPlaybooks, SingleStagePersona(pipeline), token).ConfigureAwait(false);
+                    title, description, vesselId, missionDescriptions, selectedPlaybooks, SingleStagePersona(pipeline),
+                    skipResult.SkippedStages.Count, token).ConfigureAwait(false);
                 await PipelineStageSkip.EmitSkippedEventsAsync(_Database, _Logging, workerVoyage, skipResult, stageSkip, token).ConfigureAwait(false);
                 await VoyagePipelineRecord.RecordAsync(_Database, _Logging, workerVoyage, resolvedPipeline, token).ConfigureAwait(false);
                 return workerVoyage;
