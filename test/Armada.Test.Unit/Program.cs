@@ -499,6 +499,7 @@ namespace Armada.Test.Unit
             runner.AddSuite(new Suites.Battery.FullEvaluateTests());
             runner.AddSuite(new Suites.Services.ReliabilityReportTests());
             runner.AddSuite(new Suites.Services.VoyageBlockerTests());
+            runner.AddSuite(new Suites.Services.FleetActionBuiltInTests());
             runner.AddSuite(new ReworkPromptBuilderTests());
             runner.AddSuite(new PreparationClaimObservationRecorderTests());
             runner.AddSuite(new LaneStateRecorderTests());

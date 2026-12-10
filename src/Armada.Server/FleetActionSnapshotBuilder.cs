@@ -20,6 +20,33 @@ namespace Armada.Server
             return Convert.ToHexString(SHA256.HashData(input));
         }
 
+        // A run that names neither a report mode nor a source run keeps the plain fingerprint, so replays of
+        // requests saved before those inputs existed still match.
+        internal static string Fingerprint(string actionId, List<string> vesselIds, bool? reportOnly, string? followUpOfRunId)
+        {
+            if (reportOnly == null && followUpOfRunId == null) return Fingerprint(actionId, vesselIds);
+            byte[] input = JsonSerializer.SerializeToUtf8Bytes(new { ActionId = actionId, VesselIds = vesselIds, ReportOnly = reportOnly, FollowUpOfRunId = followUpOfRunId });
+            return Convert.ToHexString(SHA256.HashData(input));
+        }
+
+        // Records the report mode and the follow-up source on the snapshot, removes the report-only marker from each
+        // rendered prompt, and appends each target's source report to its prompt. The size limit is checked again.
+        internal static void ApplyReportMode(FleetActionRun run, bool reportOnly, string? followUpOfRunId, Dictionary<string, string>? reportsByVessel)
+        {
+            run.Snapshot.ReportOnly = reportOnly;
+            run.Snapshot.FollowUpOfRunId = followUpOfRunId;
+            foreach (FleetActionRunTarget target in run.Snapshot.Targets)
+            {
+                string prompt = Armada.Core.Services.FleetActionBuiltInCatalog.StripMarker(target.RenderedPrompt);
+                if (reportsByVessel != null && reportsByVessel.TryGetValue(target.VesselId, out string? report) && !String.IsNullOrWhiteSpace(report))
+                    prompt = prompt.TrimEnd() + "\n\nFindings reported for this vessel by run " + followUpOfRunId + ":\n" + report;
+                target.RenderedPrompt = prompt;
+            }
+
+            if (JsonSerializer.SerializeToUtf8Bytes(run.Snapshot).Length > 2 * 1024 * 1024)
+                throw new ArgumentException("The saved run snapshot exceeds the 2 MB limit.", nameof(run));
+        }
+
         internal static async Task<FleetActionRun> BuildAsync(
             DatabaseDriver database, IAdmiralService admiral, AuthContext actor,
             FleetAction action, string requestId, List<string> vesselIds, string fingerprint, CancellationToken token)

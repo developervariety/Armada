@@ -38,6 +38,11 @@ namespace Armada.Server
                     : status == FleetActionTargetStatusEnum.WorkProduced
                         ? "Source-producing work exists, but a current-attempt landing is not confirmed."
                         : "The saved voyage reached a known terminal state.";
+                if (run.Snapshot.ReportOnly)
+                {
+                    await MarkReportedTargetAsync(run, target.TargetId, status, reason, voyage, token).ConfigureAwait(false);
+                    continue;
+                }
                 await MarkTargetAsync(run, target.TargetId, status, reason, token).ConfigureAwait(false);
             }
         }

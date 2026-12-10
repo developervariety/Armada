@@ -18,5 +18,9 @@ namespace Armada.Core.Models
         public int Concurrency { get; set; } = 1;
         /// <summary>All selected targets and their fully resolved inputs.</summary>
         public List<FleetActionRunTarget> Targets { get; set; } = new List<FleetActionRunTarget>();
+        /// <summary>Whether each target runs as a report-only Audit mission whose report is kept on the target.</summary>
+        public bool ReportOnly { get; set; }
+        /// <summary>Report-only run whose targets with findings this follow-up run was scoped to, or null.</summary>
+        public string? FollowUpOfRunId { get; set; }
     }
 }

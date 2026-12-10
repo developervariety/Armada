@@ -19,7 +19,10 @@ namespace Armada.Server
                     Title = run.Snapshot.ActionName + " - " + target.VesselNameSnapshot,
                     Description = "Fleet action " + run.Id + " target " + target.TargetId,
                     VesselId = target.VesselId,
-                    Missions = new System.Collections.Generic.List<MissionDescription> { new MissionDescription(run.Snapshot.ActionName, target.RenderedPrompt) },
+                    Missions = new System.Collections.Generic.List<MissionDescription>
+                    {
+                        new MissionDescription(run.Snapshot.ActionName, target.RenderedPrompt) { Mode = run.Snapshot.ReportOnly ? ReportOnlyMissionMode : null }
+                    },
                     PipelineId = target.ResolvedPipelineId,
                     ObjectiveAuthContext = actor,
                     Settings = _Settings

@@ -5,6 +5,7 @@ namespace Armada.Server
     using System.Threading;
     using System.Threading.Tasks;
     using Armada.Core.Models;
+    using Armada.Core.Services;
 
     public sealed partial class FleetActionService
     {
@@ -13,7 +14,7 @@ namespace Armada.Server
         {
             AuthContext actor = await ValidateOperatorAsync(caller, token).ConfigureAwait(false);
             ValidateRunRequest(actionId, request);
-            string fingerprint = FleetActionSnapshotBuilder.Fingerprint(actionId, request.VesselIds);
+            string fingerprint = FleetActionSnapshotBuilder.Fingerprint(actionId, request.VesselIds, request.ReportOnly, null);
             FleetActionRun? replay = await _Database.FleetActionRuns.ReadByRequestIdAsync(
                 actor.TenantId!, actor.UserId!, request.RequestId, token).ConfigureAwait(false);
             if (replay != null) return RequireMatchingReplay(replay, fingerprint);
@@ -23,6 +24,7 @@ namespace Armada.Server
             if (!action.Active) throw new InvalidOperationException("The fleet action is inactive.");
             FleetActionRun run = await FleetActionSnapshotBuilder.BuildAsync(
                 _Database, _Admiral, actor, action, request.RequestId, request.VesselIds, fingerprint, token).ConfigureAwait(false);
+            FleetActionSnapshotBuilder.ApplyReportMode(run, request.ReportOnly ?? FleetActionBuiltInCatalog.IsReportOnlyTemplate(action.PromptTemplate), null, null);
             FleetActionRun saved = await _Database.FleetActionRuns.CreateOrReadAsync(run, token).ConfigureAwait(false);
             return RequireMatchingReplay(saved, fingerprint);
         }

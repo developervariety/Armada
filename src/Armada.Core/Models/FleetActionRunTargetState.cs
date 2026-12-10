@@ -26,5 +26,11 @@ namespace Armada.Core.Models
         public DateTime? CompletedUtc { get; set; }
         /// <summary>Last update time in UTC.</summary>
         public DateTime LastUpdateUtc { get; set; } = DateTime.UtcNow;
+        /// <summary>Bounded report of a report-only target, read from its mission output when the voyage ends.</summary>
+        public string? Report { get; set; }
+        /// <summary>Findings the report counted on its <c>FINDINGS: n</c> or <c>NO FINDINGS</c> line, or null when it has neither.</summary>
+        public int? FindingsCount { get; set; }
+        /// <summary>Whether the report counted at least one finding, or null when it did not say.</summary>
+        public bool? HasFindings { get; set; }
     }
 }

@@ -28,6 +28,7 @@ namespace Armada.Server.Routes
         /// <param name="authz">Route authorization.</param>
         public void Register(Webserver app, Func<HttpContextBase, Task<AuthContext>> authenticate, IAuthorizationService authz)
         {
+            RegisterBuiltIns(app, authenticate, authz);
             RegisterDefinitions(app, authenticate, authz);
             RegisterRuns(app, authenticate, authz);
         }
