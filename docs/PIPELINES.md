@@ -282,8 +282,12 @@ none apply. Version 3 also links criteria to decisions and requires decision
 coverage. Optional numeric `dependsOn` values refer to earlier missions.
 The JSON format does not select a model; normal routing supplies that choice.
 
-The final mission has kind `integration` and sets `waitForOtherMissions` to
-`true`. It uses an explicit integration barrier. The barrier records the exact
+A versioned plan with one slice contains a single `implementation` or
+`investigation` mission (`waitForOtherMissions` omitted or `false`) and adds
+no trailing integration slice or barrier. Plans with two or more slices end
+with kind `integration` (`waitForOtherMissions` set to `true`), and a lone
+`integration` slice is rejected at validation. When present, the integration
+mission uses an explicit integration barrier. The barrier records the exact
 branch roots and terminal stages before fan-out is complete. It does not add
 unrelated or later voyage missions to that set. Accepted branch membership is
 fixed; a verified rescue can replace only a branch's current terminal identity.

@@ -12118,6 +12118,28 @@
 							"raw": "{\n  \"CaptainId\": \"{{captainId}}\",\n  \"PackId\": \"csharp\",\n  \"CreateFixtureVessel\": false\n}"
 						}
 					}
+				},
+				{
+					"name": "Cancel a Battery Run",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/battery/runs/{{batteryRunId}}/cancel",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"battery",
+								"runs",
+								"{{batteryRunId}}",
+								"cancel"
+							]
+						},
+						"description": "Cancels a running battery run, stops its in-flight task, cancels its open voyage, prevents later tasks from starting, and returns 200 with the updated Interrupted run. Returns 404 when the run does not exist and 409 when it is not Running. Requires a global administrator."
+					}
 				}
 			]
 		},

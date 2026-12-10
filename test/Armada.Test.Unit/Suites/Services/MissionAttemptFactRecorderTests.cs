@@ -208,6 +208,13 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertEqual(failed.Id, page.Items[0].MissionId);
                 AssertEqual(Constants.DefaultTenantId, page.Items[0].TenantId, "the fact carries its owner scope");
             }).ConfigureAwait(false);
+
+            await RunTest("JudgeFormatRetryReasonCodesAreAllowListed", () =>
+            {
+                AssertEqual("judge_acceptance_format", MissionAttemptFactReasonCode.Normalize("judge_acceptance_format"));
+                AssertEqual("judge_finding_format", MissionAttemptFactReasonCode.Normalize("judge_finding_format"));
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
         }
     }
 }

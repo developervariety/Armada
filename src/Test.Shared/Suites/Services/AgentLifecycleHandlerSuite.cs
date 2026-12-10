@@ -1373,7 +1373,7 @@ namespace Test.Shared.Suites.Services
                     {
                         Id = "read_" + call,
                         Name = "read_file",
-                        ArgumentsJson = "{\"file_path\":\"large.txt\",\"limit\":-1}"
+                        ArgumentsJson = "{\"file_path\":\"large.txt\",\"limit\":-1,\"probe\":" + call + "}"
                     });
                 }
 

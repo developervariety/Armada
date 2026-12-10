@@ -59,7 +59,9 @@ namespace Armada.Core.Services
             "landing_merge_failed",
             "landing_refused",
             "landing_source_unavailable",
-            "dispatch_hold_active"
+            "dispatch_hold_active",
+            "judge_acceptance_format",
+            "judge_finding_format"
         };
 
         /// <summary>Returns the canonical allow-listed value, or null for an unknown value.</summary>

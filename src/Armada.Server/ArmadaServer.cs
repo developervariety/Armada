@@ -883,6 +883,7 @@ using WatsonWebserver.Core.Routing;
                 new BatteryPackCatalog(() => null),
                 new BatteryFixtureService(_Database, _Logging, Path.Combine(_Settings.DataDirectory, "battery")),
                 new BatteryTaskDispatcher(_Admiral, _Database, _Logging, (voyage, token) => _MissionOperations.CancelVoyageAsync(voyage, token)));
+            _BatteryRuns.CancelVoyage = (voyage, token) => _MissionOperations.CancelVoyageAsync(voyage, token);
 
             // WebSocket create_voyage dispatches through the same shared service as REST and MCP. The factory
             // reads the fields when a command runs, so services wired later in startup are included.
@@ -1550,6 +1551,9 @@ using WatsonWebserver.Core.Routing;
             _HarborJobCoordinator = coordinator;
             _AgentLifecycle.SetHarborHost(new Armada.Core.Harbor.HarborMissionExecutor(coordinator, _Logging));
             _HarborJobService = new Armada.Core.Services.HarborJobService(coordinator, _Database.HarborJobs, enrollments);
+            Armada.Core.Harbor.HarborRunnerLinkProbe harborLinks = new Armada.Core.Harbor.HarborRunnerLinkProbe(coordinator, registry);
+            if (_Admiral is Armada.Core.Services.AdmiralService admiralService) admiralService.HarborRunnerLinks = harborLinks;
+            _AutonomousRecovery.HarborRunnerLinks = harborLinks;
 
             if (!_Settings.Harbor.Enabled)
             {
