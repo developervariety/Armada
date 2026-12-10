@@ -127,6 +127,7 @@ namespace Armada.Core.Services
         // constructed at startup. Null when no index was built; the slimming path then
         // falls back to the full memory section. Only consulted when brief slimming is on.
         private readonly Func<ContextRetrievalService?>? _ContextRetrievalProvider;
+        private readonly DockProvisionBackoff _DockProvisionBackoff;
         private readonly MemoryVoyagePinStore _MemoryPins;
         private DefinitionOfDoneGate? _DefinitionOfDoneGate;
 
@@ -509,6 +510,7 @@ namespace Armada.Core.Services
         /// <param name="captainQuarantine">Optional captain quarantine service.</param>
         /// <param name="resourcePressureAdmission">Optional resource-pressure admission policy applied before launch.</param>
         /// <param name="contextRetrievalProvider">Optional provider of the context retrieval service.</param>
+        /// <param name="dockProvisionBackoff">Optional dock-provisioning backoff; null uses the default delays and limit.</param>
         public MissionService(
             LoggingModule logging,
             DatabaseDriver database,
@@ -519,9 +521,11 @@ namespace Armada.Core.Services
             IGitService? git = null,
             ICaptainQuarantineService? captainQuarantine = null,
             IResourcePressureAdmission? resourcePressureAdmission = null,
-            Func<ContextRetrievalService?>? contextRetrievalProvider = null)
+            Func<ContextRetrievalService?>? contextRetrievalProvider = null,
+            DockProvisionBackoff? dockProvisionBackoff = null)
         {
             _Logging = logging ?? throw new ArgumentNullException(nameof(logging));
+            _DockProvisionBackoff = dockProvisionBackoff ?? new DockProvisionBackoff();
             _Database = database ?? throw new ArgumentNullException(nameof(database));
             _Settings = settings ?? throw new ArgumentNullException(nameof(settings));
             _Git = git;
@@ -592,6 +596,13 @@ namespace Armada.Core.Services
                 {
                     _Logging.Debug(_Header + "mission " + mission.Id + " is " + mission.Status +
                         " in the database -- skipping assignment");
+                    return false;
+                }
+
+                if (_DockProvisionBackoff.IsWaiting(mission.Id, out DateTime provisionRetryAtUtc))
+                {
+                    _Logging.Debug(_Header + "mission " + mission.Id + " " + DockProvisionBackoff.LaunchFailingCode
+                        + ": next dock provisioning attempt at " + provisionRetryAtUtc.ToString("o"));
                     return false;
                 }
 
@@ -1414,6 +1425,8 @@ namespace Armada.Core.Services
                 await FailDockProvisionAsync(mission, captain, preserveSavedBranch, "dock provisioning failed", token).ConfigureAwait(false);
                 return false;
             }
+
+            _DockProvisionBackoff.Clear(mission.Id);
 
             if (dock.HostCheckout != null && !preserveSavedBranch && !String.IsNullOrWhiteSpace(mission.StartFromRef))
                 resolvedStartCommit = dock.HostCheckout.BaseCommit;
@@ -2802,9 +2815,10 @@ namespace Armada.Core.Services
         }
 
         /// <summary>
-        /// Record a dock-provision failure so a status read shows it. A repeated
-        /// <c>dock_worktree_held</c> failure is bounded: the second one fails the mission instead of
-        /// reverting to Pending forever.
+        /// Record a dock-provision failure so a status read shows it. The mission returns to Pending as
+        /// <see cref="MissionAssignmentStateEnum.LaunchFailing"/> and waits out a backoff that doubles from
+        /// 30 seconds to 5 minutes. A run of failures with the same cause reaching the limit fails the mission.
+        /// A repeated <c>dock_worktree_held</c> failure is bounded sooner: the second one fails the mission.
         /// </summary>
         private async Task FailDockProvisionAsync(
             Mission mission,
@@ -2817,6 +2831,7 @@ namespace Armada.Core.Services
             bool heldBefore = mission.FailureReason != null
                 && mission.FailureReason.StartsWith("dock_worktree_held:", StringComparison.Ordinal);
             bool bound = heldNow && heldBefore;
+            DockProvisionFailure failure = _DockProvisionBackoff.RecordFailure(mission.Id, cause);
 
             mission.AssignmentState = MissionAssignmentStateEnum.Failed;
             mission.CaptainId = null;
@@ -2839,14 +2854,29 @@ namespace Armada.Core.Services
                 mission.DockId = null;
                 mission.FailureReason = cause + " (retry bound)";
                 await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
+                _DockProvisionBackoff.Clear(mission.Id);
                 _Logging.Warn(_Header + "mission " + mission.Id + " failed: dock worktree held after a retry; " + cause);
+            }
+            else if (failure.Exhausted)
+            {
+                mission.Status = MissionStatusEnum.Failed;
+                mission.CompletedUtc = DateTime.UtcNow;
+                mission.DockId = null;
+                mission.FailureReason = DockProvisionBackoff.LaunchFailingCode + ": dock provisioning failed "
+                    + failure.IdenticalCauseFailures + " times in a row with the same cause; " + cause;
+                await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
+                _DockProvisionBackoff.Clear(mission.Id);
+                _Logging.Warn(_Header + "mission " + mission.Id + " failed: " + mission.FailureReason);
             }
             else
             {
                 mission.Status = MissionStatusEnum.Pending;
+                mission.AssignmentState = MissionAssignmentStateEnum.LaunchFailing;
                 await WriteAssignmentAsync(mission, MissionStatusEnum.Assigned, token).ConfigureAwait(false);
-                _Logging.Info(_Header + "mission " + mission.Id + " assignment state -> " + mission.AssignmentState
-                    + (heldNow ? " (dock_worktree_held)" : String.Empty));
+                _Logging.Warn(_Header + "mission " + mission.Id + " assignment state -> " + mission.AssignmentState
+                    + " (" + DockProvisionBackoff.LaunchFailingCode + (heldNow ? ", dock_worktree_held" : String.Empty)
+                    + "): failure " + failure.ConsecutiveFailures + ", next attempt in " + (int)failure.Delay.TotalSeconds
+                    + " s at " + failure.RetryAtUtc.ToString("o"));
             }
 
             await ReleaseClaimIfHeldAsync(captain.Id, mission.Id).ConfigureAwait(false);

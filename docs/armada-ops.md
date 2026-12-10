@@ -374,6 +374,15 @@ planner changed after that start commit; code inherited from the tip is not
 planner-authored. When a non-target start commit cannot be resolved, the guard
 fails the planner and says the attribution is unproven.
 
+A failed dock provision returns the mission to Pending with the assignment
+state `LaunchFailing` and the cause in its failure reason. The next attempt
+waits 30 seconds after the first failure, and the wait doubles after each
+further failure up to 5 minutes. The eighth failure in a row with the same
+cause fails the mission with a reason that starts `launch_failing:`. A
+successful provision resets the count. The backoff is held in memory, so an
+admiral restart lets the next attempt start at once. A Harbor checkout whose
+intent was stored keeps its own hold and does not use this backoff.
+
 A dock collision reports the holding worktree and detected process IDs in
 the mission failure reason. A live owner is protected from reclamation. A
 second `dock_worktree_held` failure ends the mission with `retry bound`; the

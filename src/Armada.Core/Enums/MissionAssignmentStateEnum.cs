@@ -60,6 +60,13 @@ namespace Armada.Core.Enums
 
         /// <summary>Mission is waiting for account allowance or reserved provider capacity.</summary>
         [EnumMember(Value = "WaitingForProviderUsage")]
-        WaitingForProviderUsage
+        WaitingForProviderUsage,
+
+        /// <summary>
+        /// Dock provisioning failed and the mission waits out a growing backoff before the next attempt.
+        /// Repeated failures with the same cause end in a terminal mission failure.
+        /// </summary>
+        [EnumMember(Value = "LaunchFailing")]
+        LaunchFailing
     }
 }

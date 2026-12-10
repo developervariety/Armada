@@ -443,7 +443,7 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertFalse(assigned, "a mission whose dock provisioning failed is not assigned");
                     AssertTrue(dock.RivalClaimed, "the rival claim landed while the dock was provisioning");
                     Mission? stored = await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false);
-                    AssertEqual(MissionAssignmentStateEnum.Failed, stored!.AssignmentState, "the provisioning failure is recorded");
+                    AssertEqual(MissionAssignmentStateEnum.LaunchFailing, stored!.AssignmentState, "the provisioning failure is recorded");
                     AssertNull(stored.CaptainId, "the failed mission holds no captain");
                     Captain? rivalCaptain = await testDb.Driver.Captains.ReadAsync(captain.Id).ConfigureAwait(false);
                     AssertEqual(CaptainStateEnum.Working, rivalCaptain!.State, "the captain stays Working on the other mission");
@@ -669,8 +669,12 @@ namespace Armada.Test.Unit.Suites.Services
                     ICaptainService captains = new CaptainService(logging, testDb.Driver, settings, git, heldDock);
                     int launches = 0;
                     captains.OnLaunchAgent = (_, _, _) => { launches++; return Task.FromResult(12345); };
+                    DateTime clock = DateTime.UtcNow;
+                    DockProvisionBackoff backoff = new DockProvisionBackoff(
+                        DockProvisionBackoff.DefaultInitialDelay, DockProvisionBackoff.DefaultMaximumDelay,
+                        DockProvisionBackoff.DefaultIdenticalCauseLimit, () => clock);
                     IMissionService missions = new MissionService(logging, testDb.Driver, settings, heldDock, captains,
-                        resourcePressureAdmission: TestResourcePressure.Unconstrained(settings));
+                        resourcePressureAdmission: TestResourcePressure.Unconstrained(settings), dockProvisionBackoff: backoff);
                     Vessel vessel = await testDb.Driver.Vessels.CreateAsync(new Vessel("held-dock", "https://github.com/test/repo.git")).ConfigureAwait(false);
                     Captain captain = await testDb.Driver.Captains.CreateAsync(new Captain("held-dock-captain")).ConfigureAwait(false);
                     Mission mission = await testDb.Driver.Missions.CreateAsync(new Mission("Continue", "Reproduce a persistent dock collision")
@@ -680,6 +684,8 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertEqual(MissionStatusEnum.Pending, first.Status);
                     AssertContains("/tmp/holding-dock", first.FailureReason ?? String.Empty);
                     AssertContains("pids 2147483647", first.FailureReason ?? String.Empty);
+                    AssertEqual(MissionAssignmentStateEnum.LaunchFailing, first.AssignmentState);
+                    clock = clock.AddSeconds(30);
                     AssertFalse(await missions.TryAssignAsync(first, vessel).ConfigureAwait(false));
                     Mission last = (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!;
                     AssertEqual(MissionStatusEnum.Failed, last.Status);
@@ -748,19 +754,24 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
-            await RunTest("Dispatch_DockProvisioningThrows_ShowsFailedThenRecoversOnRetry", async () =>
+            await RunTest("Dispatch_DockProvisioningThrows_ShowsLaunchFailingThenRecoversAfterTheBackoff", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())
                 {
                     LoggingModule logging = CreateLogging();
                     ArmadaSettings settings = CreateSettings();
                     StubGitService git = new StubGitService();
+                    DateTime clock = DateTime.UtcNow;
+                    DockProvisionBackoff backoff = new DockProvisionBackoff(
+                        DockProvisionBackoff.DefaultInitialDelay, DockProvisionBackoff.DefaultMaximumDelay,
+                        DockProvisionBackoff.DefaultIdenticalCauseLimit, () => clock);
 
                     IDockService realDock = new DockService(logging, testDb.Driver, settings, git);
                     ThrowOnceThenSucceedDockService faultyDock = new ThrowOnceThenSucceedDockService(realDock);
                     ICaptainService captainService = new CaptainService(logging, testDb.Driver, settings, git, faultyDock);
                     captainService.OnLaunchAgent = (_, _, _) => Task.FromResult(12345);
-                    IMissionService missionService = new MissionService(logging, testDb.Driver, settings, faultyDock, captainService, resourcePressureAdmission: TestResourcePressure.Unconstrained(settings));
+                    IMissionService missionService = new MissionService(logging, testDb.Driver, settings, faultyDock, captainService,
+                        resourcePressureAdmission: TestResourcePressure.Unconstrained(settings), dockProvisionBackoff: backoff);
                     IVoyageService voyageService = new VoyageService(logging, testDb.Driver);
                     AdmiralService admiral = new AdmiralService(logging, testDb.Driver, settings, captainService, missionService, voyageService, faultyDock);
                     admiral.OnLaunchAgent = (_, _, _) => Task.FromResult(12345);
@@ -788,8 +799,8 @@ namespace Armada.Test.Unit.Suites.Services
                     await admiral.WhenQueuedAssignmentsDrainedAsync().ConfigureAwait(false);
 
                     Mission? failed = await testDb.Driver.Missions.ReadAsync(missionId).ConfigureAwait(false);
-                    AssertEqual(MissionAssignmentStateEnum.Failed, failed!.AssignmentState,
-                        "Mission must reach AssignmentState=Failed after dock provisioning exception");
+                    AssertEqual(MissionAssignmentStateEnum.LaunchFailing, failed!.AssignmentState,
+                        "Mission must reach AssignmentState=LaunchFailing after dock provisioning exception");
                     Captain? released = await testDb.Driver.Captains.ReadAsync(captain.Id).ConfigureAwait(false);
                     AssertEqual(CaptainStateEnum.Idle, released!.State,
                         "The failed attempt must release the captain before the retry");
@@ -798,12 +809,94 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertNotNull(toRetry, "Mission must still exist after failure");
                     AssertEqual(MissionStatusEnum.Pending.ToString(), toRetry!.Status.ToString(), "Mission status must be Pending for retry");
 
+                    AssertFalse(await missionService.TryAssignAsync(toRetry!, vessel).ConfigureAwait(false),
+                        "A retry inside the 30 s backoff does not start");
+                    clock = clock.AddSeconds(30);
                     bool recovered = await missionService.TryAssignAsync(toRetry!, vessel).ConfigureAwait(false);
-                    AssertTrue(recovered, "Second TryAssignAsync call must succeed after dock recovers");
+                    AssertTrue(recovered, "The retry after the backoff succeeds once the dock recovers");
 
                     Mission? afterRetry = await testDb.Driver.Missions.ReadAsync(missionId).ConfigureAwait(false);
                     AssertNotNull(afterRetry, "Mission must still exist after recovery");
                     AssertEqual(MissionAssignmentStateEnum.Assigned.ToString(), afterRetry!.AssignmentState.ToString(), "Mission must reach AssignmentState=Assigned after successful retry");
+                }
+            });
+
+            await RunTest("DockProvisionBackoff_DoublesFrom30SecondsTo5MinutesAndTheEighthIdenticalFailureIsTerminal", () =>
+            {
+                DateTime clock = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                DockProvisionBackoff backoff = new DockProvisionBackoff(
+                    DockProvisionBackoff.DefaultInitialDelay, DockProvisionBackoff.DefaultMaximumDelay,
+                    DockProvisionBackoff.DefaultIdenticalCauseLimit, () => clock);
+                int[] expectedSeconds = new[] { 30, 60, 120, 240, 300, 300, 300, 300 };
+                for (int i = 0; i < expectedSeconds.Length; i++)
+                {
+                    DockProvisionFailure failure = backoff.RecordFailure("backoff-mission", "git worktree add failed\nfatal: details " + i);
+                    AssertEqual(expectedSeconds[i], (int)failure.Delay.TotalSeconds, "delay after failure " + (i + 1));
+                    AssertEqual(i == expectedSeconds.Length - 1, failure.Exhausted, "only the eighth identical failure is terminal");
+                    AssertTrue(backoff.IsWaiting("backoff-mission", out DateTime retryAt), "the mission waits after failure " + (i + 1));
+                    AssertEqual(clock.AddSeconds(expectedSeconds[i]), retryAt);
+                    clock = clock.AddSeconds(expectedSeconds[i]);
+                    AssertFalse(backoff.IsWaiting("backoff-mission", out DateTime _), "the attempt is due once the delay passed");
+                }
+
+                backoff.Clear("backoff-mission");
+                DockProvisionFailure first = backoff.RecordFailure("backoff-mission", "cause A");
+                DockProvisionFailure second = backoff.RecordFailure("backoff-mission", "cause B");
+                AssertEqual(30, (int)first.Delay.TotalSeconds, "a cleared mission starts at the initial delay");
+                AssertEqual(60, (int)second.Delay.TotalSeconds, "the delay keeps growing when the cause changes");
+                AssertEqual(1, second.IdenticalCauseFailures, "a new cause restarts the same-cause count");
+                AssertFalse(backoff.IsWaiting("other-mission", out DateTime _), "another mission does not wait");
+                return Task.CompletedTask;
+            });
+
+            await RunTest("TryAssign_DockKeepsFailing_WaitsOutTheBackoffAsLaunchFailingThenFailsTheMission", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())
+                {
+                    LoggingModule logging = CreateLogging();
+                    ArmadaSettings settings = CreateSettings();
+                    StubGitService git = new StubGitService();
+                    DateTime clock = DateTime.UtcNow;
+                    DockProvisionBackoff backoff = new DockProvisionBackoff(
+                        DockProvisionBackoff.DefaultInitialDelay, DockProvisionBackoff.DefaultMaximumDelay,
+                        DockProvisionBackoff.DefaultIdenticalCauseLimit, () => clock);
+                    IDockService realDock = new DockService(logging, testDb.Driver, settings, git);
+                    ThrowOnceThenSucceedDockService failingDock = new ThrowOnceThenSucceedDockService(realDock, Int32.MaxValue);
+                    ICaptainService captainService = new CaptainService(logging, testDb.Driver, settings, git, failingDock);
+                    captainService.OnLaunchAgent = (_, _, _) => Task.FromResult(12345);
+                    MissionService missionService = new MissionService(logging, testDb.Driver, settings, failingDock, captainService,
+                        resourcePressureAdmission: TestResourcePressure.Unconstrained(settings), dockProvisionBackoff: backoff);
+
+                    Vessel vessel = new Vessel("failing-dock-vessel", "https://github.com/test/repo.git");
+                    vessel.DefaultBranch = "main";
+                    vessel = await testDb.Driver.Vessels.CreateAsync(vessel).ConfigureAwait(false);
+                    Captain captain = await testDb.Driver.Captains.CreateAsync(new Captain("failing-dock-captain") { State = CaptainStateEnum.Idle }).ConfigureAwait(false);
+                    Mission mission = await testDb.Driver.Missions.CreateAsync(
+                        new Mission("Failing dock") { VesselId = vessel.Id, Status = MissionStatusEnum.Pending }).ConfigureAwait(false);
+
+                    for (int attempt = 1; attempt <= DockProvisionBackoff.DefaultIdenticalCauseLimit - 1; attempt++)
+                    {
+                        AssertFalse(await missionService.TryAssignAsync(mission, vessel).ConfigureAwait(false), "attempt " + attempt + " fails");
+                        AssertEqual(attempt, failingDock.Calls, "attempt " + attempt + " provisions once");
+                        Mission waiting = (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!;
+                        AssertEqual(MissionStatusEnum.Pending, waiting.Status, "the mission stays Pending before the limit");
+                        AssertEqual(MissionAssignmentStateEnum.LaunchFailing, waiting.AssignmentState, "the mission names the launch failure");
+                        AssertEqual(CaptainStateEnum.Idle, (await testDb.Driver.Captains.ReadAsync(captain.Id).ConfigureAwait(false))!.State, "the captain is released");
+
+                        AssertFalse(await missionService.TryAssignAsync(mission, vessel).ConfigureAwait(false), "a retry inside the backoff does not start");
+                        AssertEqual(attempt, failingDock.Calls, "a retry inside the backoff provisions nothing");
+                        backoff.IsWaiting(mission.Id, out DateTime retryAt);
+                        clock = retryAt;
+                    }
+
+                    AssertFalse(await missionService.TryAssignAsync(mission, vessel).ConfigureAwait(false), "the last attempt fails");
+                    Mission failed = (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!;
+                    AssertEqual(DockProvisionBackoff.DefaultIdenticalCauseLimit, failingDock.Calls);
+                    AssertEqual(MissionStatusEnum.Failed, failed.Status, "the eighth identical failure fails the mission");
+                    AssertEqual(MissionAssignmentStateEnum.Failed, failed.AssignmentState);
+                    AssertStartsWith(DockProvisionBackoff.LaunchFailingCode + ":", failed.FailureReason ?? "", "the terminal failure names launch_failing");
+                    AssertContains("Simulated dock provisioning failure", failed.FailureReason ?? "", "the terminal failure keeps the cause");
+                    AssertFalse(backoff.IsWaiting(mission.Id, out DateTime _), "the terminal failure clears the backoff");
                 }
             });
 
@@ -3402,19 +3495,23 @@ namespace Armada.Test.Unit.Suites.Services
         private sealed class ThrowOnceThenSucceedDockService : IDockService
         {
             private readonly IDockService _Inner;
+            private readonly int _Failures;
             private int _CallCount = 0;
 
-            public ThrowOnceThenSucceedDockService(IDockService inner)
+            public ThrowOnceThenSucceedDockService(IDockService inner, int failures = 1)
             {
                 _Inner = inner;
+                _Failures = failures;
             }
+
+            public int Calls => Volatile.Read(ref _CallCount);
 
             public Task<string?> PrepareBranchFromRefAsync(Vessel vessel, string branchName, string startFromRef, CancellationToken token = default) => Task.FromResult<string?>(null);
 
             public async Task<Dock?> ProvisionAsync(Vessel vessel, Captain captain, string branchName, string? missionId = null, bool detachedWorktree = false, CancellationToken token = default)
             {
                 int call = Interlocked.Increment(ref _CallCount);
-                if (call == 1)
+                if (call <= _Failures)
                     throw new InvalidOperationException("Simulated dock provisioning failure (first attempt)");
 
                 return await _Inner.ProvisionAsync(vessel, captain, branchName, missionId, detachedWorktree, token).ConfigureAwait(false);
