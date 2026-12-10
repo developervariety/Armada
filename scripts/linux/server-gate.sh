@@ -12,7 +12,7 @@
 # Usage:
 #   scripts/linux/server-gate.sh <ref> [--ssh-host <alias>] [--scratch-dir <path>] [--shards <n>]
 #                                [--host-lock <path>] [--lock-held] [--min-available-mb <n>] [--min-free-disk-mb <n>]
-#                                [--build-nodes <n>]
+#                                [--build-nodes <n>] [--max-load-percent <n>]
 #
 #   <ref>            Local commit to test (a branch, tag or SHA). It must be committed; the script refuses
 #                    to run while tracked files have uncommitted changes.
@@ -33,6 +33,11 @@
 #   --build-nodes    MSBuild node count for the solution build and the suite builds (-m:<n>). Default: the
 #                    SDK's own, one node per core. A lower count keeps a gate build from saturating a host
 #                    that other work shares.
+#   --max-load-percent
+#                    Wait after taking the host lock, before building, until the host's one-minute load
+#                    average is at most this percentage of its core count (100 = one runnable task per core).
+#                    Default: $ARMADA_GATE_MAX_LOAD_PERCENT, else 0, which disables the wait. The wait only
+#                    delays the gate; every suite still runs in full.
 #
 # Example:
 #   ARMADA_GATE_SSH_HOST=<server-host> ARMADA_GATE_SCRATCH_DIR=<scratch-dir> scripts/linux/server-gate.sh HEAD
@@ -44,7 +49,7 @@
 set -euo pipefail
 
 usage() {
-  sed -n '12,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '12,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 ref=""
@@ -57,6 +62,7 @@ min_available_mb="${ARMADA_GATE_MIN_AVAILABLE_MB:-8000}"
 min_free_disk_mb="${ARMADA_GATE_MIN_FREE_DISK_MB:-8000}"
 build_nodes=""
 build_nodes_given="0"
+max_load_percent="${ARMADA_GATE_MAX_LOAD_PERCENT:-0}"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -83,6 +89,9 @@ while [ "$#" -gt 0 ]; do
     --build-nodes)
       if [ "$#" -lt 2 ]; then echo "--build-nodes requires a count" >&2; exit 2; fi
       build_nodes="$2"; build_nodes_given="1"; shift 2 ;;
+    --max-load-percent)
+      if [ "$#" -lt 2 ]; then echo "--max-load-percent requires a number" >&2; exit 2; fi
+      max_load_percent="$2"; shift 2 ;;
     -h|--help)
       usage; exit 0 ;;
     -*)
@@ -115,6 +124,10 @@ case "$host_lock" in
 esac
 if ! [[ "$min_available_mb" =~ ^[0-9]+$ ]]; then
   echo "Minimum available memory must be a whole number of MB, got '$min_available_mb'." >&2; exit 2
+fi
+
+if ! [[ "$max_load_percent" =~ ^[0-9]{1,5}$ ]]; then
+  echo "Maximum load must be a whole-number percentage of the core count, got '$max_load_percent'." >&2; exit 2
 fi
 
 if ! [[ "$min_free_disk_mb" =~ ^[1-9][0-9]{0,8}$ ]]; then
@@ -201,7 +214,7 @@ ssh "$ssh_host" "mkdir -p $quoted_scratch && { [ -d $quoted_scratch/repo.git ] |
 # Push the commit under a gate-only ref, so no branch on the host moves.
 git push -q "${ssh_host}:${scratch_dir}/repo.git" "${sha}:${gate_ref}"
 
-remote_args="$(printf '%q ' "$scratch_dir" "$sha" "$shards" "$host_lock" "$lock_held" "$min_available_mb" "$ref" "$min_free_disk_mb" "$disk_admission_script" "$build_nodes" "$host_lock_type_script")"
+remote_args="$(printf '%q ' "$scratch_dir" "$sha" "$shards" "$host_lock" "$lock_held" "$min_available_mb" "$ref" "$min_free_disk_mb" "$disk_admission_script" "$build_nodes" "$host_lock_type_script" "$max_load_percent")"
 
 set +e
 ssh "$ssh_host" "bash -s -- $remote_args" <<'REMOTE'
@@ -218,6 +231,7 @@ min_free_disk_mb="$8"
 disk_admission_script="$9"
 build_nodes="${10}"
 host_lock_type_script="${11}"
+max_load_percent="${12}"
 declare -a build_node_args=()
 if [ -n "$build_nodes" ]; then build_node_args=("-m:$build_nodes"); fi
 repo="$scratch/repo.git"
@@ -401,6 +415,29 @@ if [ "$min_available_mb" -gt 0 ] && [ -r /proc/meminfo ]; then
     waited=$(( waited + 15 ))
   done
   echo "Memory: ${available_mb} MB available (minimum ${min_available_mb} MB)"
+fi
+
+# Load admission: a gate that starts on a saturated host runs every suite slower and can time out. The
+# wait only delays the start; it never skips or shortens a suite.
+max_load_percent=$(( 10#$max_load_percent ))
+if [ "$max_load_percent" -gt 0 ] && [ -r /proc/loadavg ]; then
+  cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+  if ! [[ "$cores" =~ ^[1-9][0-9]*$ ]]; then cores=1; fi
+  limit_hundredths=$(( max_load_percent * cores ))
+  waited=0
+  while :; do
+    load_hundredths=$(awk '{ printf "%d", $1 * 100 }' /proc/loadavg 2>/dev/null)
+    if ! [[ "$load_hundredths" =~ ^[0-9]+$ ]]; then
+      echo "Load: cannot read /proc/loadavg; admission skipped"; break
+    fi
+    if [ "$load_hundredths" -le "$limit_hundredths" ]; then break; fi
+    if [ $(( waited % 300 )) -eq 0 ]; then
+      echo "Load: $(( load_hundredths / 100 )).$(printf '%02d' $(( load_hundredths % 100 ))) on ${cores} cores, waiting for at most ${max_load_percent}% (${waited}s)"
+    fi
+    sleep 15
+    waited=$(( waited + 15 ))
+  done
+  echo "Load: $(( load_hundredths / 100 )).$(printf '%02d' $(( load_hundredths % 100 ))) on ${cores} cores (maximum ${max_load_percent}%)"
 fi
 
 if command -v flock >/dev/null 2>&1; then

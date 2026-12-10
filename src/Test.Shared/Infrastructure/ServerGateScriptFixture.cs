@@ -42,6 +42,73 @@ namespace Test.Shared.Infrastructure
             await VerifyRunTestsBuildAsync(repositoryRoot, new[] { "--build-nodes", "4", "unit" }, "dotnet build test/Armada.Test.Unit/Test.Unit.csproj --framework net10.0 -m:4\n").ConfigureAwait(false);
         }
 
+        internal static async Task VerifyLoadAdmissionArgumentAsync(string repositoryRoot)
+        {
+            if (OperatingSystem.IsWindows()) return;
+            foreach (string value in new[] { "-1", "x", "50%", "1.5", "", "123456" })
+            {
+                string root = Path.Combine(Path.GetTempPath(), "gate-load-refusal-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    string label = "--max-load-percent '" + value + "'";
+                    ScriptResult result = await RunStubbedGateAsync(repositoryRoot, root,
+                        new[] { "HEAD", "--ssh-host", "fixture", "--scratch-dir", "/scratch", "--max-load-percent", value }).ConfigureAwait(false);
+                    AssertEqual(2, result.ExitCode, "a bad load limit is a usage error: " + label + "\n" + result.Text);
+                    AssertTrue(result.Text.Contains("Maximum load must be a whole-number percentage", StringComparison.Ordinal), "the refusal names the load limit: " + label + "\n" + result.Text);
+                    AssertEqual("", result.Recorded, "no git, ssh or dotnet call before the refusal: " + label);
+                }
+                finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+            }
+        }
+
+        private static async Task<ScriptResult> RunStubbedGateAsync(string repositoryRoot, string root, string[] arguments)
+        {
+            string bin = Path.Combine(root, "bin");
+            string checkout = Path.Combine(root, "checkout");
+            string calls = Path.Combine(root, "calls");
+            string script = Path.Combine(checkout, "scripts", "linux", "server-gate.sh");
+            Directory.CreateDirectory(bin);
+            Directory.CreateDirectory(Path.GetDirectoryName(script)!);
+            File.Copy(Path.Combine(repositoryRoot, "scripts", "linux", "server-gate.sh"), script);
+            foreach (string tool in new[] { "git", "ssh", "dotnet" })
+                WriteExecutable(bin, tool, "#!/bin/bash\nprintf '" + tool + " %s\\n' \"$*\" >> \"$FIXTURE_CALLS\"\nexit 1");
+            ProcessStartInfo start = new ProcessStartInfo("/bin/bash") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, WorkingDirectory = checkout };
+            start.ArgumentList.Add(script);
+            foreach (string arg in arguments) start.ArgumentList.Add(arg);
+            foreach (string name in new[] { "ARMADA_GATE_SSH_HOST", "ARMADA_GATE_SCRATCH_DIR", "ARMADA_GATE_MAX_LOAD_PERCENT" })
+                start.Environment.Remove(name);
+            start.Environment["HOME"] = root;
+            start.Environment["PATH"] = bin + ":/usr/bin:/bin";
+            start.Environment["FIXTURE_CALLS"] = calls;
+            using (Process process = Process.Start(start) ?? throw new InvalidOperationException("script did not start"))
+            {
+                Task<string> output = process.StandardOutput.ReadToEndAsync();
+                Task<string> errors = process.StandardError.ReadToEndAsync();
+                Task wait = process.WaitForExitAsync();
+                if (await Task.WhenAny(wait, Task.Delay(15000)).ConfigureAwait(false) != wait)
+                {
+                    process.Kill(entireProcessTree: true);
+                    throw new InvalidOperationException("server-gate.sh exceeded 15 seconds");
+                }
+                await wait.ConfigureAwait(false);
+                return new ScriptResult
+                {
+                    ExitCode = process.ExitCode,
+                    Text = await output.ConfigureAwait(false) + await errors.ConfigureAwait(false),
+                    Recorded = File.Exists(calls) ? File.ReadAllText(calls) : ""
+                };
+            }
+        }
+
+        private sealed class ScriptResult
+        {
+            public int ExitCode { get; set; } = -1;
+
+            public string Text { get; set; } = "";
+
+            public string Recorded { get; set; } = "";
+        }
+
         private static async Task VerifyRefusedNodesAsync(string repositoryRoot, string relativeScript, string[] arguments)
         {
             string root = Path.Combine(Path.GetTempPath(), "gate-nodes-refusal-" + Guid.NewGuid().ToString("N"));
