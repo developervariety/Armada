@@ -200,6 +200,9 @@ namespace Armada.Server
 
             if (evidence.Kind == IncidentEvidenceKind.Superseded)
             {
+                if (settings.AutoClose && incident.Status != IncidentStatusEnum.Closed && incident.AutoCloseHeld)
+                    return await RecordHeldCloseEvidenceAsync(auth, incident, evidence.Note, token).ConfigureAwait(false);
+
                 if (settings.AutoClose && incident.Status != IncidentStatusEnum.Closed)
                     return await UpdateIncidentAsync(auth, incident, IncidentStatusEnum.Closed, incident.Severity, evidence.Note, "incident.lifecycle_superseded", token).ConfigureAwait(false);
 
@@ -218,6 +221,13 @@ namespace Armada.Server
             {
                 if (incident.Status == IncidentStatusEnum.Open)
                     return await UpdateIncidentAsync(auth, incident, IncidentStatusEnum.Mitigated, incident.Severity, evidence.Note, "incident.lifecycle_mitigated", token).ConfigureAwait(false);
+
+                // An operator hold keeps the incident open across sweeps; the evidence is still recorded once.
+                if ((incident.Status == IncidentStatusEnum.Mitigated || incident.Status == IncidentStatusEnum.Monitoring)
+                    && incident.AutoCloseHeld)
+                {
+                    return await RecordHeldCloseEvidenceAsync(auth, incident, evidence.Note, token).ConfigureAwait(false);
+                }
 
                 if ((incident.Status == IncidentStatusEnum.Mitigated || incident.Status == IncidentStatusEnum.Monitoring)
                     && settings.AutoClose
@@ -516,6 +526,17 @@ namespace Armada.Server
 
             await EmitEventAsync(eventType, "Incident " + updated.Id + " moved to " + status + ".", updated, note, token).ConfigureAwait(false);
             return true;
+        }
+
+        /// <summary>
+        /// Record close-qualifying evidence on an incident an operator holds open. The incident keeps its status; a
+        /// note already recorded is not written again, so a held incident is not rewritten every sweep.
+        /// </summary>
+        private async Task<bool> RecordHeldCloseEvidenceAsync(AuthContext auth, Incident incident, string evidenceNote, CancellationToken token)
+        {
+            string note = "Auto-close held by operator; evidence recorded: " + evidenceNote;
+            if (ContainsNote(incident.RecoveryNotes, note)) return false;
+            return await AppendNoteAsync(auth, incident, note, "incident.lifecycle_close_held", token).ConfigureAwait(false);
         }
 
         private async Task<bool> AppendNoteAsync(

@@ -57,6 +57,12 @@ namespace Armada.Core.Database.Postgresql
             new Dictionary<string, StoredTimestampEnum>
             {
                 { "dispatch_holds.set_utc", StoredTimestampEnum.TimestampWithZone },
+                { "mission_notes.created_utc", StoredTimestampEnum.TimestampWithZone },
+                { "mission_notes.last_update_utc", StoredTimestampEnum.TimestampWithZone },
+                { "escalation_rule_cooldowns.last_fired_utc", StoredTimestampEnum.TimestampWithZone },
+                { "mission_launch_intents.process_started_utc", StoredTimestampEnum.TimestampWithZone },
+                { "mission_launch_intents.created_utc", StoredTimestampEnum.TimestampWithZone },
+                { "mission_launch_intents.completed_utc", StoredTimestampEnum.TimestampWithZone },
                 { "battery_runs.started_utc", StoredTimestampEnum.TimestampWithZone },
                 { "battery_runs.completed_utc", StoredTimestampEnum.TimestampWithZone },
                 { "research_replays.created_utc", StoredTimestampEnum.Timestamp },

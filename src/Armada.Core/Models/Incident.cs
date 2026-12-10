@@ -174,6 +174,27 @@ namespace Armada.Core.Models
         public DateTime? LastOperatorStatusUtc { get; set; } = null;
 
         /// <summary>
+        /// True while an operator holds the incident open: the lifecycle sweep keeps recording evidence notes but
+        /// does not close it automatically. Clearing the hold restores the quiet-period and recovery-boundary close.
+        /// </summary>
+        public bool AutoCloseHeld { get; set; } = false;
+
+        /// <summary>
+        /// The reason the operator gave for the auto-close hold; null when not held.
+        /// </summary>
+        public string? AutoCloseHoldReason { get; set; } = null;
+
+        /// <summary>
+        /// When the auto-close hold was set; null when not held.
+        /// </summary>
+        public DateTime? AutoCloseHeldUtc { get; set; } = null;
+
+        /// <summary>
+        /// The user who set the auto-close hold; null when not held.
+        /// </summary>
+        public string? AutoCloseHeldBy { get; set; } = null;
+
+        /// <summary>
         /// Optional recovery notes.
         /// </summary>
         public string? RecoveryNotes { get; set; } = null;

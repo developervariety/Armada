@@ -1260,7 +1260,11 @@ $convert$;"),
                     @"ALTER TABLE vessels ADD COLUMN judge_finding_threshold INTEGER NOT NULL DEFAULT 5;"),
                 new SchemaMigration(153, "Persist per-mission automatic-work permission", MissionAutomaticWorkPermissionSchema.PostgresqlStatements),
                 new SchemaMigration(154, "Persist verified landing fact metadata", MissionLandedFactSchema.PostgresqlStatements),
-                new SchemaMigration(155, "Persist trusted profile resource admission", WorkflowProfileAdmissionPersistence.PostgresqlStatements)
+                new SchemaMigration(155, "Persist trusted profile resource admission", WorkflowProfileAdmissionPersistence.PostgresqlStatements),
+                new SchemaMigration(156, "Persist typed mission notes", MissionNoteSchema.PostgresqlStatements),
+                new SchemaMigration(157, "Persist escalation rule cooldowns", EscalationRuleCooldownSchema.PostgresqlStatements),
+                new SchemaMigration(158, "Persist durable mission launch intents", MissionLaunchIntentSchema.PostgresqlStatements),
+                new SchemaMigration(159, "Persist per-incident auto-close holds", IncidentAutoCloseHoldSchema.PostgresqlStatements)
             };
         }
 

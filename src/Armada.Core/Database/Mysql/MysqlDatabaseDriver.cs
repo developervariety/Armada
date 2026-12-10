@@ -766,7 +766,11 @@ namespace Armada.Core.Database.Mysql
                     @"ALTER TABLE vessels ADD COLUMN judge_finding_threshold INTEGER NOT NULL DEFAULT 5;"),
                 new SchemaMigration(141, "Persist per-mission automatic-work permission", MissionAutomaticWorkPermissionSchema.MysqlStatements),
                 new SchemaMigration(154, "Persist verified landing fact metadata", MissionLandedFactSchema.MysqlStatements),
-                new SchemaMigration(155, "Persist trusted profile resource admission", WorkflowProfileAdmissionPersistence.MysqlStatements)
+                new SchemaMigration(155, "Persist trusted profile resource admission", WorkflowProfileAdmissionPersistence.MysqlStatements),
+                new SchemaMigration(156, "Persist typed mission notes", MissionNoteSchema.MysqlStatements),
+                new SchemaMigration(157, "Persist escalation rule cooldowns", EscalationRuleCooldownSchema.MysqlStatements),
+                new SchemaMigration(158, "Persist durable mission launch intents", MissionLaunchIntentSchema.MysqlStatements),
+                new SchemaMigration(159, "Persist per-incident auto-close holds", IncidentAutoCloseHoldSchema.MysqlStatements)
             };
         }
 

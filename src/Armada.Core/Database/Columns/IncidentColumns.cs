@@ -22,6 +22,15 @@ namespace Armada.Core.Database
             string? userId = row.NullableText("user_id");
             Incident incident = IncidentSnapshotCodec.Deserialize(row.Text("payload"), tenantId, userId, row.Utc("last_update_utc"))
                 ?? throw new System.InvalidOperationException("Stored incident " + row.Text("id") + " holds no incident payload.");
+            // The hold columns are authoritative; a payload written before they existed reads as not held.
+            if (row.Has("auto_close_held"))
+            {
+                incident.AutoCloseHeld = row.NullableBool("auto_close_held") ?? false;
+                incident.AutoCloseHoldReason = row.NullableText("auto_close_hold_reason");
+                incident.AutoCloseHeldUtc = row.NullableUtc("auto_close_held_utc");
+                incident.AutoCloseHeldBy = row.NullableText("auto_close_held_by");
+            }
+
             return new IncidentProjection
             {
                 Incident = incident,
@@ -59,6 +68,10 @@ namespace Armada.Core.Database
                 .Text("root_cause", incident.RootCause)
                 .Text("recovery_notes", incident.RecoveryNotes)
                 .Text("postmortem", incident.Postmortem)
+                .Bool("auto_close_held", incident.AutoCloseHeld)
+                .Text("auto_close_hold_reason", incident.AutoCloseHoldReason)
+                .Utc("auto_close_held_utc", incident.AutoCloseHeldUtc)
+                .Text("auto_close_held_by", incident.AutoCloseHeldBy)
                 .Utc("detected_utc", incident.DetectedUtc)
                 .Utc("last_update_utc", incident.LastUpdateUtc)
                 .Text("snapshot_id", projection.SnapshotId)

@@ -29,6 +29,7 @@ namespace Armada.Core.Database
             {
                 "id", "tenant_id", "user_id", "status", "severity", "title", "summary", "environment_id", "environment_name", "check_run_id",
                 "deployment_id", "release_id", "vessel_id", "mission_id", "voyage_id", "impact", "root_cause", "recovery_notes", "postmortem",
+                "auto_close_held", "auto_close_hold_reason", "auto_close_held_utc", "auto_close_held_by",
                 "detected_utc", "last_update_utc", "snapshot_id", "payload"
             },
             Array.Empty<string>(),

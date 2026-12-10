@@ -218,6 +218,98 @@ namespace Armada.Core.Services
             return UpdateCoreAsync(auth, observed.Id, request, true, observed.LastUpdateUtc, token);
         }
 
+        /// <summary>
+        /// Longest auto-close hold reason kept; a longer reason is cut to this length.
+        /// </summary>
+        public const int MaxAutoCloseHoldReasonLength = 2000;
+
+        /// <summary>
+        /// Hold one incident open against automatic closure. The lifecycle sweep keeps recording failing and passing
+        /// evidence as notes on a held incident but does not close it, whatever the global auto-close setting. The
+        /// global incident lifecycle settings are not changed. A closed or rolled-back incident cannot be held.
+        /// </summary>
+        /// <param name="auth">Caller; the incident is read in the caller's scope.</param>
+        /// <param name="id">Incident id.</param>
+        /// <param name="reason">Why the incident is held; required.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>The held incident.</returns>
+        /// <exception cref="InvalidOperationException">The incident is not found or is terminal.</exception>
+        public async Task<Incident> HoldAutoCloseAsync(AuthContext auth, string id, string reason, CancellationToken token = default)
+        {
+            if (auth == null) throw new ArgumentNullException(nameof(auth));
+            if (String.IsNullOrWhiteSpace(id)) throw new ArgumentNullException(nameof(id));
+            string? normalized = Normalize(reason);
+            if (normalized == null) throw new ArgumentException("An auto-close hold needs a reason.", nameof(reason));
+            if (normalized.Length > MaxAutoCloseHoldReasonLength) normalized = normalized.Substring(0, MaxAutoCloseHoldReasonLength);
+
+            SemaphoreSlim writeLock = _WriteLocks.GetValue(_Database, _ => new SemaphoreSlim(1, 1));
+            await writeLock.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                Incident incident = await ReadAsync(auth, id, token).ConfigureAwait(false)
+                    ?? throw new InvalidOperationException("Incident not found.");
+                if (IsTerminal(incident.Status))
+                    throw new InvalidOperationException("incident_hold_terminal: incident " + incident.Id + " is " + incident.Status + " and cannot be held open.");
+
+                incident.AutoCloseHeld = true;
+                incident.AutoCloseHoldReason = normalized;
+                incident.AutoCloseHeldUtc = DateTime.UtcNow;
+                incident.AutoCloseHeldBy = auth.UserId;
+                StampUpdate(incident);
+                await WriteSnapshotAsync(auth, incident, token).ConfigureAwait(false);
+                OnIncidentChanged?.Invoke(incident);
+                return incident;
+            }
+            finally
+            {
+                writeLock.Release();
+            }
+        }
+
+        /// <summary>
+        /// Clear an incident's auto-close hold. The next lifecycle sweep applies the normal quiet-period close again,
+        /// including the rule that recovery evidence must be newer than the last operator status decision. Clearing an
+        /// incident that is not held returns it unchanged.
+        /// </summary>
+        /// <param name="auth">Caller; the incident is read in the caller's scope.</param>
+        /// <param name="id">Incident id.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>The incident without a hold.</returns>
+        /// <exception cref="InvalidOperationException">The incident is not found.</exception>
+        public async Task<Incident> ClearAutoCloseHoldAsync(AuthContext auth, string id, CancellationToken token = default)
+        {
+            if (auth == null) throw new ArgumentNullException(nameof(auth));
+            if (String.IsNullOrWhiteSpace(id)) throw new ArgumentNullException(nameof(id));
+
+            SemaphoreSlim writeLock = _WriteLocks.GetValue(_Database, _ => new SemaphoreSlim(1, 1));
+            await writeLock.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                Incident incident = await ReadAsync(auth, id, token).ConfigureAwait(false)
+                    ?? throw new InvalidOperationException("Incident not found.");
+                if (!incident.AutoCloseHeld) return incident;
+
+                incident.AutoCloseHeld = false;
+                incident.AutoCloseHoldReason = null;
+                incident.AutoCloseHeldUtc = null;
+                incident.AutoCloseHeldBy = null;
+                StampUpdate(incident);
+                await WriteSnapshotAsync(auth, incident, token).ConfigureAwait(false);
+                OnIncidentChanged?.Invoke(incident);
+                return incident;
+            }
+            finally
+            {
+                writeLock.Release();
+            }
+        }
+
+        private static void StampUpdate(Incident incident)
+        {
+            DateTime now = DateTime.UtcNow;
+            incident.LastUpdateUtc = now > incident.LastUpdateUtc ? now : incident.LastUpdateUtc.AddTicks(1);
+        }
+
         private async Task<Incident?> UpdateCoreAsync(AuthContext auth, string id, IncidentUpsertRequest request, bool automatic, DateTime? expectedUpdateUtc, CancellationToken token)
         {
             SemaphoreSlim writeLock = _WriteLocks.GetValue(_Database, _ => new SemaphoreSlim(1, 1));
@@ -252,10 +344,11 @@ namespace Armada.Core.Services
             // A recovery action or an elapsed quiet period does not determine the failure's cause.
             // Hold the terminal transition, while retaining any new recovery evidence in the update.
             // Never replace the prior cause with invalid close text or stamp a closure that did not occur.
+            // An operator's per-incident hold keeps an automatic close from landing even when a caller asks for one.
             bool automaticCloseHeld = automatic && request.Status == IncidentStatusEnum.Closed
-                && IncidentRootCauseRule.Evaluate(
+                && (incident.AutoCloseHeld || IncidentRootCauseRule.Evaluate(
                     request.RootCause != null ? Normalize(request.RootCause) : incident.RootCause,
-                    incident.OpenedReason) != null;
+                    incident.OpenedReason) != null);
             string? beforeHeldClose = automaticCloseHeld ? IncidentSnapshotCodec.Serialize(incident) : null;
 
             incident.Title = Normalize(request.Title) ?? incident.Title;
