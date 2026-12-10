@@ -48,7 +48,7 @@ type SortField = MissionSortField;
 
 export default function Missions() {
   const navigate = useNavigate();
-  const { t } = useLocale();
+  const { t, formatRelativeTime, formatDateTime } = useLocale();
   const [missions, setMissions] = useState<MissionSummary[]>([]);
   const [vessels, setVessels] = useState<Vessel[]>([]);
   const [captains, setCaptains] = useState<Captain[]>([]);
@@ -435,6 +435,11 @@ export default function Missions() {
                   <th>{t('Captain')}</th>
                   <th>{t('Voyage')}</th>
                   <th>{t('Branch')}</th>
+                  <th className="sortable" onClick={() => handleSort('createdUtc')} title={t('When the mission was created. Hover a cell for the exact time. Click to sort.')}>
+                    {t('Created')}{sortIcon('createdUtc')}
+                  </th>
+                  <th title={t('When a captain started the mission. Shows - until it starts. Hover a cell for the exact time.')}>{t('Started')}</th>
+                  <th title={t('When the mission finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.')}>{t('Completed')}</th>
                   <th className="text-right">{t('Actions')}</th>
                 </tr>
                 <tr className="column-filter-row">
@@ -447,6 +452,9 @@ export default function Missions() {
                   <td></td>
                   <td></td>
                   <td><input type="text" className="col-filter" value={colFilters.branch} onChange={e => setColumnFilter('branch', e.target.value)} placeholder={t('Search...')} /></td>
+                  <td></td>
+                  <td></td>
+                  <td></td>
                   <td></td>
                 </tr>
               </thead>
@@ -493,6 +501,13 @@ export default function Missions() {
                           <CopyButton text={m.branchName} onClick={e => e.stopPropagation()} title="Copy branch" />
                         </span>
                       ) : '-'}
+                    </td>
+                    <td className="text-dim" style={{ whiteSpace: 'nowrap' }} title={formatDateTime(m.createdUtc)}>{formatRelativeTime(m.createdUtc)}</td>
+                    <td className="text-dim" style={{ whiteSpace: 'nowrap' }} title={m.startedUtc ? formatDateTime(m.startedUtc) : ''}>
+                      {m.startedUtc ? formatRelativeTime(m.startedUtc) : '-'}
+                    </td>
+                    <td className="text-dim" style={{ whiteSpace: 'nowrap' }} title={m.completedUtc ? formatDateTime(m.completedUtc) : ''}>
+                      {m.completedUtc ? formatRelativeTime(m.completedUtc) : '-'}
                     </td>
                     <td className="text-right" onClick={e => e.stopPropagation()}>
                       <ActionMenu id={`mission-${m.id}`} items={[

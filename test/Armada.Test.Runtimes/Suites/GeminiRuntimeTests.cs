@@ -176,6 +176,46 @@ namespace Armada.Test.Runtimes.Suites
                     Directory.Delete(directory, true);
                 }
             });
+
+            if (OperatingSystem.IsWindows())
+            {
+                SkipTest("ProcessFinalReply_RemovesLeakedReasoning", "the provider stub is a POSIX shell script");
+            }
+            else await RunTest("ProcessFinalReply_RemovesLeakedReasoning", async () =>
+            {
+                string directory = Path.Combine(Path.GetTempPath(), "armada-gemini-reasoning-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(directory);
+                string finalPath = Path.Combine(directory, "final.txt");
+                try
+                {
+                    string executable = FinalReplyProcessTestHelper.CreateExecutable(directory, new[]
+                    {
+                        "{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"<think>\\nplan the edit\\n</think>\\n\\nDone.\\n[ARMADA:RESULT] COMPLETE\"}",
+                        "{\"type\":\"result\",\"status\":\"success\"}"
+                    }, 0);
+                    InspectableGeminiRuntime runtime = CreateRuntime();
+                    runtime.ExecutablePath = executable;
+
+                    int? exitCode = await FinalReplyProcessTestHelper.StartAndWaitAsync(runtime, directory, finalPath).ConfigureAwait(false);
+                    AssertEqual((int?)0, exitCode, "A successful Gemini result exits successfully.");
+                    AssertEqual("Done.\n[ARMADA:RESULT] COMPLETE", File.ReadAllText(finalPath), "The think block an open model leaked is not part of the final reply.");
+
+                    File.Delete(finalPath);
+                    string onlyReasoning = FinalReplyProcessTestHelper.CreateExecutable(directory, new[]
+                    {
+                        "{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"<think>\\nstill thinking when the output was cut\"}",
+                        "{\"type\":\"result\",\"status\":\"success\"}"
+                    }, 0);
+                    runtime.ExecutablePath = onlyReasoning;
+                    exitCode = await FinalReplyProcessTestHelper.StartAndWaitAsync(runtime, directory, finalPath).ConfigureAwait(false);
+                    AssertEqual((int?)0, exitCode, "The stub exits successfully.");
+                    AssertFalse(File.Exists(finalPath), "A reply that is only reasoning writes no final message.");
+                }
+                finally
+                {
+                    Directory.Delete(directory, true);
+                }
+            });
         }
     }
 }

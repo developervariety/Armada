@@ -217,6 +217,18 @@ or reset autonomous recovery budgets. See
 A failed stage whose voyage ended `Failed` can also be restarted by an operator
 (`restart_mission`): the restart reopens the voyage and runs the later stages
 that were cancelled behind it again, whatever the failure class.
+Operator restart has no budget and no counter. It does not read or write the
+mission's `RecoveryAttempts` or `LastRecoveryActionUtc`, and
+`MaxMissionRecoveryAttempts` limits autonomous recovery only. An unchanged
+recovery counter therefore neither proves nor disproves a restart, and no
+setting limits how often an operator restarts a mission. Each restart records
+this audit trail:
+
+- a `mission.restarted` event and a progress signal on the mission;
+- a `voyage.reopened` event when the restart reopens a terminal voyage;
+- a `Restarted` attempt fact on the mission;
+- for a rejected Judge stage, its earlier output, kept as preserved run output
+  with the reason code `operator_restart`.
 
 A `PostTestStep` failure keeps the rescue. Every test passed and only a step
 after the tests failed, on the gate's run and on its one retry (see

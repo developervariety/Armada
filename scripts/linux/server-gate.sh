@@ -143,6 +143,26 @@ check_disk_admission "$1" "$2"
 DISK_ADMISSION
 )
 
+# The host lock is a directory made by mkdir with an owner file inside. Any other object at the lock path (a
+# regular file, a symbolic link, a socket) is not a lock this protocol can take, release or prove stale, and
+# mkdir can never succeed over it, so a gate would wait forever. It is refused with its type named and is never
+# removed: its creator is unknown and the object is the evidence. Sent as a trusted script body to the
+# preflight and to the gate session, so the check has one owner.
+host_lock_type_script=$(cat <<'HOST_LOCK_TYPE'
+check_host_lock_type() {
+  local lock="$1" kind
+  if [ -L "$lock" ]; then kind="symbolic link"
+  elif [ ! -e "$lock" ] || [ -d "$lock" ]; then return 0
+  elif [ -f "$lock" ]; then kind="regular file"
+  else kind="non-directory object"
+  fi
+  echo "RESULT: FAIL (host lock: $lock is a $kind, not a lock directory; it is left in place for inspection: $(ls -ldi "$lock" 2>/dev/null))"
+  return 1
+}
+check_host_lock_type "$1"
+HOST_LOCK_TYPE
+)
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
@@ -171,13 +191,17 @@ echo "Host: $ssh_host  Scratch: $scratch_dir"
 preflight_args="$(printf '%q ' "$disk_admission_script" -- "$scratch_dir" "$min_free_disk_mb")"
 ssh "$ssh_host" "bash -c $preflight_args"
 
+# Refuse a host lock path that holds anything but a lock directory before anything is created or pushed.
+lock_type_args="$(printf '%q ' "$host_lock_type_script" -- "$host_lock")"
+ssh "$ssh_host" "bash -c $lock_type_args"
+
 # Create the scratch bare repository when absent. Nothing else on the host is created or changed.
 ssh "$ssh_host" "mkdir -p $quoted_scratch && { [ -d $quoted_scratch/repo.git ] || git init -q --bare $quoted_scratch/repo.git; }"
 
 # Push the commit under a gate-only ref, so no branch on the host moves.
 git push -q "${ssh_host}:${scratch_dir}/repo.git" "${sha}:${gate_ref}"
 
-remote_args="$(printf '%q ' "$scratch_dir" "$sha" "$shards" "$host_lock" "$lock_held" "$min_available_mb" "$ref" "$min_free_disk_mb" "$disk_admission_script" "$build_nodes")"
+remote_args="$(printf '%q ' "$scratch_dir" "$sha" "$shards" "$host_lock" "$lock_held" "$min_available_mb" "$ref" "$min_free_disk_mb" "$disk_admission_script" "$build_nodes" "$host_lock_type_script")"
 
 set +e
 ssh "$ssh_host" "bash -s -- $remote_args" <<'REMOTE'
@@ -193,6 +217,7 @@ gate_label="$7"
 min_free_disk_mb="$8"
 disk_admission_script="$9"
 build_nodes="${10}"
+host_lock_type_script="${11}"
 declare -a build_node_args=()
 if [ -n "$build_nodes" ]; then build_node_args=("-m:$build_nodes"); fi
 repo="$scratch/repo.git"
@@ -295,7 +320,8 @@ run_gate() {
 # run a host without swap out of memory, so every gate takes the host lock here, on the host, for the whole
 # run, and the EXIT trap releases it after this run's build servers are shut down. The owner file names the
 # holder; a lock whose owner process is gone is reported and taken over, so a killed gate cannot wedge the
-# host. A caller that already holds the lock passes --lock-held.
+# host. Anything at the lock path that is not a directory is refused by name and left in place. A caller that
+# already holds the lock passes --lock-held.
 lock_taken=0
 scratch_lock_opened=0
 release_host_lock() {
@@ -325,10 +351,14 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if [ "$lock_held" = "1" ]; then
+  if ! bash -c "$host_lock_type_script" -- "$host_lock"; then exit 1; fi
   echo "Host lock: held by the caller ($host_lock)"
 else
   waited=0
   until mkdir "$host_lock" 2>/dev/null; do
+    # mkdir fails on any existing object, but only a directory is a lock: anything else is refused, never
+    # waited on and never removed. Checked on every pass, since the object can change while this gate waits.
+    if ! bash -c "$host_lock_type_script" -- "$host_lock"; then exit 1; fi
     owner_pid="$(sed -n 's/^pid=//p' "$host_lock/owner" 2>/dev/null)"
     # Only a numeric pid of a process on this host can be checked; any other owner, or no owner file,
     # counts as live, so a waiter never takes the lock from a holder it cannot see.

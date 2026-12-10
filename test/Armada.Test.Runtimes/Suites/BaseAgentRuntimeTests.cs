@@ -78,6 +78,26 @@ namespace Armada.Test.Runtimes.Suites
             return false;
         }
 
+        private static async Task<int> ReadJobPidAsync(string path)
+        {
+            DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (DateTime.UtcNow < deadline)
+            {
+                try
+                {
+                    if (File.Exists(path) && Int32.TryParse(File.ReadAllText(path).Trim(), out int pid) && pid > 0) return pid;
+                }
+                catch (IOException)
+                {
+                    // Still being written.
+                }
+
+                await Task.Delay(50).ConfigureAwait(false);
+            }
+
+            return 0;
+        }
+
         private static void KillQuietly(int pid)
         {
             try
@@ -599,6 +619,134 @@ namespace Armada.Test.Runtimes.Suites
                 {
                     if (pid > 0) KillQuietly(pid);
                     try { File.Delete(databasePath); } catch (IOException) { }
+                }
+            });
+
+            await RunTest("ReasoningText Strip Removes Complete Blocks, A Bare Close Prefix And An Unclosed Leading Block", () =>
+            {
+                AssertEqual("Done.\n[ARMADA:RESULT] COMPLETE", ReasoningText.Strip("<think>\nplan the edit\n</think>\n\nDone.\n[ARMADA:RESULT] COMPLETE"));
+                AssertEqual("Done.", ReasoningText.Strip("<think type=\"x\">a</think>Done."));
+                AssertEqual("[ARMADA:VERDICT] PASS", ReasoningText.Strip("I should check the tests first.\nThey pass.</think>\n\n[ARMADA:VERDICT] PASS"));
+                AssertEqual("Answer", ReasoningText.Strip("reasoning\n</think>\nAnswer"));
+                AssertEqual(String.Empty, ReasoningText.Strip("  <think>\nstill thinking when the output was cut"));
+                AssertTrue(ReasoningText.HasReasoning("<think>x</think>y"), "a think block is reasoning");
+                return Task.CompletedTask;
+            });
+
+            await RunTest("ReasoningText Strip Leaves Plain Text, Quoted Tags And Longer Tag Names", () =>
+            {
+                string plain = "Changed the parser.\n[ARMADA:RESULT] COMPLETE\n";
+                AssertEqual(plain, ReasoningText.Strip(plain));
+                string quoted = "The parser now handles `</think>` at the end of a line.\nDone.";
+                AssertEqual(quoted, ReasoningText.Strip(quoted));
+                string inline = "A bare </think> tag mid-line is kept, so is the rest.";
+                AssertEqual(inline, ReasoningText.Strip(inline));
+                string longer = "<thinking>not a think tag</thinking>\nDone.";
+                AssertEqual(longer, ReasoningText.Strip(longer));
+                AssertEqual(String.Empty, ReasoningText.Strip(null));
+                AssertFalse(ReasoningText.HasReasoning(plain), "plain text carries no reasoning");
+                return Task.CompletedTask;
+            });
+
+            await RunTest("StripReasoningFromFinalMessageFile Cleans A CLI-Written File And Leaves Clean Or Reasoning-Only Files", () =>
+            {
+                string root = Path.Combine(Path.GetTempPath(), "armada_reasoning_file_" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(root);
+                try
+                {
+                    string cliWritten = Path.Combine(root, "cli.txt");
+                    File.WriteAllText(cliWritten, "thinking...\n</think>\n[ARMADA:RESULT] COMPLETE");
+                    AssertTrue(BaseAgentRuntime.StripReasoningFromFinalMessageFile(cliWritten), "a CLI-written file with reasoning is cleaned");
+                    AssertEqual("[ARMADA:RESULT] COMPLETE", File.ReadAllText(cliWritten));
+                    AssertFalse(BaseAgentRuntime.StripReasoningFromFinalMessageFile(cliWritten), "a clean file is left alone");
+
+                    string onlyReasoning = Path.Combine(root, "only.txt");
+                    File.WriteAllText(onlyReasoning, "<think>cut off");
+                    AssertFalse(BaseAgentRuntime.StripReasoningFromFinalMessageFile(onlyReasoning), "a file holding only reasoning is not emptied");
+                    AssertEqual("<think>cut off", File.ReadAllText(onlyReasoning));
+
+                    AssertFalse(BaseAgentRuntime.StripReasoningFromFinalMessageFile(Path.Combine(root, "missing.txt")), "a missing file is not created");
+                    AssertFalse(BaseAgentRuntime.StripReasoningFromFinalMessageFile(null), "no path, no change");
+                }
+                finally
+                {
+                    try { Directory.Delete(root, true); } catch { }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            if (OperatingSystem.IsWindows())
+            {
+                SkipTest("Stop Kills A Detached Background Job The Running Agent Left Outside Its Process Tree", "the stand-in agent is a POSIX shell");
+            }
+            else await RunTest("Stop Kills A Detached Background Job The Running Agent Left Outside Its Process Tree", async () =>
+            {
+                // The subshell starts the job and exits, so the job is reparented away from the agent: a process-tree
+                // kill cannot reach it, but it stays in the agent's process group, as a test runner holding a lock does.
+                string workDir = Path.Combine(Path.GetTempPath(), "armada_group_stop_" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(workDir);
+                TestAgentRuntime runtime = new TestAgentRuntime(CreateLogging());
+                runtime.CommandOverride = "sh";
+                runtime.ArgsOverride = new List<string> { "-c", "( sleep 300 & echo $! > job.pid ) ; exec sleep 300" };
+                int agentPid = 0;
+                int jobPid = 0;
+                try
+                {
+                    agentPid = await runtime.StartAsync(workDir, "test prompt");
+                    jobPid = await ReadJobPidAsync(Path.Combine(workDir, "job.pid"));
+                    AssertTrue(jobPid > 0, "the agent reports the detached job it started");
+                    AssertFalse(WaitForProcessExit(jobPid, TimeSpan.FromMilliseconds(200)), "the detached job runs before the stop");
+
+                    Armada.Core.Models.AgentStopResult stopped = await runtime.StopAsync(agentPid);
+                    AssertEqual(Armada.Core.Enums.AgentStopOutcomeEnum.Stopped, stopped.Outcome, "the stop reports stopped: " + stopped);
+                    AssertTrue(WaitForProcessExit(agentPid, TimeSpan.FromSeconds(2)), "the agent is gone after the stop");
+                    AssertTrue(WaitForProcessExit(jobPid, TimeSpan.FromSeconds(2)), "the detached job in the agent's process group is gone after the stop");
+                }
+                finally
+                {
+                    if (jobPid > 0) KillQuietly(jobPid);
+                    if (agentPid > 0) KillQuietly(agentPid);
+                    try { Directory.Delete(workDir, true); } catch { }
+                }
+            });
+
+            if (OperatingSystem.IsWindows())
+            {
+                SkipTest("Stop Kills The Background Job Of An Agent That Already Exited", "the stand-in agent is a POSIX shell");
+            }
+            else await RunTest("Stop Kills The Background Job Of An Agent That Already Exited", async () =>
+            {
+                // The agent exits while a job it started still runs. A cancel that finds the agent gone must still
+                // stop that job instead of reporting that nothing was running.
+                string workDir = Path.Combine(Path.GetTempPath(), "armada_group_stop_" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(workDir);
+                TestAgentRuntime runtime = new TestAgentRuntime(CreateLogging());
+                runtime.CommandOverride = "sh";
+                // The job detaches its output, as a daemonised job does, so the agent's exit is handled while it runs.
+                runtime.ArgsOverride = new List<string> { "-c", "( sleep 300 < /dev/null > /dev/null 2>&1 & echo $! > job.pid )" };
+                Task exited = WatchExitAsync(runtime);
+                int agentPid = 0;
+                int jobPid = 0;
+                try
+                {
+                    agentPid = await runtime.StartAsync(workDir, "test prompt");
+                    await AwaitExitHandledAsync(exited);
+                    jobPid = await ReadJobPidAsync(Path.Combine(workDir, "job.pid"));
+                    AssertTrue(jobPid > 0, "the agent reports the background job it started");
+                    AssertFalse(WaitForProcessExit(jobPid, TimeSpan.FromMilliseconds(200)), "the job outlives the agent");
+
+                    Armada.Core.Models.AgentStopResult stopped = await runtime.StopAsync(agentPid);
+                    AssertEqual(Armada.Core.Enums.AgentStopOutcomeEnum.Stopped, stopped.Outcome, "a stop that killed a surviving job reports stopped: " + stopped);
+                    AssertTrue(WaitForProcessExit(jobPid, TimeSpan.FromSeconds(2)), "the surviving job is gone after the stop");
+
+                    Armada.Core.Models.AgentStopResult again = await runtime.StopAsync(agentPid);
+                    AssertEqual(Armada.Core.Enums.AgentStopOutcomeEnum.NotRunning, again.Outcome, "a second stop finds nothing left to stop");
+                }
+                finally
+                {
+                    if (jobPid > 0) KillQuietly(jobPid);
+                    try { Directory.Delete(workDir, true); } catch { }
                 }
             });
 

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import Missions from './Missions';
 import { listCaptains, listMissionSummaries, listVessels, listVoyages } from '../api/client';
@@ -90,6 +90,43 @@ describe('Missions list', () => {
       pageSize: 25,
       filters: { order: 'CreatedDescending' },
     }));
+  });
+
+  it('shows when each mission was created, started and completed, with - until it starts or finishes', async () => {
+    const running = { ...summary('msn_running', 'Fix the login flow', '2026-10-01T00:00:00Z'), startedUtc: '2026-10-01T00:05:00Z', completedUtc: null };
+    const done = { ...summary('msn_done', 'Ship the docs', '2026-09-30T00:00:00Z'), startedUtc: '2026-09-30T00:01:00Z', completedUtc: '2026-09-30T02:00:00Z' };
+    const queued = { ...summary('msn_queued', 'Queued work', '2026-09-29T00:00:00Z'), startedUtc: null, completedUtc: null };
+    vi.mocked(listMissionSummaries).mockResolvedValue({
+      success: true, pageNumber: 1, pageSize: 25, totalPages: 1, totalRecords: 3, totalMs: 1,
+      objects: [running, done, queued],
+    } as never);
+
+    renderMissions();
+    const runningRow = (await screen.findByText('Fix the login flow')).closest('tr')!;
+    for (const name of ['Created', 'Started', 'Completed']) {
+      expect(screen.getByRole('columnheader', { name: new RegExp('^' + name) })).toBeInTheDocument();
+    }
+    expect(within(runningRow).getByText('2026-10-01T00:00:00Z')).toHaveAttribute('title', '2026-10-01T00:00:00Z');
+    expect(within(runningRow).getByText('2026-10-01T00:05:00Z')).toHaveAttribute('title', '2026-10-01T00:05:00Z');
+
+    const doneRow = screen.getByText('Ship the docs').closest('tr')!;
+    expect(within(doneRow).getByText('2026-09-30T02:00:00Z')).toHaveAttribute('title', '2026-09-30T02:00:00Z');
+
+    const headers = screen.getAllByRole('columnheader').map((header) => header.textContent ?? '');
+    const queuedCells = within(screen.getByText('Queued work').closest('tr')!).getAllByRole('cell');
+    expect(queuedCells[headers.findIndex((text) => text.startsWith('Started'))]).toHaveTextContent(/^-$/);
+    expect(queuedCells[headers.findIndex((text) => text.startsWith('Completed'))]).toHaveTextContent(/^-$/);
+    expect(queuedCells[headers.findIndex((text) => text.startsWith('Created'))]).toHaveTextContent('2026-09-29T00:00:00Z');
+  });
+
+  it('sorts by the Created column on the server, newest first then oldest first', async () => {
+    renderMissions();
+    expect(await screen.findByText('Refresh docs')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('columnheader', { name: /^Created/ }));
+    await waitFor(() => expect(listMissionSummaries).toHaveBeenLastCalledWith(expect.objectContaining({
+      pageSize: 25,
+      filters: { order: 'CreatedAscending' },
+    })));
   });
 
   it('links the voyage title and falls back to the voyage id', async () => {

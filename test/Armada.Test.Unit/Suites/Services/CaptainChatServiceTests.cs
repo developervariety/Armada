@@ -854,6 +854,83 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             }).ConfigureAwait(false);
 
+            await RunTest("A chat turn with no reply says why from the captain's last readable lines", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    LoggingModule logging = CreateLogging();
+                    Captain captain = new Captain("chat-no-reply", AgentRuntimeEnum.ClaudeCode);
+                    await testDb.Driver.Captains.CreateAsync(captain).ConfigureAwait(false);
+
+                    // A Claude Code captain's stdout is protocol JSON, so a plain line is never the reply; the colored
+                    // error line is what the CLI printed before giving up.
+                    List<string> records = new List<string>
+                    {
+                        "{\"type\":\"system\",\"subtype\":\"init\"}",
+                        "[ARMADA:ACTIVITY] tool read src/File.cs (ok)",
+                        "\u001b[31mError: model not found\u001b[0m"
+                    };
+                    CaptainChatService chat = new CaptainChatService(testDb.Driver, new ReplayRuntimeFactory(logging, records), null, null, logging);
+                    CaptainChatResponse response = await chat.ChatAsync(captain.Id, new CaptainChatRequest { Message = "Question" }).ConfigureAwait(false);
+
+                    AssertFalse(response.Success, "A turn with no reply fails");
+                    string error = response.Error ?? String.Empty;
+                    AssertContains("The captain produced no response: Error: model not found.", error, "The failure names the captain's last readable line");
+                    AssertFalse(error.Contains("\u001b", StringComparison.Ordinal), "Terminal escape codes are removed from the reason");
+                    AssertFalse(error.Contains("subtype", StringComparison.Ordinal), "Protocol JSON is not a reason");
+                    AssertFalse(error.Contains("src/File.cs", StringComparison.Ordinal), "An activity record is not a reason");
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("A chat turn with no reply names the harness error event before other output", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    LoggingModule logging = CreateLogging();
+                    Captain captain = new Captain("chat-harness-error", AgentRuntimeEnum.ClaudeCode);
+                    await testDb.Driver.Captains.CreateAsync(captain).ConfigureAwait(false);
+
+                    List<string> records = new List<string>
+                    {
+                        "{\"eventType\":\"error\",\"code\":\"endpoint_not_found\",\"message\":\"No endpoint serves the model\"}",
+                        "{\"eventType\":\"error\",\"code\":\"later\",\"message\":\"A later consequence\"}",
+                        "shutting down"
+                    };
+                    CaptainChatService chat = new CaptainChatService(testDb.Driver, new ReplayRuntimeFactory(logging, records), null, null, logging);
+                    CaptainChatResponse response = await chat.ChatAsync(captain.Id, new CaptainChatRequest { Message = "Question" }).ConfigureAwait(false);
+
+                    AssertFalse(response.Success, "A turn with no reply fails");
+                    AssertContains("No endpoint serves the model (endpoint_not_found)", response.Error ?? String.Empty, "The first harness error is the reason");
+                    AssertFalse((response.Error ?? String.Empty).Contains("later consequence", StringComparison.Ordinal), "A later error is a consequence, not the reason");
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("CaptainFailureReason keeps the last readable lines, bounded, without escape codes", () =>
+            {
+                CaptainFailureReason reason = new CaptainFailureReason();
+                AssertNull(reason.Reason, "Nothing printed, no reason");
+                reason.Observe("   ");
+                reason.Observe("{\"type\":\"usage\",\"tokens\":5}");
+                AssertNull(reason.Reason, "Blank lines and protocol JSON are not reasons");
+
+                for (int i = 1; i <= 7; i++) reason.Observe("\u001b[1;33mline " + i + "\u001b[0m\t!");
+                AssertEqual("line 3 ! | line 4 ! | line 5 ! | line 6 ! | line 7 !", reason.Reason, "Only the last five lines are kept, escape codes removed and tabs made spaces");
+
+                reason.Observe("\u001b]0;window title\u0007visible");
+                AssertTrue(reason.Reason!.EndsWith("| visible", StringComparison.Ordinal), "An operating system command escape is removed");
+
+                CaptainFailureReason longLine = new CaptainFailureReason();
+                longLine.Observe(new string('x', CaptainFailureReason.MaximumChars + 50));
+                AssertEqual(CaptainFailureReason.MaximumChars + 3, longLine.Reason!.Length, "A reason is bounded");
+
+                AssertEqual("stderr text", CaptainFailureReason.Of("stderr text", "stdout text"), "Standard error wins over standard output");
+                AssertEqual("probe failed (bad_key)", CaptainFailureReason.Of("stderr text", "{\"success\":false,\"errorCode\":\"bad_key\",\"errorMessage\":\"probe failed\"}"), "A harness error on either stream wins");
+                AssertNull(CaptainFailureReason.Of(null, null), "No output, no reason");
+
+                AssertEqual("Exited with code 2: boom.", CaptainFailureReason.Append("Exited with code 2.", "boom"), "The reason is appended once, with one full stop");
+                AssertEqual("Exited.", CaptainFailureReason.Append("Exited.", null), "No reason leaves the message");
+            });
+
             await RunTest("A canonical tool activity record reads back as name, detail and status", () =>
             {
                 AssertTrue(ActivityRecords.TryParseToolActivity("[ARMADA:ACTIVITY] tool read src/File.cs (ok)", out ToolActivityRecord read), "A finished read parses");

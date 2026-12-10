@@ -354,7 +354,9 @@ Judge. The Judge must be Failed; all six captures must be retained, terminal,
 unheld, native and pinned to that source. Any Harbor job, landing lineage,
 Architect integration barrier, active captain, unresolved Check or retained
 process binding refuses replay. A foreign tenant, owner or vessel is refused.
-This operation does not broaden ordinary restart or reset recovery budgets.
+Replay is separate from operator restart, which has no budget or counter (see
+[Blocked gate recovery](armada-ops.md#blocked-gate-recovery)). Replay keeps
+each mission's autonomous recovery counters as they are.
 
 Apply with `dryRun: false`, a unique `requestId`, and the preview's
 `expectedFingerprint`. One provider transaction archives every prior report,
@@ -655,6 +657,37 @@ mission, dock, repository context, selected playbooks, and runtime tools. The
 operator still owns dispatch, monitoring, landing, recovery, and closure unless
 the mission explicitly delegates one of those actions.
 
+When the vessel resolves a workflow profile, the mission brief carries a
+`## Native Required Checks` section. It states that the platform owns native
+Check records and applies their full workflow environment, and that the
+commands it lists are a reference, not extra stage requirements. It names the
+profile and up to five of its Lint, Build, UnitTest, IntegrationTest and
+E2ETest commands. A command is cut at 600 characters and marked not to be
+executed. A command with an inline credential form is withheld whole, and each
+profile environment value inside a command is replaced. The section lists up
+to 16 environment variable names and never their values. A captain runs only
+the validation its mission and repository instructions require. For a missing
+input it reports the input names and every resulting skip, because a manual
+run without them is not full-profile proof. It does not read operator
+settings, credentials or operator logs to discover input values. When the
+profile cannot be read, the section says so and tells the captain to report it
+instead of reading operator state. The section ends with the
+[staged Check records](#staged-check-records). A vessel without a workflow
+profile gets only the staged Check records.
+
+These are brief instructions, not an enforcement layer. Armada itself adds no
+kernel sandbox around a captain. A captain process, and every command it
+starts, runs as the admiral's runtime user. Armada does not confine it to its
+dock or deny it the network. A runtime's own harness sandbox, where one applies
+(for example Codex with read-only native tools), depends on that harness and
+the host, and Armada does not verify it. Armada bounds only the working
+directory, the environment, stdin, the timeout and the output of what it
+launches. Anything that the runtime user can read is readable to a captain
+that tries. Keep operator
+settings, credentials and logs out of reach of that user, or isolate captains
+at the host or container level. Native Checks stay the authority for command
+evidence whatever a captain reports.
+
 The code-index section compares a staged pack's recorded start commit with the
 actual dock HEAD. It marks a mismatch as stale and names both commits. Missing,
 ambiguous, unreadable or oversized metadata leaves the comparison unverified.
@@ -831,6 +864,36 @@ and so reads the current Check state. The Judge template's
 the same rule. The template section reaches existing built-in rows through the
 append-if-missing upgrader, and it governs a row's own wording of the test run.
 Report-only Judges do not receive the section.
+
+### Research and Audit Judge execution
+
+Every pipeline stage takes the mode of its mission description, so the Judge of
+a Research or Audit voyage runs in that mode too. A Research or Audit Judge
+receives the report-only Judge contract. It validates the prior stage's report
+and evidence: every claim is backed by exact evidence, cited paths and
+references resolve, the report is complete and consistent, and each acceptance
+criterion is walked. The contract tells the Judge not to edit, commit or push,
+and not to order or run implementation tests (build, unit test or suite
+commands). The Judge of a revised report gets the same rule. A report-only
+Judge does not receive the `## Choosing Which Tests To Run` section, and a
+fully Research or fully Audit voyage is not armed with code Checks.
+
+A report-only Worker is told not to edit, commit or push, but not told to avoid
+commands. Command output it quotes is evidence that the Judge reviews, not an
+independent run.
+
+No Research or Audit role runs commands as an independent Judge. So:
+
+- Do not write an acceptance criterion that requires a Research or Audit Judge
+  to run a build, test suite or full check. The Judge follows its contract
+  and cannot meet that criterion.
+- When a Research or Audit report needs independent command evidence, obtain
+  it from a native Check on the exact commit and name the Check id in the
+  mission description or the linked objective. Brief generation stages that
+  record for every role (see [Staged Check records](#staged-check-records)),
+  and the Judge reviews the staged record and its output.
+- A Judge that chooses and runs tests itself is an Implementation-mode Judge
+  (see [Judge test evidence](#judge-test-evidence)).
 
 ### Criterion conflicts
 

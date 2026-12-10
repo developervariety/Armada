@@ -107,6 +107,12 @@ namespace Armada.Runtimes
         protected override bool UsePromptStdin => true;
 
         /// <summary>
+        /// Open models served through this CLI can leak a think block into the reply, so leaked reasoning is removed
+        /// from the final reply and from a final-message file the CLI wrote itself.
+        /// </summary>
+        protected override bool StripsReasoningFromFinalReply => true;
+
+        /// <summary>
         /// Capture exact provider usage when a Mux JSONL event supplies it.
         /// Estimated context counters such as finalEstimatedTokens are intentionally ignored.
         /// </summary>

@@ -38,9 +38,9 @@ namespace Test.Shared.Suites.Services
                 int fmt = args.IndexOf("--format");
                 AssertTrue(fmt >= 0, "expected --format");
                 AssertEqual("json", args[fmt + 1]);
-                int dir = args.IndexOf("--dir");
-                AssertTrue(dir >= 0, "expected --dir");
-                AssertEqual("/tmp/wd", args[dir + 1]);
+                // OpenCode 2 rejects --dir; the runtime starts the process in the working directory instead.
+                AssertFalse(args.Contains("--dir"), "--dir must not be passed");
+                AssertFalse(args.Contains("/tmp/wd"), "the working directory is not a CLI argument");
                 // The prompt is delivered on stdin (OpenCodeRuntime.UsePromptStdin), not as a positional
                 // argument, to avoid Windows cmd.exe multi-line-argument truncation.
                 AssertFalse(args.Contains("do the thing"), "prompt must not be a CLI argument");

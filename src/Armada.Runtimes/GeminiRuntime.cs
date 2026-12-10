@@ -136,6 +136,12 @@ namespace Armada.Runtimes
         /// </summary>
         protected override bool UsePromptStdin => true;
 
+        /// <summary>
+        /// Open models served through this CLI can leak a think block into the reply, so leaked reasoning is removed
+        /// from the final reply and from a final-message file the CLI wrote itself.
+        /// </summary>
+        protected override bool StripsReasoningFromFinalReply => true;
+
         /// <summary>Read explicit provider status cues from Gemini stderr.</summary>
         /// <param name="processId">Agent process identifier.</param>
         /// <param name="line">Raw stderr line.</param>

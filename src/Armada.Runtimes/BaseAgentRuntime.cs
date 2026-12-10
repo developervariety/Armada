@@ -1,8 +1,11 @@
 namespace Armada.Runtimes
 {
+    using System.Collections.Concurrent;
     using System.Diagnostics;
+    using System.Globalization;
     using System.IO;
     using System.Runtime.CompilerServices;
+    using System.Runtime.InteropServices;
     using System.Text;
     using Armada.Core;
     using Armada.Core.Enums;
@@ -279,6 +282,10 @@ namespace Armada.Runtimes
                 DeleteLaunchTempDirectory(launchTempDirectory);
                 CompleteExit(processId, code, logWriter, capturedFinalMessageFilePath, exitEvidence);
 
+                // A group with no live member left has nothing for a later stop to reach. A group whose background
+                // jobs outlived the agent stays recorded, so a stop can still kill them.
+                if (processId > 0) CaptainProcessGroups.ForgetIfEmpty(processId);
+
                 // Dispose the Process object to release the working directory handle.
                 // On Windows, undisposed Process objects hold handles on the WorkingDirectory
                 // which prevents dock worktree directories from being deleted.
@@ -298,11 +305,18 @@ namespace Armada.Runtimes
             {
                 token.ThrowIfCancellationRequested();
                 launchTempDirectory = ApplyLaunchTempDirectory(startInfo, inheritedTempDirectory);
+
+                // The agent leads its own session and process group, so a stop reaches the background jobs it
+                // started (a test runner, a lock holder) as well as the agent itself.
+                bool ownsProcessGroup = CaptainProcessGroups.ApplyLauncher(startInfo);
+                string? containmentId = ownsProcessGroup ? ContainmentMarker.Apply(startInfo) : null;
+
                 DateTime launchUtc = DateTime.UtcNow;
                 processStarted = process.Start();
                 if (!processStarted)
                     throw new InvalidOperationException("Failed to start agent process: " + command);
 
+                if (ownsProcessGroup) CaptainProcessGroups.Record(process.Id, containmentId);
                 RecordLaunchIdentity(process, launchUtc);
                 exitEvidence = ProcessSupervisor.TrackRuntimeExit(process.Id);
 
@@ -497,7 +511,13 @@ namespace Armada.Runtimes
 
         /// <summary>
         /// Stop an agent process. No shutdown request is sent: the process gets <see cref="StopGracePeriodMs"/> to
-        /// exit on its own, and its process tree is then killed. Only a process verified as the one this admiral
+        /// exit on its own, and its process tree is then killed. An agent that leads its own process group (every
+        /// local launch on a host with a group launcher) has the whole group killed as well, whether or not it exited
+        /// within the grace period, so the background jobs it started (a test runner, a lock holder) die with it; on
+        /// Linux the descendants that left the group are swept by their containment identifier. The stop reports
+        /// stopped only after no live member of the group remains; a member that survives the kill makes the stop a
+        /// refusal that names it. A launched agent that already exited while its background jobs still run has those
+        /// jobs killed the same way. Only a process verified as the one this admiral
         /// process launched with the identifier is acted on. A live process whose start time differs from the
         /// recorded launch holds a reused identifier, and a live process with no recorded launch (one started before
         /// the admiral process restarted) cannot be told from an unrelated process that reused the identifier; both
@@ -541,6 +561,16 @@ namespace Armada.Runtimes
 
                     if (process == null)
                     {
+                        // The agent is gone, but background jobs it started in its own group can outlive it. A group
+                        // identifier is never handed to a new process while a member of the group still runs, so
+                        // signalling a recorded group cannot reach an unrelated process.
+                        if (CaptainProcessGroups.IsRecorded(processId) && CaptainProcessGroups.HasLiveMembers(processId))
+                        {
+                            _Logging.Warn(_Header + "process " + processId + " has exited but its process group still runs; killing the group");
+                            return await StopProcessGroupAsync(processId, token).ConfigureAwait(false);
+                        }
+
+                        CaptainProcessGroups.Forget(processId);
                         _Logging.Debug(_Header + "process " + processId + " is not running; nothing to stop");
                         return AgentStopResult.NotRunning();
                     }
@@ -553,6 +583,11 @@ namespace Armada.Runtimes
                         _Logging.Warn(_Header + "stop refused for process " + processId + ": " + unverified);
                         return unverified;
                     }
+
+                    // Read before the wait: once the agent exits, its identifier no longer names a process whose
+                    // group can be read. A process that leads its own group is one this admiral launched with the
+                    // group launcher, including one launched before an admiral restart.
+                    bool ownsProcessGroup = CaptainProcessGroups.LeadsOwnGroup(processId);
 
                     // A handle from Process.GetProcessById does not own the agent's redirected streams, so no
                     // shutdown request can be delivered through it. The stop is an exit wait followed by a kill.
@@ -568,6 +603,7 @@ namespace Armada.Runtimes
                             _Logging.Warn(_Header + "process " + processId + " did not exit within " + StopGracePeriodMs + "ms, killing");
                             try
                             {
+                                if (ownsProcessGroup) CaptainProcessGroups.KillGroup(processId);
                                 process.Kill(entireProcessTree: true);
                             }
                             catch (InvalidOperationException)
@@ -583,6 +619,9 @@ namespace Armada.Runtimes
                         }
                     }
 
+                    if (ownsProcessGroup || CaptainProcessGroups.IsRecorded(processId))
+                        return await StopProcessGroupAsync(processId, token).ConfigureAwait(false);
+
                     _Logging.Info(_Header + "stopped process " + processId);
                     return AgentStopResult.Stopped();
                 }
@@ -593,6 +632,46 @@ namespace Armada.Runtimes
                 _Logging.Warn(_Header + "error stopping process " + processId + ": " + failed);
                 return failed;
             }
+        }
+
+        /// <summary>
+        /// Longest time <see cref="StopAsync"/> waits, after it kills an agent's process group, for every member of
+        /// the group to be gone before it reports the stop as refused.
+        /// </summary>
+        protected const int GroupSurvivorWaitMs = 5000;
+
+        /// <summary>
+        /// Kill an agent's process group and its escaped descendants, then confirm that no member survives. A
+        /// survivor makes the stop a refusal that names it, so a cancelled mission never reads as stopped while a
+        /// background job it started still runs or still holds a lock.
+        /// </summary>
+        private async Task<AgentStopResult> StopProcessGroupAsync(int processGroup, CancellationToken token)
+        {
+            CaptainProcessGroups.KillGroup(processGroup);
+            ContainmentSweepOutcome? swept = CaptainProcessGroups.Sweep(processGroup);
+            if (swept != null && swept.Killed > 0)
+                _Logging.Warn(_Header + "killed " + swept.Killed + " descendant(s) of process " + processGroup + " that had left its process group");
+
+            Stopwatch waited = Stopwatch.StartNew();
+            while (CaptainProcessGroups.HasLiveMembers(processGroup))
+            {
+                if (waited.ElapsedMilliseconds >= GroupSurvivorWaitMs)
+                {
+                    string survivors = CaptainProcessGroups.DescribeLiveMembers(processGroup);
+                    AgentStopResult refused = AgentStopResult.Refused(AgentStopResult.KillFailedReason,
+                        "process group " + processGroup + " still has live members " + GroupSurvivorWaitMs + "ms after the kill: " + survivors);
+                    _Logging.Warn(_Header + "stop of process " + processGroup + " left survivors: " + refused);
+                    return refused;
+                }
+
+                // Repeat the kill: a member that forked between passes is in the group too.
+                CaptainProcessGroups.KillGroup(processGroup);
+                await Task.Delay(50, token).ConfigureAwait(false);
+            }
+
+            CaptainProcessGroups.Forget(processGroup);
+            _Logging.Info(_Header + "stopped process " + processGroup + " and every member of its process group");
+            return AgentStopResult.Stopped();
         }
 
         /// <summary>
@@ -727,15 +806,57 @@ namespace Armada.Runtimes
         }
 
         /// <summary>
+        /// Whether model reasoning that leaked into the final reply (<see cref="ReasoningText"/>) is removed before the
+        /// reply is stored or written. Runtimes that can serve open models whose chat template leaks think blocks into
+        /// the reply opt in. When true, a final-message file the CLI wrote itself is cleaned the same way after a clean
+        /// exit. Default false: a reply that only quotes a think tag is never changed.
+        /// </summary>
+        protected virtual bool StripsReasoningFromFinalReply => false;
+
+        /// <summary>
         /// Store the final assistant reply for the current launch. Calls are ignored when no final-message
-        /// file was requested. Passing null clears any reply captured earlier in the launch.
+        /// file was requested. Passing null clears any reply captured earlier in the launch. When
+        /// <see cref="StripsReasoningFromFinalReply"/> is true, leaked reasoning is removed first, and a reply that is
+        /// only reasoning is stored as no reply.
         /// </summary>
         protected void SetFinalReply(string? text)
         {
+            if (text != null && StripsReasoningFromFinalReply)
+            {
+                text = ReasoningText.Strip(text);
+                if (String.IsNullOrWhiteSpace(text)) text = null;
+            }
+
             lock (_FinalReplyLock)
             {
                 if (!_FinalReplyRequested) return;
                 _FinalReplyText = text == null ? null : BoundFinalReplyText(text);
+            }
+        }
+
+        /// <summary>
+        /// Remove leaked model reasoning (<see cref="ReasoningText"/>) from a final-message file a CLI wrote itself. A
+        /// file that is missing, unreadable, clean, or holds only reasoning is left as it is.
+        /// </summary>
+        /// <param name="finalMessageFilePath">The final-message file, or null.</param>
+        /// <returns>True when the file was rewritten.</returns>
+        public static bool StripReasoningFromFinalMessageFile(string? finalMessageFilePath)
+        {
+            if (String.IsNullOrEmpty(finalMessageFilePath)) return false;
+            try
+            {
+                if (!File.Exists(finalMessageFilePath)) return false;
+                string text = File.ReadAllText(finalMessageFilePath);
+                if (!ReasoningText.HasReasoning(text)) return false;
+                string stripped = ReasoningText.Strip(text);
+                if (String.IsNullOrWhiteSpace(stripped)) return false;
+                File.WriteAllText(finalMessageFilePath, stripped, new UTF8Encoding(false));
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                // The final message is optional; readers fall back to the streamed output.
+                return false;
             }
         }
 
@@ -838,6 +959,13 @@ namespace Armada.Runtimes
         {
             try
             {
+                int processId = process.Id;
+                if (CaptainProcessGroups.IsRecorded(processId))
+                {
+                    CaptainProcessGroups.KillGroup(processId);
+                    CaptainProcessGroups.Sweep(processId);
+                }
+
                 if (!process.HasExited)
                 {
                     process.Kill(entireProcessTree: true);
@@ -1196,6 +1324,11 @@ namespace Armada.Runtimes
             }
             catch (Exception ex) { WarnSwallowed("building process-exit records", ex); }
 
+            // A CLI that writes its own final-message file can leave an open model's reasoning in it; clean it before
+            // anything reads it. The captured reply below is already clean when it is written.
+            if (code == 0 && StripsReasoningFromFinalReply && StripReasoningFromFinalMessageFile(finalMessageFilePath))
+                _Logging.Info(_Header + "removed model reasoning from the final message of process " + processId);
+
             // Parity echo: when stderr is suppressed from the log file, the agent's
             // final answer (captured via the runtime's final-message file) would
             // otherwise never appear in the mission log. Echo it here while the
@@ -1346,6 +1479,278 @@ namespace Armada.Runtimes
         private sealed class LogWriteState
         {
             public bool Failed;
+        }
+
+        /// <summary>
+        /// Process groups of the agents this admiral process launched: each local agent starts as the leader of its
+        /// own session and process group through <see cref="BoundedProcessRunner.GroupLauncher"/>, so its identifier
+        /// names the group. Holds the containment identifier of each launch for the Linux escape sweep.
+        /// </summary>
+        private static class CaptainProcessGroups
+        {
+            private const int SignalProbe = 0;
+            private const int SignalKill = 9;
+            private const int ErrorNoSuchProcess = 3;
+            private const int AccessExecute = 1;
+            private const int MaxDescribedMembers = 10;
+            private const int MaxDescribedCommandChars = 160;
+            private static readonly ConcurrentDictionary<int, string> _Groups = new ConcurrentDictionary<int, string>();
+
+            /// <summary>
+            /// Rewrite the start settings so the agent starts as the leader of a new session and process group.
+            /// Returns false, leaving the settings unchanged, when the host has no group launcher or the command
+            /// does not resolve to an executable file (its start then fails exactly as it would without a group).
+            /// </summary>
+            public static bool ApplyLauncher(ProcessStartInfo startInfo)
+            {
+                IReadOnlyList<string>? launcher = BoundedProcessRunner.GroupLauncher;
+                if (launcher == null || launcher.Count == 0) return false;
+                if (!String.IsNullOrEmpty(startInfo.Arguments)) return false;
+
+                string? target = ResolveExecutable(startInfo.FileName);
+                if (target == null) return false;
+
+                List<string> arguments = new List<string>(startInfo.ArgumentList);
+                startInfo.FileName = launcher[0];
+                startInfo.ArgumentList.Clear();
+                for (int i = 1; i < launcher.Count; i++) startInfo.ArgumentList.Add(launcher[i]);
+                startInfo.ArgumentList.Add(target);
+                foreach (string argument in arguments) startInfo.ArgumentList.Add(argument);
+                return true;
+            }
+
+            /// <summary>Record a launched group and its containment identifier (empty when the host has none).</summary>
+            public static void Record(int processGroup, string? containmentId)
+            {
+                if (processGroup <= 0) return;
+                _Groups[processGroup] = containmentId ?? String.Empty;
+            }
+
+            /// <summary>Whether this admiral process launched the group.</summary>
+            public static bool IsRecorded(int processGroup) => processGroup > 0 && _Groups.ContainsKey(processGroup);
+
+            /// <summary>Drop the record of a group.</summary>
+            public static void Forget(int processGroup)
+            {
+                _Groups.TryRemove(processGroup, out _);
+            }
+
+            /// <summary>Drop the record of a group with no live member left.</summary>
+            public static void ForgetIfEmpty(int processGroup)
+            {
+                if (IsRecorded(processGroup) && !HasLiveMembers(processGroup)) Forget(processGroup);
+            }
+
+            /// <summary>
+            /// Whether the live process with this identifier leads its own process group, and that group is not the
+            /// admiral's own. False when the process is gone, the host has no process groups, or the read fails.
+            /// </summary>
+            public static bool LeadsOwnGroup(int processId)
+            {
+                if (processId <= 0 || OperatingSystem.IsWindows()) return false;
+                try
+                {
+                    int group = getpgid(processId);
+                    return group == processId && group != getpgrp();
+                }
+                catch (Exception ex) when (ex is DllNotFoundException || ex is EntryPointNotFoundException)
+                {
+                    return false;
+                }
+            }
+
+            /// <summary>Send SIGKILL to every member of the group. A group that is already gone is not an error.</summary>
+            public static void KillGroup(int processGroup)
+            {
+                if (processGroup <= 0 || OperatingSystem.IsWindows()) return;
+                try
+                {
+                    // A negative identifier addresses the whole process group.
+                    kill(-processGroup, SignalKill);
+                }
+                catch (Exception ex) when (ex is DllNotFoundException || ex is EntryPointNotFoundException)
+                {
+                    // No libc kill on this host: the tree kill is the remaining containment.
+                }
+            }
+
+            /// <summary>
+            /// Kill the descendants that left the group, found by the launch's containment identifier. Null when the
+            /// launch carries none (not Linux, or not recorded by this admiral process).
+            /// </summary>
+            public static ContainmentSweepOutcome? Sweep(int processGroup)
+            {
+                if (!_Groups.TryGetValue(processGroup, out string? containmentId) || String.IsNullOrEmpty(containmentId)) return null;
+                return ContainmentMarker.Sweep(containmentId);
+            }
+
+            /// <summary>
+            /// Whether any member of the group still runs. On Linux a zombie (already dead, waiting to be reaped)
+            /// is not counted, because it holds no lock, file or processor time.
+            /// </summary>
+            public static bool HasLiveMembers(int processGroup)
+            {
+                if (processGroup <= 0 || OperatingSystem.IsWindows()) return false;
+                List<int>? members = ReadLinuxMembers(processGroup);
+                if (members != null) return members.Count > 0;
+                try
+                {
+                    if (kill(-processGroup, SignalProbe) == 0) return true;
+                    // EPERM means a member exists that this user may not signal; only ESRCH proves the group empty.
+                    return Marshal.GetLastWin32Error() != ErrorNoSuchProcess;
+                }
+                catch (Exception ex) when (ex is DllNotFoundException || ex is EntryPointNotFoundException)
+                {
+                    return false;
+                }
+            }
+
+            /// <summary>Name the live members of the group for a refusal: identifiers and, on Linux, command lines.</summary>
+            public static string DescribeLiveMembers(int processGroup)
+            {
+                List<int>? members = ReadLinuxMembers(processGroup);
+                if (members == null) return "process group " + processGroup + " answers a signal probe";
+                if (members.Count == 0) return "none";
+
+                List<string> parts = new List<string>();
+                foreach (int pid in members)
+                {
+                    if (parts.Count >= MaxDescribedMembers)
+                    {
+                        parts.Add("and " + (members.Count - MaxDescribedMembers) + " more");
+                        break;
+                    }
+
+                    parts.Add(pid.ToString(CultureInfo.InvariantCulture) + " (" + ReadCommandLine(pid) + ")");
+                }
+
+                return String.Join(", ", parts);
+            }
+
+            /// <summary>
+            /// Live (non-zombie) members of the group read from <c>/proc</c>, or null when this host has no readable
+            /// <c>/proc</c>.
+            /// </summary>
+            private static List<int>? ReadLinuxMembers(int processGroup)
+            {
+                if (!OperatingSystem.IsLinux()) return null;
+                List<int> members = new List<int>();
+                try
+                {
+                    foreach (string directory in Directory.EnumerateDirectories("/proc"))
+                    {
+                        if (!Int32.TryParse(Path.GetFileName(directory), NumberStyles.None, CultureInfo.InvariantCulture, out int pid)) continue;
+                        string stat;
+                        try
+                        {
+                            stat = File.ReadAllText(Path.Combine(directory, "stat"));
+                        }
+                        catch (Exception)
+                        {
+                            // The process exited during the read.
+                            continue;
+                        }
+
+                        int close = stat.LastIndexOf(')');
+                        if (close < 0 || close + 1 >= stat.Length) continue;
+                        string[] fields = stat.Substring(close + 1).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                        // After the name: state, parent, process group.
+                        if (fields.Length < 3) continue;
+                        if (fields[0] == "Z" || fields[0] == "X") continue;
+                        if (!Int32.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out int group)) continue;
+                        if (group == processGroup) members.Add(pid);
+                    }
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
+
+                members.Sort();
+                return members;
+            }
+
+            private static string ReadCommandLine(int pid)
+            {
+                try
+                {
+                    string line = File.ReadAllText("/proc/" + pid.ToString(CultureInfo.InvariantCulture) + "/cmdline").Replace('\0', ' ').Trim();
+                    if (line.Length > MaxDescribedCommandChars) line = line.Substring(0, MaxDescribedCommandChars) + "...";
+                    return line.Length == 0 ? "unreadable" : line;
+                }
+                catch (Exception)
+                {
+                    return "unreadable";
+                }
+            }
+
+            /// <summary>
+            /// Resolve a file name the way Process.Start does on Unix: a rooted path as given, then the directory of
+            /// the running executable, then the current directory, then each PATH entry. Returns the full path only
+            /// when the file exists and this process may execute it.
+            /// </summary>
+            private static string? ResolveExecutable(string fileName)
+            {
+                if (String.IsNullOrEmpty(fileName)) return null;
+
+                string? candidate = null;
+                if (Path.IsPathRooted(fileName))
+                {
+                    candidate = fileName;
+                }
+                else
+                {
+                    string? processPath = Environment.ProcessPath;
+                    string? processDirectory = String.IsNullOrEmpty(processPath) ? null : Path.GetDirectoryName(processPath);
+                    if (processDirectory != null && File.Exists(Path.Combine(processDirectory, fileName)))
+                        candidate = Path.Combine(processDirectory, fileName);
+                    else if (File.Exists(Path.Combine(Directory.GetCurrentDirectory(), fileName)))
+                        candidate = Path.Combine(Directory.GetCurrentDirectory(), fileName);
+                    else
+                        candidate = FindExecutableOnPath(fileName);
+                }
+
+                if (candidate == null || !IsExecutableFile(candidate)) return null;
+                return Path.GetFullPath(candidate);
+            }
+
+            private static string? FindExecutableOnPath(string fileName)
+            {
+                string? path = Environment.GetEnvironmentVariable("PATH");
+                if (String.IsNullOrEmpty(path)) return null;
+                foreach (string directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string candidate = Path.Combine(directory, fileName);
+                    if (IsExecutableFile(candidate)) return candidate;
+                }
+
+                return null;
+            }
+
+            private static bool IsExecutableFile(string path)
+            {
+                if (!File.Exists(path)) return false;
+                try
+                {
+                    return access(path, AccessExecute) == 0;
+                }
+                catch (Exception ex) when (ex is DllNotFoundException || ex is EntryPointNotFoundException)
+                {
+                    return false;
+                }
+            }
+
+            [DllImport("libc", SetLastError = true)]
+            private static extern int kill(int pid, int sig);
+
+            [DllImport("libc", SetLastError = true)]
+            private static extern int getpgid(int pid);
+
+            [DllImport("libc")]
+            private static extern int getpgrp();
+
+            [DllImport("libc", SetLastError = true)]
+            private static extern int access(string path, int mode);
         }
 
         /// <summary>

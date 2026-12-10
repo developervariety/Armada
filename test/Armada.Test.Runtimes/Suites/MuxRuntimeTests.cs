@@ -370,6 +370,43 @@ namespace Armada.Test.Runtimes.Suites
                     try { Directory.Delete(scratch, true); } catch { }
                 }
             });
+
+            await RunTest("A Final Message Mux Wrote Itself Has Leaked Reasoning Removed", async () =>
+            {
+                if (OperatingSystem.IsWindows()) return;
+
+                string scratch = Path.Combine(Path.GetTempPath(), "armada_mux_reasoning_" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(scratch);
+                try
+                {
+                    // The stand-in writes --output-last-message itself, as mux does on a clean exit.
+                    string stub = Path.Combine(scratch, "mux-stub.sh");
+                    File.WriteAllText(stub,
+                        "#!/bin/sh\n"
+                        + "cat >/dev/null\n"
+                        + "out=\"\"\n"
+                        + "while [ $# -gt 0 ]; do\n"
+                        + "  if [ \"$1\" = \"--output-last-message\" ]; then out=\"$2\"; fi\n"
+                        + "  shift\n"
+                        + "done\n"
+                        + "printf '<think>\\nplan the edit\\n</think>\\n\\nDone.\\n[ARMADA:RESULT] COMPLETE\\n' > \"$out\"\n"
+                        + "exit 0\n",
+                        new System.Text.UTF8Encoding(false));
+                    File.SetUnixFileMode(stub, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+                    InspectableMuxRuntime runtime = CreateRuntime();
+                    runtime.ExecutablePath = stub;
+                    string finalPath = Path.Combine(scratch, "final.txt");
+                    int? exitCode = await FinalReplyProcessTestHelper.StartAndWaitAsync(runtime, scratch, finalPath).ConfigureAwait(false);
+
+                    AssertEqual((int?)0, exitCode, "the stand-in exits cleanly");
+                    AssertEqual("Done.\n[ARMADA:RESULT] COMPLETE", File.ReadAllText(finalPath), "the think block is removed from the file mux wrote");
+                }
+                finally
+                {
+                    try { Directory.Delete(scratch, true); } catch { }
+                }
+            });
         }
     }
 }

@@ -723,6 +723,18 @@ Research, and Audit mode:
   Answer it, then re-dispatch the stage with the
   answer in its brief.
 
+### A Research or Audit Judge does not run commands
+
+A Judge takes its voyage's mode. In Research or Audit mode it gets the
+report-only Judge contract: it validates the report and its evidence, and it
+does not edit, commit, push, or order or run build, unit test or suite
+commands. No Research or Audit role gives a voyage an independent Judge run. A
+voyage that needs independent command evidence names a native Check on the
+exact commit in its description or linked objective, and the Judge reviews the
+staged record. Do not give a Research or Audit Judge an acceptance criterion
+that it must run a build or test itself. See
+[Research and Audit Judge execution](PIPELINES.md#research-and-audit-judge-execution).
+
 ### A report-only Worker that ends COMPLETE with an unfinished report
 
 A Research or Audit Worker that ends with `[ARMADA:RESULT] COMPLETE` while its

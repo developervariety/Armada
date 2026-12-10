@@ -459,6 +459,16 @@ namespace Armada.Server
                 };
                 runtime.OnProcessExited += (pid, code) => exitSource.TrySetResult(code);
 
+                // Why a turn failed: the harness's own error (a Mux error event, a Codex error) or its last readable
+                // lines without terminal escape codes, so a failure says more than its exit code. Every stdout and
+                // stderr line reaches this handler. Activity records are runtime telemetry (a provider failure among them
+                // fails the turn on its own), so they are not part of the reason.
+                CaptainFailureReason failureReason = new CaptainFailureReason();
+                runtime.OnOutputReceived += (pid, line) =>
+                {
+                    if (!ActivityRecords.IsActivityRecord(line)) failureReason.Observe(line);
+                };
+
                 processId = await runtime.StartAsync(
                     workingDirectory,
                     prompt,
@@ -520,9 +530,12 @@ namespace Armada.Server
 
                 if (String.IsNullOrWhiteSpace(reply))
                 {
-                    return Fail(exitCode.HasValue && exitCode.Value != 0
+                    string noReply = exitCode.HasValue && exitCode.Value != 0
                         ? "The captain exited with code " + exitCode.Value + " before producing a response."
-                        : "The captain produced no response.");
+                        : "The captain produced no response.";
+                    string? why = failureReason.Reason;
+                    if (why != null) _Logging.Warn(_Header + "chat turn for captain " + captainId + " (" + captain.Runtime + ") failed: " + why);
+                    return Fail(CaptainFailureReason.Append(noReply, why));
                 }
 
                 // For non-Mux runtimes, lift the prompt-instructed <thinking> block out of the reply so it

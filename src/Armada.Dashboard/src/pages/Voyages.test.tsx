@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, expect, test, vi } from 'vitest';
 
@@ -45,6 +45,31 @@ test('sends the status filter to the server and keeps server pagination totals',
   await waitFor(() => expect(listVoyages).toHaveBeenLastCalledWith(
     expect.objectContaining({ pageNumber: 2, filters: expect.objectContaining({ status: 'Failed' }) }),
   ));
+});
+
+test('shows when each voyage was created and completed, with - until it finishes, and keeps server ordering', async () => {
+  vi.mocked(listVoyages).mockResolvedValue({
+    success: true, pageNumber: 1, pageSize: 25, totalPages: 1, totalRecords: 2, totalMs: 1,
+    objects: [
+      { id: 'vyg_done', title: 'Gateway hardening', status: 'Complete', createdUtc: '2026-10-04T00:00:00Z', completedUtc: '2026-10-05T12:00:00Z', lastUpdateUtc: '2026-10-05T12:00:00Z' },
+      { id: 'vyg_open', title: 'Docs sweep', status: 'InProgress', createdUtc: '2026-10-06T00:00:00Z', completedUtc: null, lastUpdateUtc: '2026-10-06T00:00:00Z' },
+    ] as never,
+  });
+  render(<MemoryRouter><Voyages /></MemoryRouter>);
+  const done = (await screen.findByText('Gateway hardening')).closest('tr')!;
+  expect(screen.getByRole('columnheader', { name: /^Created/ })).toBeInTheDocument();
+  expect(screen.getByRole('columnheader', { name: /^Completed/ })).toBeInTheDocument();
+  expect(within(done).getByText('2026-10-04T00:00:00Z')).toHaveAttribute('title', '2026-10-04T00:00:00Z');
+  expect(within(done).getByText('2026-10-05T12:00:00Z')).toHaveAttribute('title', '2026-10-05T12:00:00Z');
+  const headers = screen.getAllByRole('columnheader').map((header) => header.textContent ?? '');
+  const openCells = within(screen.getByText('Docs sweep').closest('tr')!).getAllByRole('cell');
+  expect(openCells[headers.findIndex((text) => text.startsWith('Completed'))]).toHaveTextContent(/^-$/);
+  expect(openCells[headers.findIndex((text) => text.startsWith('Created'))]).toHaveTextContent('2026-10-06T00:00:00Z');
+
+  // The rows stay in the order the server returned; the page is never re-sorted on the client.
+  const titles = screen.getAllByRole('row').map((row) => row.textContent ?? '').filter((text) => text.includes('Gateway') || text.includes('Docs sweep'));
+  expect(titles[0]).toContain('Gateway hardening');
+  expect(titles[1]).toContain('Docs sweep');
 });
 
 test('cancels exactly the selected voyages', async () => {

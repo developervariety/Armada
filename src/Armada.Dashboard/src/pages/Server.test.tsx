@@ -57,6 +57,20 @@ describe('Server settings drafts', () => {
     expect(screen.getByText('WebSocket Port').parentElement?.querySelector('.mono')).toHaveTextContent('7890');
   });
 
+  it('shows the Codex MCP config as a config.toml table whose HTTP url is the /mcp endpoint', async () => {
+    vi.mocked(getSettings).mockResolvedValue(saved(4) as never);
+    render(<Server />);
+    await waitFor(() => expect(screen.getByText('~/.codex/config.toml -> [mcp_servers.armada]')).toBeInTheDocument());
+    const codexBlocks = Array.from(document.querySelectorAll('pre.settings-config-code'))
+      .map((block) => block.textContent ?? '')
+      .filter((text) => text.includes('[mcp_servers.armada]'));
+    expect(codexBlocks).toEqual([
+      '[mcp_servers.armada]\nurl = "http://localhost:7891/mcp"\n',
+      '[mcp_servers.armada]\ncommand = "armada"\nargs = ["mcp", "stdio"]\n',
+    ]);
+    expect(screen.queryByText('~/.codex/config.json -> mcpServers.armada')).toBeNull();
+  });
+
   it('keeps an unsaved edit when the auto-refresh reloads settings', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.mocked(getSettings).mockResolvedValue(saved(4) as never);

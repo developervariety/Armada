@@ -489,6 +489,36 @@ namespace Armada.Test.Runtimes.Suites
                     Directory.Delete(directory, true);
                 }
             });
+
+            if (OperatingSystem.IsWindows())
+            {
+                SkipTest("ProcessFinalReply_RemovesLeakedReasoning", "the provider stub is a POSIX shell script");
+            }
+            else await RunTest("ProcessFinalReply_RemovesLeakedReasoning", async () =>
+            {
+                string directory = Path.Combine(Path.GetTempPath(), "armada-cursor-reasoning-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(directory);
+                string finalPath = Path.Combine(directory, "final.txt");
+                try
+                {
+                    // An open model behind a chat template that opens the think block in the prompt emits only the
+                    // closing tag, so the reply starts with reasoning.
+                    string executable = FinalReplyProcessTestHelper.CreateExecutable(directory, new[]
+                    {
+                        "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"I should check the tests first.\\nThey pass.</think>\\n\\n[ARMADA:VERDICT] PASS\"}"
+                    }, 0);
+                    InspectableCursorRuntime runtime = CreateRuntime();
+                    runtime.ExecutablePath = executable;
+
+                    int? exitCode = await FinalReplyProcessTestHelper.StartAndWaitAsync(runtime, directory, finalPath).ConfigureAwait(false);
+                    AssertEqual((int?)0, exitCode, "A successful terminal result exits successfully.");
+                    AssertEqual("[ARMADA:VERDICT] PASS", File.ReadAllText(finalPath), "The reasoning before a bare closing tag is not part of the final reply.");
+                }
+                finally
+                {
+                    Directory.Delete(directory, true);
+                }
+            });
         }
     }
 }

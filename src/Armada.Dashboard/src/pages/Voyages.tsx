@@ -26,7 +26,7 @@ const VOYAGE_STATUSES = ['Open', 'InProgress', 'Complete', 'Failed', 'Cancelled'
 
 export default function Voyages() {
   const navigate = useNavigate();
-  const { t } = useLocale();
+  const { t, formatRelativeTime, formatDateTime } = useLocale();
   const { pushToast } = useNotifications();
   const [voyages, setVoyages] = useState<Voyage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -84,6 +84,14 @@ export default function Voyages() {
     { key: 'autoPush', label: t('Auto Push'), defaultHidden: true, render: v => v.autoPush != null ? (v.autoPush ? t('Yes') : t('No')) : '-' },
     { key: 'autoCreatePullRequests', label: t('Auto Create PRs'), defaultHidden: true, render: v => v.autoCreatePullRequests != null ? (v.autoCreatePullRequests ? t('Yes') : t('No')) : '-' },
     { key: 'landingMode', label: t('Landing Mode'), render: v => v.landingMode || '-' },
+    {
+      key: 'created', label: t('Created'), headerTitle: t('When the voyage was created. Hover a cell for the exact time.'), cellClassName: 'text-dim',
+      render: v => <span style={{ whiteSpace: 'nowrap' }} title={formatDateTime(v.createdUtc)}>{formatRelativeTime(v.createdUtc)}</span>,
+    },
+    {
+      key: 'completed', label: t('Completed'), headerTitle: t('When the voyage finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.'), cellClassName: 'text-dim',
+      render: v => (v.completedUtc ? <span style={{ whiteSpace: 'nowrap' }} title={formatDateTime(v.completedUtc)}>{formatRelativeTime(v.completedUtc)}</span> : '-'),
+    },
     { key: 'actions', label: t('Actions'), fixed: true, className: 'text-right', render: v => <span onClick={e => e.stopPropagation()}><ActionMenu id={`voyage-${v.id}`} items={[
       { label: 'View Detail', onClick: () => navigate(`/voyages/${v.id}`) },
       { label: 'View Status', onClick: () => handleViewStatus(v.id) },
