@@ -442,6 +442,40 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertEqual(0, result.MissionCount, "MissionCount stays 0 on the unbounded path");
                 return Task.CompletedTask;
             });
+
+            await RunTest("Parse_OneSliceVersionedPlanNeedsNoIntegrationSlice", () =>
+            {
+                string single = MakeSingleSlicePlan(MissionJson("Only change", "Implement the change", "implementation", "null", "AC-1", "A"));
+                ArchitectParseResult valid = CreateSut().Parse(single);
+                AssertEqual(ArchitectParseVerdict.Valid, valid.Verdict, "a change that fits one slice is a valid plan with no integration slice");
+                AssertEqual(1, valid.Missions.Count, "the plan is one slice");
+                AssertFalse(valid.Missions[0].WaitForOtherMissions, "the one slice waits for nothing");
+
+                string investigation = MakeSingleSlicePlan(MissionJson("Only study", "Study the change", "investigation", "null", "AC-1", "A"));
+                AssertEqual(ArchitectParseVerdict.Valid, CreateSut().Parse(investigation).Verdict, "one investigation slice is valid");
+
+                ArchitectParseResult lone = CreateSut().Parse(MakeSingleSlicePlan(MissionJson("Integrate", "Join branches", "integration", "null", "AC-1", "integration")));
+                AssertEqual(ArchitectParseVerdict.StructuralFailure, lone.Verdict, "a lone integration slice has nothing to integrate");
+                AssertTrue(lone.Errors.Exists(error => error.Message.Contains("single-mission plan has nothing to integrate", System.StringComparison.Ordinal)),
+                    "the refusal names the single-mission rule");
+
+                string waiting = MakeSingleSlicePlan(MissionJson("Only change", "Implement the change", "implementation", "null", "AC-1", "A")
+                    .Replace("\"dependsOn\":null", "\"dependsOn\":null,\"waitForOtherMissions\":true"));
+                AssertEqual(ArchitectParseVerdict.StructuralFailure, CreateSut().Parse(waiting).Verdict, "a lone slice cannot wait for other missions");
+
+                string noIntegration = MakeVersionedPlan().Replace(
+                    MissionJson("Integrate", "Join branches", "integration", "1", "AC-3", "integration"),
+                    MissionJson("Branch C", "Implement C", "implementation", "1", "AC-3", "C"));
+                ArchitectParseResult multi = CreateSut().Parse(noIntegration);
+                AssertEqual(ArchitectParseVerdict.StructuralFailure, multi.Verdict, "two or more slices still need a final integration slice");
+                AssertTrue(multi.Errors.Exists(error => error.Message.Contains("with two or more missions, the final mission must be integration", System.StringComparison.Ordinal)),
+                    "the refusal names the multi-slice rule");
+                return Task.CompletedTask;
+            });
         }
+
+        private static string MakeSingleSlicePlan(string mission) =>
+            "```armada-plan\n{\"contractVersion\":3,\"requirements\":[\"REQ-1\"],\"decisions\":[\"Use routing defaults\"],\"missions\":["
+            + mission + "]}\n```";
     }
 }

@@ -851,7 +851,8 @@ namespace Armada.Test.Unit.Suites.Services
                 Mission implTests = new Mission("t", "d") { Persona = "TestEngineer", Mode = MissionModeEnum.Implementation };
                 Mission implJudge = new Mission("j", "d") { Persona = "Judge", Mode = MissionModeEnum.Implementation };
                 Mission researchTests = new Mission("r", "d") { Persona = "TestEngineer", Mode = MissionModeEnum.Research };
-                Mission researchWorker = new Mission("rw", "d") { Persona = "Worker", Mode = MissionModeEnum.Research };
+                Mission researchLinter = new Mission("rl", "d") { Persona = "Linter", Mode = MissionModeEnum.Research };
+                Mission researchJudge = new Mission("rj", "d") { Persona = "Judge", Mode = MissionModeEnum.Research };
 
                 foreach (Mission worker in new[] { implWorker, implTests })
                 {
@@ -861,12 +862,41 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertFalse(note.Contains("- First criterion.", StringComparison.Ordinal), "a met criterion is not listed");
                 }
 
-                foreach (Mission reviewer in new[] { implJudge, researchTests, researchWorker })
+                foreach (Mission reviewer in new[] { implJudge, researchTests, researchLinter, researchJudge })
                 {
                     string note = MissionService.BuildPartialUnmetCriteriaNote(reviewer, criteria, unmet);
                     AssertFalse(note.Contains("Complete these before you finish", StringComparison.Ordinal), reviewer.Persona + " in " + reviewer.Mode + " is not told to do the work");
                     AssertContains("report each one still unmet as a finding", note, reviewer.Persona + " in " + reviewer.Mode + " checks and reports");
                     AssertContains("Do not do the prior stage's work yourself", note, "the reviewer keeps its role");
+                    AssertContains("handoff-outcome check", note, "the note keeps the text its repeat guard reads");
+                }
+
+                await Task.CompletedTask;
+            });
+
+            await RunTest("Partial-outcome note asks a report-producing read-only Worker to finish the report without product writes", async () =>
+            {
+                List<string> criteria = new List<string> { "First criterion.", "Census covers every row." };
+                List<int> unmet = new List<int> { 2 };
+
+                Mission researchWorker = new Mission("rw", "d") { Persona = "Worker", Mode = MissionModeEnum.Research };
+                Mission researchRevision = new Mission("[Worker] Revise the Report", "Address every finding and issue a full replacement report.")
+                {
+                    Persona = null,
+                    Mode = MissionModeEnum.Research
+                };
+                Mission auditWorker = new Mission("aw", "d") { Persona = "Worker", Mode = MissionModeEnum.Audit };
+
+                foreach (Mission writer in new[] { researchWorker, researchRevision, auditWorker })
+                {
+                    string note = MissionService.BuildPartialUnmetCriteriaNote(writer, criteria, unmet);
+                    string label = (writer.Persona ?? "(default Worker)") + " in " + writer.Mode;
+                    AssertFalse(note.Contains("Do not do the prior stage's work yourself", StringComparison.Ordinal), label + " is not forbidden to finish its own report");
+                    AssertContains("complete the missing report work for these before you finish", note, label + " completes the report");
+                    AssertContains("do not edit product files, build, run tests, commit, or push", note, label + " keeps its read-only boundary");
+                    AssertFalse(note.Contains("Complete these before you finish", StringComparison.Ordinal), label + " does not get the implementation wording");
+                    AssertContains("- Census covers every row.", note, "the unmet criterion is listed");
+                    AssertFalse(note.Contains("- First criterion.", StringComparison.Ordinal), "a met criterion is not listed");
                     AssertContains("handoff-outcome check", note, "the note keeps the text its repeat guard reads");
                 }
 

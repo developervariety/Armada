@@ -213,6 +213,7 @@ namespace Armada.Core.Services
                     if (parsed[index].WaitForOtherMissions)
                         worker.IntegrationBarrier = CreatePreparingIntegrationBarrier(architect, worker, parsed);
                     worker = await _Database.Missions.CreateAsync(worker, token).ConfigureAwait(false);
+                    await CopyPlaybookSnapshotsAsync(firstTemplate.Id, worker.Id, token).ConfigureAwait(false);
                     roots.Add(worker);
                     rows.Add(worker);
                 }
@@ -388,6 +389,7 @@ namespace Armada.Core.Services
                     child.IsEvaluation = expected.IsEvaluation;
                     child.StageOrder = null;
                     child = await _Database.Missions.CreateAsync(child, token).ConfigureAwait(false);
+                    await CopyPlaybookSnapshotsAsync(expected.Id, child.Id, token).ConfigureAwait(false);
                     rows.Add(child);
                 }
                 else if (!frozen && child.Description != parsed.Description)

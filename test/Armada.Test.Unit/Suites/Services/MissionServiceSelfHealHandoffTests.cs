@@ -30,7 +30,7 @@ namespace Armada.Test.Unit.Suites.Services
             return logging;
         }
 
-        private static string CreateVersionedArchitectPlan(bool includeSecondBranch, bool singleIntegration)
+        private static string CreateVersionedArchitectPlan(bool includeSecondBranch, bool singleIntegration, bool singleImplementation = false)
         {
             VersionedArchitectPlan plan = new VersionedArchitectPlan
             {
@@ -41,6 +41,10 @@ namespace Armada.Test.Unit.Suites.Services
             if (singleIntegration)
             {
                 plan.Missions.Add(CreateVersionedPlanMission("Solo integration", "integration", "Join existing work.", null, true, "AC-1"));
+            }
+            else if (singleImplementation)
+            {
+                plan.Missions.Add(CreateVersionedPlanMission("Only change", "implementation", "Implement the only change.", null, false, "AC-1"));
             }
             else
             {
@@ -1666,6 +1670,52 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
+            await RunTest("RecoverDanglingHandoffs_ArchitectRecreatedSliceAndClonedStagesKeepTheTemplatePlaybooks", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    ArmadaSettings settings = CreateSettings();
+                    MissionService missions = CreateMissionService(testDb.Driver, settings);
+                    Vessel vessel = await CreateVesselAsync(testDb.Driver, settings).ConfigureAwait(false);
+                    Voyage voyage = await testDb.Driver.Voyages.CreateAsync(
+                        new Voyage("Interrupted fan-out with playbooks") { Status = VoyageStatusEnum.InProgress }).ConfigureAwait(false);
+
+                    Mission architect = new Mission("[Architect] Plan", "Plan the work.");
+                    architect.VesselId = vessel.Id;
+                    architect.VoyageId = voyage.Id;
+                    architect.Persona = "Architect";
+                    architect.Status = MissionStatusEnum.WorkProduced;
+                    architect.AgentOutput =
+                        "[ARMADA:MISSION]\ntitle: First slice\ndescription: Implement the first slice.\n[/ARMADA:MISSION]\n" +
+                        "[ARMADA:MISSION]\ntitle: Second slice\ndescription: Implement the second slice.\n[/ARMADA:MISSION]";
+                    architect = await testDb.Driver.Missions.CreateAsync(architect).ConfigureAwait(false);
+
+                    string firstBrief = MissionService.ArchitectDerivedBriefPreamble + "\n\nImplement the first slice.";
+                    Mission firstWorker = await CreateArchitectSliceStageAsync(testDb.Driver, vessel, voyage, architect,
+                        "First slice [Worker]", "Worker", "<!-- ARMADA:ARCHITECT-HANDOFF -->\n" + firstBrief, architect.Id).ConfigureAwait(false);
+                    Mission firstJudge = await CreateArchitectSliceStageAsync(testDb.Driver, vessel, voyage, architect,
+                        "First slice [Judge]", "Judge", firstBrief, firstWorker.Id).ConfigureAwait(false);
+                    List<MissionPlaybookSnapshot> snapshot = new List<MissionPlaybookSnapshot>
+                    {
+                        new MissionPlaybookSnapshot { FileName = "STYLE.md", Content = "Use explicit types.", DeliveryMode = PlaybookDeliveryModeEnum.InlineFullContent }
+                    };
+                    await testDb.Driver.Playbooks.SetMissionSnapshotsAsync(firstWorker.Id, snapshot).ConfigureAwait(false);
+                    await testDb.Driver.Playbooks.SetMissionSnapshotsAsync(firstJudge.Id, snapshot).ConfigureAwait(false);
+
+                    await missions.RecoverDanglingHandoffsAsync().ConfigureAwait(false);
+
+                    List<Mission> rows = await testDb.Driver.Missions.EnumerateByVoyageAsync(voyage.Id).ConfigureAwait(false);
+                    Mission secondWorker = rows.Single(m => m.Title == "Second slice [Worker]");
+                    Mission secondJudge = rows.Single(m => m.Title == "Second slice [Judge]");
+                    foreach (Mission stage in new[] { secondWorker, secondJudge })
+                    {
+                        List<MissionPlaybookSnapshot> stored = await testDb.Driver.Playbooks.GetMissionSnapshotsAsync(stage.Id).ConfigureAwait(false);
+                        AssertEqual(1, stored.Count, stage.Title + " created by recovery keeps the voyage's playbook");
+                        AssertEqual("Use explicit types.", stored[0].Content, stage.Title + " keeps the playbook content");
+                    }
+                }
+            });
+
             await RunTest("RecoverDanglingHandoffs_VersionedParallelPlanAcceptsExactTerminalMembers", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
@@ -1724,7 +1774,7 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
-            await RunTest("RecoverDanglingHandoffs_SingleIntegrationAcceptsEmptyBarrier", async () =>
+            await RunTest("RecoverDanglingHandoffs_OneSlicePlanNeedsNoBarrier_AndALoneIntegrationSliceIsHeld", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
                 {
@@ -1732,9 +1782,9 @@ namespace Armada.Test.Unit.Suites.Services
                     MissionService missions = CreateMissionService(testDb.Driver, settings);
                     Vessel vessel = await CreateVesselAsync(testDb.Driver, settings).ConfigureAwait(false);
                     Voyage voyage = await testDb.Driver.Voyages.CreateAsync(
-                        new Voyage("Zero prior branches") { Status = VoyageStatusEnum.InProgress }).ConfigureAwait(false);
-                    string output = CreateVersionedArchitectPlan(includeSecondBranch: false, singleIntegration: true);
-                    Mission architect = new Mission("[Architect] Single integration", "Plan integration.")
+                        new Voyage("One slice") { Status = VoyageStatusEnum.InProgress }).ConfigureAwait(false);
+                    string output = CreateVersionedArchitectPlan(includeSecondBranch: false, singleIntegration: false, singleImplementation: true);
+                    Mission architect = new Mission("[Architect] One slice", "Plan one change.")
                     {
                         VesselId = vessel.Id,
                         VoyageId = voyage.Id,
@@ -1744,15 +1794,45 @@ namespace Armada.Test.Unit.Suites.Services
                     };
                     architect = await testDb.Driver.Missions.CreateAsync(architect).ConfigureAwait(false);
                     string brief = GetVersionedSliceBrief(output, 0);
-                    Mission integration = await CreateArchitectSliceStageAsync(testDb.Driver, vessel, voyage, architect,
-                        "Solo integration [Worker]", "Worker", "<!-- ARMADA:ARCHITECT-HANDOFF -->\n" + brief, architect.Id).ConfigureAwait(false);
+                    Mission slice = await CreateArchitectSliceStageAsync(testDb.Driver, vessel, voyage, architect,
+                        "Only change [Worker]", "Worker", "<!-- ARMADA:ARCHITECT-HANDOFF -->\n" + brief, architect.Id).ConfigureAwait(false);
 
                     await missions.RecoverDanglingHandoffsAsync().ConfigureAwait(false);
-                    Mission? accepted = await testDb.Driver.Missions.ReadAsync(integration.Id).ConfigureAwait(false);
-                    AssertEqual(MissionIntegrationBarrierPhaseEnum.Accepted, accepted!.IntegrationBarrier!.Phase,
-                        "A zero-branch final integration accepts its empty barrier during recovery.");
-                    AssertEqual(0, accepted.IntegrationBarrier.Members.Count, "No prior branch means an empty member list.");
-                    AssertEqual(MissionStatusEnum.Pending, accepted.Status, "Acceptance does not complete or dispatch the integration mission.");
+                    Mission? recovered = await testDb.Driver.Missions.ReadAsync(slice.Id).ConfigureAwait(false);
+                    Mission? planner = await testDb.Driver.Missions.ReadAsync(architect.Id).ConfigureAwait(false);
+                    AssertNull(recovered!.IntegrationBarrier, "A one-slice plan has nothing to integrate, so its slice carries no barrier.");
+                    AssertEqual(MissionStatusEnum.Pending, recovered.Status, "Recovery does not complete or dispatch the slice.");
+                    AssertFalse(planner!.HeldForOperatorReview, "A valid one-slice plan is not held.");
+                    AssertContains("<!-- armada:fanout-complete -->", planner.Description, "The one-slice fan-out records its completion marker.");
+                }
+
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    ArmadaSettings settings = CreateSettings();
+                    MissionService missions = CreateMissionService(testDb.Driver, settings);
+                    Vessel vessel = await CreateVesselAsync(testDb.Driver, settings).ConfigureAwait(false);
+                    Voyage voyage = await testDb.Driver.Voyages.CreateAsync(
+                        new Voyage("Lone integration") { Status = VoyageStatusEnum.InProgress }).ConfigureAwait(false);
+                    string output = CreateVersionedArchitectPlan(includeSecondBranch: false, singleIntegration: true);
+                    AssertEqual(ArchitectParseVerdict.StructuralFailure, new ArchitectOutputParser().Parse(output).Verdict,
+                        "A lone integration slice is not a valid plan.");
+                    Mission architect = new Mission("[Architect] Single integration", "Plan integration.")
+                    {
+                        VesselId = vessel.Id,
+                        VoyageId = voyage.Id,
+                        Persona = "Architect",
+                        Status = MissionStatusEnum.WorkProduced,
+                        AgentOutput = output
+                    };
+                    architect = await testDb.Driver.Missions.CreateAsync(architect).ConfigureAwait(false);
+                    Mission integration = await CreateArchitectSliceStageAsync(testDb.Driver, vessel, voyage, architect,
+                        "Solo integration [Worker]", "Worker", "<!-- ARMADA:ARCHITECT-HANDOFF -->\nJoin existing work.", architect.Id).ConfigureAwait(false);
+
+                    await missions.RecoverDanglingHandoffsAsync().ConfigureAwait(false);
+                    Mission? held = await testDb.Driver.Missions.ReadAsync(integration.Id).ConfigureAwait(false);
+                    AssertNull(held!.IntegrationBarrier, "No empty barrier is accepted for a lone integration slice.");
+                    AssertTrue((await testDb.Driver.Missions.ReadAsync(architect.Id).ConfigureAwait(false))!.HeldForOperatorReview,
+                        "The invalid stored plan is held for the operator instead of fanned out.");
                 }
             });
 

@@ -28,9 +28,13 @@ namespace Armada.Core.Services
             for (int i = 0; i < plan.Missions.Count; i++)
                 ValidateMission(plan, plan.Missions[i], i, titles, criteriaIds, covered, checkedDecisions, errors);
 
+            // Integration brings two or more slices together. A change that fits one slice has nothing to integrate,
+            // and an integration slice there costs a full extra Worker, Test Engineer and Judge round that changes nothing.
             VersionedArchitectPlanMission final = plan.Missions.LastOrDefault()!;
-            if (final != null && (final.Kind != "integration" || !final.WaitForOtherMissions))
-                errors.Add("the final mission must be integration with waitForOtherMissions=true");
+            if (plan.Missions.Count >= 2 && final != null && (final.Kind != "integration" || !final.WaitForOtherMissions))
+                errors.Add("with two or more missions, the final mission must be integration with waitForOtherMissions=true");
+            if (plan.Missions.Count == 1 && final != null && (final.Kind == "integration" || final.WaitForOtherMissions))
+                errors.Add("a single-mission plan has nothing to integrate: make it an implementation or investigation mission with waitForOtherMissions=false");
             foreach (string id in plan.Requirements)
                 if (!covered.Contains(id)) errors.Add("requirement " + id + " has no acceptance criterion");
             if (plan.ContractVersion == 3)

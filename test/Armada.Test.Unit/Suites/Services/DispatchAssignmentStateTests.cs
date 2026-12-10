@@ -1664,6 +1664,8 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertEqual(vessel.Id, reassigned[0].VesselId ?? "(null)", "The event carries the vessel");
                     AssertContains(previous.Id, reassigned[0].Payload ?? "", "The payload names the captain the mission left");
                     AssertContains(replacement.Id, reassigned[0].Payload ?? "", "The payload names the captain the mission joined");
+                    AssertContains("(cause: unknown)", reassigned[0].Message, "A move with no recorded retry or restart says its cause is unknown");
+                    AssertContains("\"CauseKnown\":false", reassigned[0].Payload ?? "", "The payload marks the cause as not known");
 
                     AssertEqual(replacement.Id, (await testDb.Driver.Signals.ReadAsync(missionMail.Id).ConfigureAwait(false))!.ToCaptainId ?? "(null)", "Unread mission mail follows the mission");
                     AssertEqual(replacement.Id, (await testDb.Driver.Signals.ReadAsync(waitingMail.Id).ConfigureAwait(false))!.ToCaptainId ?? "(null)", "Mail sent while the mission had no captain reaches its next captain");

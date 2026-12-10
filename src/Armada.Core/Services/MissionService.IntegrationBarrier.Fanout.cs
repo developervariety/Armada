@@ -34,7 +34,8 @@ namespace Armada.Core.Services
         private async Task<bool> EnsurePreparingIntegrationBarrierAsync(
             Mission architect, Mission integration, IReadOnlyList<ParsedArchitectMission> parsed, CancellationToken token)
         {
-            if (parsed.Count == 0 || !parsed[parsed.Count - 1].WaitForOtherMissions) return true;
+            // A barrier joins two or more slices; a one-slice plan has no other branch to wait for.
+            if (parsed.Count < 2 || !parsed[parsed.Count - 1].WaitForOtherMissions) return true;
             if (integration.IntegrationBarrierInvalid) return false;
             string expectedHash = ComputeArchitectPlanHash(parsed);
             MissionIntegrationBarrier? current = integration.IntegrationBarrier;

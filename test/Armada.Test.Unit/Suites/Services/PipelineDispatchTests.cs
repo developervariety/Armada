@@ -1151,6 +1151,124 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
+            // The runtime fan-out reads legacy blocks that end at the next opening marker or the end of the output.
+            // A block whose title is a control line, or the captain's closing outcome swallowed by an open trailing
+            // block, is never a mission: it would dispatch a Worker with no task and clone its whole review chain.
+            await RunTest("Architect runtime fan-out never dispatches a control-line block or the captain's closing outcome", async () =>
+            {
+                ArchitectOutputParser parser = new ArchitectOutputParser();
+                string observed =
+                    "The plan has one slice.\n" +
+                    "[ARMADA:MISSION]\n" +
+                    "title: Write the reader\n" +
+                    "description: Read the catalogue file and report each row.\n" +
+                    "[ARMADA:MISSION]\n" +
+                    "[ARMADA:RESULT] COMPLETE\n";
+                string terminatedControl =
+                    "[ARMADA:MISSION]\n" +
+                    "title: Write the reader\n" +
+                    "description: Read the catalogue file and report each row.\n" +
+                    "[ARMADA:MISSION-END]\n" +
+                    "[ARMADA:MISSION]\n" +
+                    "[ARMADA:VERDICT] PASS\n" +
+                    "[ARMADA:MISSION-END]\n";
+                string legacyTitleOnly =
+                    "[ARMADA:MISSION] Add the reader\n" +
+                    "[ARMADA:MISSION] Add the writer\n\n" +
+                    "[ARMADA:RESULT] COMPLETE\n";
+
+                AssertEqual(ArchitectParseVerdict.StructuralFailure, parser.Parse(observed).Verdict, "The operator parse tool refuses the observed output");
+
+                foreach (string output in new[] { observed, terminatedControl })
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())
+                    {
+                        PlannerHandoffOutcome outcome = await RunArchitectHandoffAsync(testDb, new DirCreatingGitStub(),
+                            startFromRef: null, recordedStartCommit: null, dependsOnPredecessor: false, headCommit: RecoveryTipCommit,
+                            diff: "", output: output).ConfigureAwait(false);
+                        List<Mission> stages = outcome.VoyageMissions.Where(m => m.Id != outcome.Architect.Id).ToList();
+                        AssertEqual(1, stages.Count, "Only the intended slice exists; no extra pipeline stage is created");
+                        AssertContains("Write the reader", stages[0].Title, "The intended slice keeps its title");
+                        AssertFalse(outcome.VoyageMissions.Any(m => m.Title.Contains("[ARMADA:", StringComparison.Ordinal)), "No mission is titled by a control line");
+                        AssertFalse((stages[0].Description ?? String.Empty).Contains("[ARMADA:RESULT]", StringComparison.Ordinal), "The closing outcome is not part of the brief");
+                    }
+                }
+
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())
+                {
+                    PlannerHandoffOutcome outcome = await RunArchitectHandoffAsync(testDb, new DirCreatingGitStub(),
+                        startFromRef: null, recordedStartCommit: null, dependsOnPredecessor: false, headCommit: RecoveryTipCommit,
+                        diff: "", output: legacyTitleOnly).ConfigureAwait(false);
+                    List<Mission> workers = outcome.VoyageMissions.Where(m => m.Persona == "Worker").ToList();
+                    AssertEqual(2, workers.Count, "Legacy title-only blocks remain real missions");
+                    AssertTrue(workers.Any(m => m.Title.Contains("Add the reader", StringComparison.Ordinal)), "The first title-only block is kept");
+                    Mission writer = workers.Single(m => m.Title.Contains("Add the writer", StringComparison.Ordinal));
+                    AssertFalse((writer.Description ?? String.Empty).Contains("[ARMADA:RESULT]", StringComparison.Ordinal),
+                        "The open trailing block ends before the captain's closing outcome");
+                }
+            });
+
+            // Slices after the first, and the stages cloned for them, carry the playbook snapshots of the mission they
+            // are cloned from; a mission reads only its own snapshots.
+            await RunTest("Architect fan-out copies the template's playbook snapshots onto every later slice and cloned stage", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())
+                {
+                    List<MissionPlaybookSnapshot> snapshot = new List<MissionPlaybookSnapshot>
+                    {
+                        new MissionPlaybookSnapshot { FileName = "STYLE.md", Content = "Use explicit types.", DeliveryMode = PlaybookDeliveryModeEnum.InlineFullContent }
+                    };
+                    string plan =
+                        "[ARMADA:MISSION]\ntitle: Alpha\ndescription: Do alpha.\n[ARMADA:MISSION-END]\n" +
+                        "[ARMADA:MISSION]\ntitle: Bravo\ndescription: Do bravo.\n[ARMADA:MISSION-END]\n" +
+                        "[ARMADA:MISSION]\ntitle: Charlie\ndescription: Do charlie.\n[ARMADA:MISSION-END]\n";
+                    PlannerHandoffOutcome outcome = await RunArchitectHandoffAsync(testDb, new DirCreatingGitStub(),
+                        startFromRef: null, recordedStartCommit: null, dependsOnPredecessor: false, headCommit: RecoveryTipCommit,
+                        diff: "", output: plan, seedTemplate: async (Mission worker) =>
+                        {
+                            Mission judge = new Mission("[Judge] Placeholder", "Review it");
+                            judge.VesselId = worker.VesselId;
+                            judge.VoyageId = worker.VoyageId;
+                            judge.Persona = "Judge";
+                            judge.Status = MissionStatusEnum.Pending;
+                            judge.DependsOnMissionId = worker.Id;
+                            judge = await testDb.Driver.Missions.CreateAsync(judge).ConfigureAwait(false);
+                            await testDb.Driver.Playbooks.SetMissionSnapshotsAsync(worker.Id, snapshot).ConfigureAwait(false);
+                            await testDb.Driver.Playbooks.SetMissionSnapshotsAsync(judge.Id, snapshot).ConfigureAwait(false);
+                        }).ConfigureAwait(false);
+
+                    List<Mission> workers = outcome.VoyageMissions.Where(m => m.Persona == "Worker").ToList();
+                    List<Mission> judges = outcome.VoyageMissions.Where(m => m.Persona == "Judge").ToList();
+                    AssertEqual(3, workers.Count, "Three Worker slices");
+                    AssertEqual(3, judges.Count, "One Judge per slice");
+                    foreach (Mission stage in workers.Concat(judges))
+                    {
+                        List<MissionPlaybookSnapshot> stored = await testDb.Driver.Playbooks.GetMissionSnapshotsAsync(stage.Id).ConfigureAwait(false);
+                        AssertEqual(1, stored.Count, stage.Title + " keeps the voyage's playbook");
+                        AssertEqual("Use explicit types.", stored[0].Content, stage.Title + " keeps the playbook content");
+                    }
+                }
+            });
+
+            // A change that fits one slice is one versioned plan mission with no integration slice; it fans out to
+            // one chain with no integration barrier.
+            await RunTest("A one-slice versioned Architect plan fans out to one chain with no integration barrier", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())
+                {
+                    string plan = "```armada-plan\n{\"contractVersion\":3,\"requirements\":[\"REQ-1\"],\"decisions\":[\"Keep defaults\"],\"missions\":[" +
+                        PlanMissionJson("Only change", "Implement the only change", "implementation", "null", "AC-1", "A") + "]}\n```";
+                    PlannerHandoffOutcome outcome = await RunArchitectHandoffAsync(testDb, new DirCreatingGitStub(),
+                        startFromRef: null, recordedStartCommit: null, dependsOnPredecessor: false, headCommit: RecoveryTipCommit,
+                        diff: "", output: plan).ConfigureAwait(false);
+                    AssertTrue(outcome.Architect.Status != MissionStatusEnum.Failed, "The one-slice plan is accepted: " + outcome.Architect.FailureReason);
+                    List<Mission> workers = outcome.VoyageMissions.Where(m => m.Persona == "Worker").ToList();
+                    AssertEqual(1, workers.Count, "One slice is one Worker chain");
+                    AssertContains("Only change", workers[0].Title, "The slice keeps its title");
+                    AssertNull(workers[0].IntegrationBarrier, "A one-slice plan carries no integration barrier");
+                }
+            });
+
             await RunTest("Every plan block carries the Architect brief's read contract, from a versioned plan and from mission blocks alike", async () =>
             {
                 const string contract = "Read contract: read the vessel instructions file whole before any edit";
@@ -1280,6 +1398,67 @@ namespace Armada.Test.Unit.Suites.Services
                     Mission second = await CompleteJudgeAsync(testDb, brief, TableShapedPass, first).ConfigureAwait(false);
                     AssertEqual(MissionStatusEnum.Failed, second.Status, "A second format miss fails");
                     AssertContains("does not list every acceptance criterion", second.FailureReason ?? String.Empty);
+                }
+            });
+
+            // The format re-run is visible in the event stream: one event names the refused captain and the
+            // check's reason, and the reassignment that follows names judge_acceptance_format as its cause.
+            await RunTest("Judge PASS format re-run records its reason and the following reassignment names its cause", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())
+                {
+                    Mission first = await CompleteJudgeAsync(testDb, FormatBrief, TableShapedPass, seedChain: async (TestDatabase db, Voyage voyage) =>
+                    {
+                        Mission judge = new Mission("[Judge] Review worker output", FormatBrief);
+                        judge.TenantId = global::Armada.Core.Constants.DefaultTenantId;
+                        judge.UserId = global::Armada.Core.Constants.DefaultUserId;
+                        judge.VoyageId = voyage.Id;
+                        judge.Persona = "Judge";
+                        return await db.Driver.Missions.CreateAsync(judge).ConfigureAwait(false);
+                    }).ConfigureAwait(false);
+                    AssertEqual(MissionStatusEnum.Pending, first.Status, "A format-only miss re-runs the Judge in place");
+                    AssertEqual(0, first.RecoveryAttempts, "The re-run does not use the rescue budget");
+                    Captain refused = (await testDb.Driver.Captains.EnumerateAsync().ConfigureAwait(false)).Single(item => item.Name.StartsWith("judge-format-captain-", StringComparison.Ordinal));
+
+                    List<ArmadaEvent> rerun = (await testDb.Driver.Events.EnumerateByMissionAsync(first.Id, 100).ConfigureAwait(false))
+                        .Where(item => item.EventType == MissionService.JudgeReRunRequestedEventType).ToList();
+                    AssertEqual(1, rerun.Count, "One event records the format re-run");
+                    AssertEqual(refused.Id, rerun[0].CaptainId ?? "(null)", "The event names the captain whose PASS was refused");
+                    AssertContains("does not list every acceptance criterion", rerun[0].Message, "The event states the refusal reason");
+                    AssertContains("does not use the recovery budget", rerun[0].Message, "The event states the budget is not used");
+                    AssertContains("\"ReasonCode\":\"judge_acceptance_format\"", rerun[0].Payload ?? String.Empty, "The payload names the re-run cause");
+                    AssertContains("\"UsesRecoveryBudget\":false", rerun[0].Payload ?? String.Empty, "The payload records no budget use");
+                    AssertContains(refused.Id, rerun[0].Payload ?? String.Empty, "The payload names the refused captain");
+
+                    LoggingModule logging = CreateLogging();
+                    ArmadaSettings settings = CreateSettings();
+                    DirCreatingGitStub git = new DirCreatingGitStub();
+                    IDockService dockService = new DockService(logging, testDb.Driver, settings, git);
+                    ICaptainService captainService = new CaptainService(logging, testDb.Driver, settings, git, dockService);
+                    captainService.OnLaunchAgent = (_, _, _) => Task.FromResult(12345);
+                    MissionService assigner = new MissionService(logging, testDb.Driver, settings, dockService, captainService, resourcePressureAdmission: TestResourcePressure.Unconstrained(settings));
+                    await MissionAttemptProvenanceRecorder.StartAsync(testDb.Driver, first, refused, 8813, null).ConfigureAwait(false);
+                    refused = (await testDb.Driver.Captains.ReadAsync(refused.Id).ConfigureAwait(false))!;
+                    refused.State = CaptainStateEnum.Stalled;
+                    await testDb.Driver.Captains.UpdateAsync(refused).ConfigureAwait(false);
+                    Captain replacement = await testDb.Driver.Captains.CreateAsync(new Captain("judge-format-replacement")
+                    {
+                        State = CaptainStateEnum.Idle,
+                        TenantId = global::Armada.Core.Constants.DefaultTenantId,
+                        UserId = global::Armada.Core.Constants.DefaultUserId
+                    }).ConfigureAwait(false);
+                    Vessel vessel = (await testDb.Driver.Vessels.ReadAsync(first.VesselId!).ConfigureAwait(false))!;
+                    vessel.TenantId = global::Armada.Core.Constants.DefaultTenantId;
+                    vessel.UserId = global::Armada.Core.Constants.DefaultUserId;
+                    vessel = await testDb.Driver.Vessels.UpdateAsync(vessel).ConfigureAwait(false);
+
+                    AssertTrue(await assigner.TryAssignAsync(first, vessel).ConfigureAwait(false), "The re-run Judge is assignable to another captain");
+                    List<ArmadaEvent> reassigned = (await testDb.Driver.Events.EnumerateByMissionAsync(first.Id, 100).ConfigureAwait(false))
+                        .Where(item => item.EventType == "mission.reassigned").ToList();
+                    AssertEqual(1, reassigned.Count, "The move to another captain is recorded once");
+                    AssertContains("(cause: judge_acceptance_format)", reassigned[0].Message, "The reassignment message names its cause");
+                    AssertContains("\"Cause\":\"judge_acceptance_format\"", reassigned[0].Payload ?? String.Empty, "The reassignment payload names its cause");
+                    AssertContains("\"CauseKnown\":true", reassigned[0].Payload ?? String.Empty, "The cause is known");
                 }
             });
 
@@ -2076,7 +2255,8 @@ namespace Armada.Test.Unit.Suites.Services
             string diff,
             string? output = null,
             List<string>? gateInputPaths = null,
-            string architectDescription = "Break this down")
+            string architectDescription = "Break this down",
+            Func<Mission, Task>? seedTemplate = null)
         {
             LoggingModule logging = CreateLogging();
             ArmadaSettings settings = CreateSettings();
@@ -2158,6 +2338,7 @@ namespace Armada.Test.Unit.Suites.Services
             worker.Status = MissionStatusEnum.Pending;
             worker.DependsOnMissionId = architect.Id;
             worker = await testDb.Driver.Missions.CreateAsync(worker).ConfigureAwait(false);
+            if (seedTemplate != null) await seedTemplate(worker).ConfigureAwait(false);
 
             // Production capture sets the diff against the target branch and the head commit on the mission it is handed.
             missionService.OnCaptureDiff = async (Mission m, Dock d) =>

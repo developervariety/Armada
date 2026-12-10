@@ -361,6 +361,47 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertContains("not_held", againJson, "a released hold cannot be chosen twice");
                 }
             });
+
+            await RunTest("A partial Research stage Mails a report-producing revising Worker to finish the report and a Research Judge only to check", async () =>
+            {
+                foreach (string nextPersona in new[] { "Worker", "Judge" })
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        HoldScenario scenario = await CreateScenarioAsync(testDb.Driver, true, PartialResult(0.95), "Linter").ConfigureAwait(false);
+                        scenario.Worker.Mode = MissionModeEnum.Research;
+                        await testDb.Driver.Missions.UpdateAsync(scenario.Worker).ConfigureAwait(false);
+                        scenario.Judge.Mode = MissionModeEnum.Research;
+                        scenario.Judge.Persona = nextPersona;
+                        if (nextPersona == "Worker")
+                        {
+                            scenario.Judge.Title = "[Worker] Revise the Report";
+                            scenario.Judge.Description = "Address every finding and issue a full replacement report.";
+                        }
+                        await testDb.Driver.Missions.UpdateAsync(scenario.Judge).ConfigureAwait(false);
+
+                        await scenario.Missions.RecoverDanglingHandoffsAsync().ConfigureAwait(false);
+
+                        Mission next = await ReadAsync(testDb.Driver, scenario.Judge.Id).ConfigureAwait(false);
+                        string brief = next.Description ?? String.Empty;
+                        AssertContains("handoff-outcome check", brief, nextPersona + ": the unmet-criteria Mail is sent");
+                        AssertContains("- " + _UnmetCriterion, brief, nextPersona + ": the unmet criterion is listed");
+                        if (nextPersona == "Worker")
+                        {
+                            AssertFalse(brief.Contains("Do not do the prior stage's work yourself", StringComparison.Ordinal),
+                                "the revising Worker's brief no longer forbids the report work its role requires");
+                            AssertContains("complete the missing report work for these before you finish", brief, "the revising Worker finishes the report");
+                            AssertContains("do not edit product files, build, run tests, commit, or push", brief, "the revising Worker keeps its read-only boundary");
+                            AssertContains("issue a full replacement report", brief, "the stored role brief is kept after the note");
+                        }
+                        else
+                        {
+                            AssertContains("Do not do the prior stage's work yourself", brief, "the Research Judge stays an independent reviewer");
+                            AssertFalse(brief.Contains("complete the missing report work", StringComparison.Ordinal), "the Research Judge is not told to write the report");
+                        }
+                    }
+                }
+            });
         }
 
         #endregion

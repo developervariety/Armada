@@ -1471,6 +1471,8 @@ namespace Armada.Core.Services
             // The attempt record of the new launch does not exist yet, so the newest record names the captain
             // the mission is moving away from.
             string? previousCaptainId = await ReadPreviousAttemptCaptainIdAsync(mission, token).ConfigureAwait(false);
+            // Read before this launch records its own attempt fact, so the newest fact is the one that sent the mission back.
+            string? reassignmentCause = await ReadReassignmentCauseAsync(mission, token).ConfigureAwait(false);
 
             // Create assignment signal
             Signal signal = new Signal(SignalTypeEnum.Assignment, mission.Title);
@@ -1625,7 +1627,7 @@ namespace Armada.Core.Services
             }
 
             _Logging.Info(_Header + "assigned mission " + mission.Id + " to captain " + captain.Id + " at " + dock.WorktreePath);
-            await FollowMissionToCaptainAsync(mission, captain, previousCaptainId, token).ConfigureAwait(false);
+            await FollowMissionToCaptainAsync(mission, captain, previousCaptainId, reassignmentCause, token).ConfigureAwait(false);
             return true;
             }
             finally
@@ -3958,15 +3960,18 @@ namespace Armada.Core.Services
                 // real rejection and never takes this path. The re-run does not consume the rescue budget.
                 if (findingFormatMiss)
                 {
+                    string? refusedCaptainId = captain != null ? captain.Id : mission.CaptainId;
                     mission.Description = AppendFindingFormatCorrection(mission, verdictFailureReason);
                     await AppendMissionActivityAsync(mission.Id, "Judge finding format refused; one correction requested: "
                         + verdictFailureReason, token).ConfigureAwait(false);
                     await ResetMissionForReRunAsync(mission, "judge_finding_format", token, countRecoveryBudget: false, completionWrites: completionWrites).ConfigureAwait(false);
+                    await RecordJudgeReRunRequestedAsync(mission, "judge_finding_format", refusedCaptainId, verdictFailureReason, token).ConfigureAwait(false);
                     retryingMissingVerdict = true;
                     retryingAcceptanceFormat = true;
                 }
                 else if (acceptanceFormatMiss)
                 {
+                    string? refusedCaptainId = captain != null ? captain.Id : mission.CaptainId;
                     string priorReview = mission.AgentOutput ?? String.Empty;
                     mission.Description = AppendAcceptanceFormatCorrection(mission.Description, verdictFailureReason, priorReview,
                         await ReadIntermediateSliceCriteriaAsync(mission, token).ConfigureAwait(false));
@@ -3974,6 +3979,7 @@ namespace Armada.Core.Services
                         "Judge PASS acceptance criteria rejected on format (" + (verdictFailureReason ?? String.Empty) +
                         "); re-running the Judge once with the accepted line form", token).ConfigureAwait(false);
                     await ResetMissionForReRunAsync(mission, "judge_acceptance_format", token, countRecoveryBudget: false, completionWrites: completionWrites).ConfigureAwait(false);
+                    await RecordJudgeReRunRequestedAsync(mission, "judge_acceptance_format", refusedCaptainId, verdictFailureReason, token).ConfigureAwait(false);
                     retryingMissingVerdict = true;
                     retryingAcceptanceFormat = true;
                     _Logging.Warn(_Header + "judge mission " + mission.Id +
@@ -7876,6 +7882,7 @@ namespace Armada.Core.Services
                         if (parsed[i].WaitForOtherMissions)
                             additionalWorker.IntegrationBarrier = CreatePreparingIntegrationBarrier(completedMission, additionalWorker, parsed);
                         additionalWorker = await _Database.Missions.CreateAsync(additionalWorker, token).ConfigureAwait(false);
+                        await CopyPlaybookSnapshotsAsync(nextMission.Id, additionalWorker.Id, token).ConfigureAwait(false);
                         roots.Add(additionalWorker);
                         _Logging.Info(_Header + "architect created additional worker mission " + additionalWorker.Id + ": " + parsed[i].Title);
 
@@ -8259,9 +8266,11 @@ namespace Armada.Core.Services
 
         /// <summary>
         /// Builds the orchestrator note that lists the acceptance criteria a partial stage left unmet. A stage that
-        /// does the work (an Implementation Worker or TestEngineer) is told to complete them; every other stage,
-        /// including every Judge and every report-only stage, is told to check them and report each one still
-        /// unmet as a finding, never to do the prior stage's work itself.
+        /// does the work (an Implementation Worker or TestEngineer) is told to complete them. A report-producing
+        /// Worker in a read-only mode (a Research or Audit Worker, including a revising Worker) is told to complete
+        /// the missing report work inside its read-only boundary: no product edits, builds, tests, commits or pushes.
+        /// Every other stage, including every Judge and every read-only reviewer, is told to check them and report
+        /// each one still unmet as a finding, never to do the prior stage's work itself.
         /// </summary>
         /// <param name="dependent">The pending stage that receives the note.</param>
         /// <param name="criteria">The objective's acceptance criteria, in order; may be empty.</param>
@@ -8271,12 +8280,19 @@ namespace Armada.Core.Services
         {
             bool doesTheWork = dependent != null && !dependent.IsReadOnlyMode
                 && (IsPersona(dependent.Persona ?? "Worker", "Worker") || IsPersona(dependent.Persona, PersonaCatalog.TestEngineer));
+            bool writesTheReport = dependent != null && dependent.IsReadOnlyMode && IsPersona(dependent.Persona ?? "Worker", "Worker");
             System.Text.StringBuilder sb = new System.Text.StringBuilder();
             sb.AppendLine("[ORCHESTRATOR NOTES]");
-            sb.AppendLine(doesTheWork
-                ? "The prior stage's work is PARTIAL: the handoff-outcome check found acceptance criteria not yet met. "
-                    + "Complete these before you finish, and treat any you cannot as a finding:"
-                : "The prior stage's work may be PARTIAL: the handoff-outcome check found acceptance criteria that look unmet. "
+            if (doesTheWork)
+                sb.AppendLine("The prior stage's work is PARTIAL: the handoff-outcome check found acceptance criteria not yet met. "
+                    + "Complete these before you finish, and treat any you cannot as a finding:");
+            else if (writesTheReport)
+                sb.AppendLine("The prior stage's report is PARTIAL: the handoff-outcome check found acceptance criteria not yet met. "
+                    + "You produce the report, so complete the missing report work for these before you finish. "
+                    + "Your read-only boundary is unchanged: do not edit product files, build, run tests, commit, or push. "
+                    + "Report any you cannot complete as a finding:");
+            else
+                sb.AppendLine("The prior stage's work may be PARTIAL: the handoff-outcome check found acceptance criteria that look unmet. "
                     + "Check each one against the prior stage's work and report each one still unmet as a finding. "
                     + "Do not do the prior stage's work yourself:");
             if (unmetIndices != null && unmetIndices.Count > 0 && criteria != null && criteria.Count > 0)
@@ -12104,6 +12120,27 @@ namespace Armada.Core.Services
             else await completionWrites.SaveOrAbandonAsync(mission, token).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// A slice or stage created by the Architect fan-out carries the playbooks of the mission it is cloned from.
+        /// The voyage's playbook selections are snapshotted per mission at dispatch, and a mission reads only its own
+        /// snapshots. Content is copied; where a playbook was materialized is per mission and is resolved again at launch.
+        /// </summary>
+        private async Task CopyPlaybookSnapshotsAsync(string fromMissionId, string toMissionId, CancellationToken token)
+        {
+            List<MissionPlaybookSnapshot> snapshots = await _Database.Playbooks.GetMissionSnapshotsAsync(fromMissionId, token).ConfigureAwait(false);
+            if (snapshots.Count == 0) return;
+            List<MissionPlaybookSnapshot> copies = snapshots.Select(snapshot => new MissionPlaybookSnapshot
+            {
+                PlaybookId = snapshot.PlaybookId,
+                FileName = snapshot.FileName,
+                Description = snapshot.Description,
+                Content = snapshot.Content,
+                DeliveryMode = snapshot.DeliveryMode,
+                SourceLastUpdateUtc = snapshot.SourceLastUpdateUtc
+            }).ToList();
+            await _Database.Playbooks.SetMissionSnapshotsAsync(toMissionId, copies, token).ConfigureAwait(false);
+        }
+
         private async Task CloneDependentChainAsync(
             List<Mission> voyageMissions,
             Mission templateMission,
@@ -12167,6 +12204,7 @@ namespace Armada.Core.Services
                 clonedStage.StageOrder = null;
                 clonedStage.BranchName = null;
                 clonedStage = await _Database.Missions.CreateAsync(clonedStage, token).ConfigureAwait(false);
+                await CopyPlaybookSnapshotsAsync(templateChild.Id, clonedStage.Id, token).ConfigureAwait(false);
                 _Logging.Info(_Header + "architect created chained stage " + clonedStage.Id +
                     " (" + clonedStage.Persona + ") depending on " + newDependency.Id);
                 await CloneDependentChainCoreAsync(
@@ -12396,14 +12434,52 @@ namespace Armada.Core.Services
         {
             if (String.IsNullOrWhiteSpace(source)) return;
 
-            foreach (string block in ArchitectMissionBlocks.Split(source).Blocks)
+            List<string> blocks = ArchitectMissionBlocks.Split(source).Blocks;
+            List<bool> terminated = ReadArchitectBlockTermination(source);
+            for (int index = 0; index < blocks.Count; index++)
             {
-                string segment = block.Trim();
+                string segment = blocks[index];
+                // A block with no closing marker runs to the next opening marker or the end of the output, so it
+                // can swallow the captain's own closing outcome. That line and everything after it are not plan text.
+                if (index >= terminated.Count || !terminated[index]) segment = CutAtArchitectClosingOutcome(segment);
+                segment = segment.Trim();
                 if (String.IsNullOrEmpty(segment)) continue;
 
                 SplitArchitectMarkerSegment(segment, out string title, out string description);
                 TryAddParsedArchitectMission(results, seenTitles, title, description);
             }
+        }
+
+        private static readonly System.Text.RegularExpressions.Regex _ArchitectBlockOpen = new System.Text.RegularExpressions.Regex(
+            @"(?m)^[ \t]*\[ARMADA:MISSION\]", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        private static readonly System.Text.RegularExpressions.Regex _ArchitectClosingOutcomeLine = new System.Text.RegularExpressions.Regex(
+            @"(?m)^[>*_`\-\s]*\[ARMADA:(?:RESULT|VERDICT)\]", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        private static readonly System.Text.RegularExpressions.Regex _ArchitectControlLineTitle = new System.Text.RegularExpressions.Regex(
+            @"\A[>*_`\-\s]*\[ARMADA:[A-Za-z_-]+\]", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        // Whether each block of ArchitectMissionBlocks.Split ends at its own closing marker, in block order.
+        private static List<bool> ReadArchitectBlockTermination(string source)
+        {
+            string text = source.Replace("\r\n", "\n");
+            System.Text.RegularExpressions.MatchCollection opens = _ArchitectBlockOpen.Matches(text);
+            List<bool> terminated = new List<bool>();
+            for (int i = 0; i < opens.Count; i++)
+            {
+                int bodyStart = opens[i].Index + opens[i].Length;
+                int limit = i + 1 < opens.Count ? opens[i + 1].Index : text.Length;
+                string region = text.Substring(bodyStart, limit - bodyStart);
+                terminated.Add(region.Contains(ArchitectMissionBlocks.EndMarker, StringComparison.Ordinal)
+                    || region.Contains(ArchitectMissionBlocks.LegacyEndMarker, StringComparison.Ordinal));
+            }
+            return terminated;
+        }
+
+        private static string CutAtArchitectClosingOutcome(string segment)
+        {
+            System.Text.RegularExpressions.Match outcome = _ArchitectClosingOutcomeLine.Match(segment);
+            return outcome.Success ? segment.Substring(0, outcome.Index) : segment;
         }
 
         private void ParseArchitectSummaryLines(
@@ -12995,6 +13071,8 @@ namespace Armada.Core.Services
 
             string trimmed = title.Trim();
             if (trimmed.Equals("...", StringComparison.Ordinal)) return true;
+            // A control line such as [ARMADA:RESULT] COMPLETE is the captain's protocol, never a task title.
+            if (_ArchitectControlLineTitle.IsMatch(trimmed)) return true;
             if (trimmed.StartsWith("title:", StringComparison.OrdinalIgnoreCase)) return true;
             if (trimmed.StartsWith("goal:", StringComparison.OrdinalIgnoreCase)) return true;
             if (trimmed.StartsWith("inputs:", StringComparison.OrdinalIgnoreCase)) return true;
@@ -13137,11 +13215,93 @@ namespace Armada.Core.Services
         }
 
         /// <summary>
+        /// The reason code of the retry or restart that last returned the mission to Pending, read from its newest
+        /// attempt fact. A Judge format re-run whose fact carries no reason code is named by the re-run event recorded
+        /// with it. Null when the newest fact is not a retry or restart, or when the facts cannot be read.
+        /// </summary>
+        private async Task<string?> ReadReassignmentCauseAsync(Mission mission, CancellationToken token)
+        {
+            try
+            {
+                ProductionFactPage<MissionAttemptFact> facts = await _Database.MissionAttemptFacts
+                    .EnumerateByMissionAsync(mission.TenantId ?? Constants.DefaultTenantId, mission.Id, 1000, token).ConfigureAwait(false);
+                MissionAttemptFact? newest = facts.Items
+                    .OrderByDescending(item => item.CreatedUtc)
+                    .ThenByDescending(item => item.Id, StringComparer.Ordinal)
+                    .FirstOrDefault();
+                if (newest == null) return null;
+                if (newest.FactType != MissionAttemptFactTypeEnum.Retried && newest.FactType != MissionAttemptFactTypeEnum.Restarted) return null;
+                if (!String.IsNullOrWhiteSpace(newest.ReasonCode)) return newest.ReasonCode;
+
+                // The re-run event is written right after its retry fact, so only an event at or after that fact names it.
+                List<ArmadaEvent> events = await _Database.Events.EnumerateByMissionAsync(mission.Id, 50, token).ConfigureAwait(false);
+                ArmadaEvent? rerun = events
+                    .Where(item => String.Equals(item.EventType, JudgeReRunRequestedEventType, StringComparison.Ordinal)
+                        && item.CreatedUtc >= newest.CreatedUtc && !String.IsNullOrWhiteSpace(item.Payload))
+                    .OrderByDescending(item => item.CreatedUtc)
+                    .FirstOrDefault();
+                if (rerun == null) return null;
+                JudgeReRunRequestedPayload? payload = JsonSerializer.Deserialize<JudgeReRunRequestedPayload>(rerun.Payload!);
+                return String.IsNullOrWhiteSpace(payload?.ReasonCode) ? null : payload!.ReasonCode;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _Logging.Warn(_Header + "could not read the reassignment cause of mission " + mission.Id + ": " + ex.Message);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Record that a Judge PASS was refused by a mechanical format check and the Judge re-runs in place: the
+        /// refused captain, the check's reason, and that the re-run does not use the recovery budget. The event
+        /// never fails the re-run.
+        /// </summary>
+        private async Task RecordJudgeReRunRequestedAsync(Mission mission, string reasonCode, string? refusedCaptainId, string? refusalReason, CancellationToken token)
+        {
+            try
+            {
+                string reason = String.IsNullOrWhiteSpace(refusalReason) ? "no reason text recorded" : refusalReason!.Trim();
+                ArmadaEvent evt = new ArmadaEvent(JudgeReRunRequestedEventType,
+                    "Judge PASS on mission " + mission.Id + (String.IsNullOrEmpty(refusedCaptainId) ? String.Empty : " from captain " + refusedCaptainId)
+                    + " was refused by the " + reasonCode + " check (" + reason + "); the Judge re-runs once and the re-run does not use the recovery budget.");
+                evt.TenantId = mission.TenantId;
+                evt.UserId = mission.UserId;
+                evt.EntityType = "mission";
+                evt.EntityId = mission.Id;
+                evt.MissionId = mission.Id;
+                evt.VesselId = mission.VesselId;
+                evt.VoyageId = mission.VoyageId;
+                evt.CaptainId = refusedCaptainId;
+                evt.Payload = JsonSerializer.Serialize(new
+                {
+                    ReasonCode = reasonCode,
+                    RefusalReason = reason,
+                    RefusedCaptainId = refusedCaptainId,
+                    UsesRecoveryBudget = false
+                });
+                await _Database.Events.CreateAsync(evt, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _Logging.Warn(_Header + "could not record the Judge re-run event of mission " + mission.Id + " (" + reasonCode + "): " + ex.Message);
+            }
+        }
+
+        /// <summary>
         /// After a mission launches on a captain: move the unread mail addressed to the mission to that captain,
-        /// and record a <c>mission.reassigned</c> event when the mission moved away from a different captain.
+        /// and record a <c>mission.reassigned</c> event when the mission moved away from a different captain. The event
+        /// names the retry or restart reason that returned the mission to Pending, or <c>unknown</c> when none was recorded.
         /// Neither step fails the assignment.
         /// </summary>
-        private async Task FollowMissionToCaptainAsync(Mission mission, Captain captain, string? previousCaptainId, CancellationToken token)
+        private async Task FollowMissionToCaptainAsync(Mission mission, Captain captain, string? previousCaptainId, string? reassignmentCause, CancellationToken token)
         {
             try
             {
@@ -13151,8 +13311,9 @@ namespace Armada.Core.Services
 
                 if (String.IsNullOrEmpty(previousCaptainId) || String.Equals(previousCaptainId, captain.Id, StringComparison.Ordinal)) return;
 
+                string cause = String.IsNullOrWhiteSpace(reassignmentCause) ? "unknown" : reassignmentCause!;
                 string message = "Mission " + mission.Id + " moved from captain " + previousCaptainId + " to captain " + captain.Id
-                    + ". Mail sent to the mission follows it; mail sent to the previous captain does not.";
+                    + " (cause: " + cause + "). Mail sent to the mission follows it; mail sent to the previous captain does not.";
                 ArmadaEvent evt = new ArmadaEvent("mission.reassigned", message);
                 evt.TenantId = mission.TenantId;
                 evt.UserId = mission.UserId;
@@ -13165,7 +13326,9 @@ namespace Armada.Core.Services
                 evt.Payload = JsonSerializer.Serialize(new
                 {
                     FromCaptainId = previousCaptainId,
-                    ToCaptainId = captain.Id
+                    ToCaptainId = captain.Id,
+                    Cause = cause,
+                    CauseKnown = !String.IsNullOrWhiteSpace(reassignmentCause)
                 });
                 await _Database.Events.CreateAsync(evt, token).ConfigureAwait(false);
             }
@@ -14737,6 +14900,12 @@ namespace Armada.Core.Services
         /// <summary>Event recorded when a Judge stage is assigned, naming whether the captain wrote an earlier stage of its chain.</summary>
         public const string JudgeAssignedEventType = "mission.judge_assigned";
 
+        /// <summary>
+        /// Event recorded when a Judge PASS is refused by a mechanical format check and the Judge re-runs in place. It names the
+        /// refused captain, the check's reason code and reason text, and that the re-run does not use the recovery budget.
+        /// </summary>
+        public const string JudgeReRunRequestedEventType = "mission.judge_rerun_requested";
+
         // Captains that ran an earlier non-Judge stage of the mission's dependency chain. Empty for a mission that is not
         // a Judge, so only a Judge stage is routed by author.
         private async Task<HashSet<string>> ReadJudgeChainAuthorsAsync(Mission mission, CancellationToken token)
@@ -14991,6 +15160,13 @@ namespace Armada.Core.Services
         private const string PlannerStageCommitDiff = "stage_start_to_head";
         private const string PlannerStageTargetDiff = "target_branch_diff";
         private const string PlannerStageStartUnresolved = "stage_start_unresolved";
+
+        /// <summary>The part of the Judge re-run event payload that names the re-run cause.</summary>
+        private sealed class JudgeReRunRequestedPayload
+        {
+            /// <summary>The re-run reason code.</summary>
+            public string? ReasonCode { get; set; }
+        }
 
         /// <summary>What a planner stage itself changed, and how that was measured.</summary>
         private sealed class PlannerStageChange
