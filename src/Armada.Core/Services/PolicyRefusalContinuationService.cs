@@ -225,7 +225,7 @@ namespace Armada.Core.Services
                 mission.FailureReason = ContinuationReasonPrefix + refusal.Kind + " on " + refusingCaptain.Runtime + ": " +
                     (String.IsNullOrEmpty(refusal.Reason) ? "no reason given" : refusal.Reason) + ". " + decision.Reason;
                 mission.LastUpdateUtc = DateTime.UtcNow;
-                if (saveCompletion == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                if (saveCompletion == null) await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 else await saveCompletion(mission, token).ConfigureAwait(false);
 
                 await RecordEventAsync(ContinuedEventType,
@@ -241,7 +241,7 @@ namespace Armada.Core.Services
                 mission.FailureReason = StoppedReasonPrefix + refusal.Kind + " on " + refusingCaptain.Runtime + ": " +
                     (String.IsNullOrEmpty(refusal.Reason) ? "no reason given" : refusal.Reason) + ". " + decision.Reason;
                 mission.LastUpdateUtc = DateTime.UtcNow;
-                if (saveCompletion == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                if (saveCompletion == null) await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 else await saveCompletion(mission, token).ConfigureAwait(false);
                 _Logging.Warn(_Header + "mission " + mission.Id + " stopped after a policy refusal: " + decision.Reason);
             }

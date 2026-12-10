@@ -298,7 +298,7 @@ namespace Armada.Core.Services
                     if (await DirectLandingAdmission.IsCancelledAsync(_Database, mission, token).ConfigureAwait(false)) return outcome;
                     mission.Status = MissionStatusEnum.WorkProduced;
                     mission.LastUpdateUtc = DateTime.UtcNow;
-                    await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                    await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 }
                 outcome.Attempted = true;
                 outcome.VoyageId = mission.VoyageId;
@@ -365,7 +365,7 @@ namespace Armada.Core.Services
                     _Logging.Warn(_Header + "no landing handler configured -- cannot retry landing for mission " + missionId);
                     mission.Status = MissionStatusEnum.LandingFailed;
                     mission.LastUpdateUtc = DateTime.UtcNow;
-                    await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                    await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                     return outcome;
                 }
             }
@@ -400,7 +400,7 @@ namespace Armada.Core.Services
                         mission.Status = MissionStatusEnum.LandingFailed;
                         mission.FailureReason = failureReason;
                         mission.LastUpdateUtc = DateTime.UtcNow;
-                        await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                        await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                     }
                 }
                 catch (Exception restoreEx)

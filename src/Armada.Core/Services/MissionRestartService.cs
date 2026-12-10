@@ -338,7 +338,7 @@ namespace Armada.Core.Services
                     mission.DependsOnMissionId = rework.Id;
                     mission.StartFromRef = null;
                 }
-                mission = await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                mission = await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 try
                 {
                     await admission.VerifyOwnershipAsync(token).ConfigureAwait(false);
@@ -350,14 +350,14 @@ namespace Armada.Core.Services
                     mission.FailureReason = lostAdmission;
                     mission.CompletedUtc = DateTime.UtcNow;
                     mission.LastUpdateUtc = DateTime.UtcNow;
-                    await _Database.Missions.UpdateAsync(mission, CancellationToken.None).ConfigureAwait(false);
+                    await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, CancellationToken.None).ConfigureAwait(false);
                     if (rework != null)
                     {
                         rework.Status = MissionStatusEnum.Cancelled;
                         rework.FailureReason = lostAdmission;
                         rework.CompletedUtc = DateTime.UtcNow;
                         rework.LastUpdateUtc = DateTime.UtcNow;
-                        await _Database.Missions.UpdateAsync(rework, CancellationToken.None).ConfigureAwait(false);
+                        await MissionStatusWrites.WriteAsync(_Database.Missions, rework, _Logging, CancellationToken.None).ConfigureAwait(false);
                     }
                     throw;
                 }
@@ -430,7 +430,7 @@ namespace Armada.Core.Services
                     anchor.Status = MissionStatusEnum.WorkProduced;
                     TerminalVoyageMissionRule.ClearReconciledOutcome(anchor);
                     anchor.LastUpdateUtc = now;
-                    await _Database.Missions.UpdateAsync(anchor, token).ConfigureAwait(false);
+                    await MissionStatusWrites.WriteAsync(_Database.Missions, anchor, _Logging, token).ConfigureAwait(false);
                 }
             }
 
@@ -441,7 +441,7 @@ namespace Armada.Core.Services
                 stage.FailureReason = SupersededByRestartPrefix + " of " + mission.Id + ", which runs on " + runsOn + ". It was " + earlier;
                 stage.CompletedUtc = stage.CompletedUtc ?? now;
                 stage.LastUpdateUtc = now;
-                await _Database.Missions.UpdateAsync(stage, token).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, stage, _Logging, token).ConfigureAwait(false);
             }
 
             int resumed = await ResumeStrandedDependentsAsync(mission, now, token).ConfigureAwait(false);
@@ -684,7 +684,7 @@ namespace Armada.Core.Services
                     dependent.CompletedUtc = null;
                     TerminalVoyageMissionRule.ClearReconciledOutcome(dependent);
                     dependent.LastUpdateUtc = now;
-                    await _Database.Missions.UpdateAsync(dependent, token).ConfigureAwait(false);
+                    await MissionStatusWrites.WriteAsync(_Database.Missions, dependent, _Logging, token).ConfigureAwait(false);
                     resumed++;
                 }
             }

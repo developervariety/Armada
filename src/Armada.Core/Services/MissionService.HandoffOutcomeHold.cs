@@ -350,7 +350,7 @@ namespace Armada.Core.Services
             mission.ProcessId = null;
             mission.DockId = null;
             mission.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
             await AppendMissionActivityAsync(mission.Id, "handoff-outcome hold ended (rescue) by " + operatorText + ": " + reasonText, token).ConfigureAwait(false);
             await RecordHandoffHoldLabelAsync(mission, decisionEventId, HandoffOutcomeHold.LabelRescue, operatorText, reasonText, unmet, sinceUtc, token).ConfigureAwait(false);
             _Logging.Warn(_Header + "mission " + mission.Id + " handoff-outcome hold ended with rescue by " + operatorText + ": " + reasonText);

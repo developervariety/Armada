@@ -159,7 +159,7 @@ namespace Armada.Core.Services
                     mission.ProcessId = null;
                     mission.CompletedUtc = DateTime.UtcNow;
                     mission.LastUpdateUtc = DateTime.UtcNow;
-                    await database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                    await MissionStatusWrites.WriteAsync(database.Missions, mission, null, token).ConfigureAwait(false);
                     result.CancelledMissions.Add(mission);
                 }
             }

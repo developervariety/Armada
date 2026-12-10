@@ -120,7 +120,7 @@ namespace Armada.Core.Services
                     currentMission.ProcessId = null;
                     currentMission.CompletedUtc = DateTime.UtcNow;
                     currentMission.LastUpdateUtc = DateTime.UtcNow;
-                    await _Database.Missions.UpdateAsync(currentMission, token).ConfigureAwait(false);
+                    await MissionStatusWrites.WriteAsync(_Database.Missions, currentMission, _Logging, token).ConfigureAwait(false);
                 }
             }
 
@@ -200,7 +200,7 @@ namespace Armada.Core.Services
 
                     mission.ProcessId = null;
                     mission.LastUpdateUtc = DateTime.UtcNow;
-                    await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                    await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
 
                     // A mission whose work is produced still lands from its dock; keep it.
                     if (!DockRetentionRule.MissionStillUsesDock(mission))
@@ -477,7 +477,7 @@ namespace Armada.Core.Services
                 mission.ProcessId = null;
                 mission.CompletedUtc = DateTime.UtcNow;
                 mission.LastUpdateUtc = DateTime.UtcNow;
-                await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
             }
 
             if (mission != null)

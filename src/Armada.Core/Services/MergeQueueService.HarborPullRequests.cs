@@ -48,7 +48,7 @@ namespace Armada.Core.Services
             mission.Status = Armada.Core.Enums.MissionStatusEnum.PullRequestOpen;
             mission.PrUrl = prUrl;
             mission.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
             await RemoveHarborIntegrationAsync(entry, integration, token).ConfigureAwait(false);
             return true;
         }

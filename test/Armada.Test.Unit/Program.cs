@@ -316,6 +316,7 @@ namespace Armada.Test.Unit
             runner.AddSuite(new IncidentAutoCloseHoldTests());
             runner.AddSuite(new EscalationCooldownPersistenceTests());
             runner.AddSuite(new MissionNoteTests());
+            runner.AddSuite(new MissionCheckedWriteTests());
             runner.AddSuite(new MergeQueueBranchCleanupTests());
             runner.AddSuite(new MergeQueueServiceTests());
             runner.AddSuite(new MergeQueueServiceClassificationTests());

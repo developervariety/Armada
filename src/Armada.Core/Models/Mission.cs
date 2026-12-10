@@ -23,6 +23,12 @@ namespace Armada.Core.Models
         internal long AutomaticWorkPermissionWriteRevision { get; set; }
         internal object? AutomaticWorkPermissionWriteStamp { get; set; }
 
+        /// <summary>
+        /// Status of the stored row when this object was last read or written; null for a mission never stored.
+        /// A checked status write refuses to overwrite a row whose status moved since then.
+        /// </summary>
+        internal MissionStatusEnum? StoredStatus { get; set; }
+
         /// <summary>Durable branch membership used only by a final Architect integration mission.</summary>
         [JsonIgnore]
         public MissionIntegrationBarrier? IntegrationBarrier { get; internal set; }

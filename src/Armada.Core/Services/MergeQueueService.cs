@@ -2218,7 +2218,7 @@ namespace Armada.Core.Services
             mission.Status = MissionStatusEnum.PullRequestOpen;
             mission.PrUrl = prUrl;
             mission.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
 
             return true;
         }
@@ -3148,7 +3148,7 @@ namespace Armada.Core.Services
             mission.Status = MissionStatusEnum.PullRequestOpen;
             mission.PrUrl = entry.PrUrl;
             mission.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -3263,7 +3263,7 @@ namespace Armada.Core.Services
                 mission.LastUpdateUtc = DateTime.UtcNow;
                 if (targetStatus == MissionStatusEnum.Complete)
                     mission.CompletedUtc = DateTime.UtcNow;
-                await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 _Logging.Info(_Header + "reconciled mission " + missionId + " to " + targetStatus + ": " + reason);
                 if (targetStatus == MissionStatusEnum.Complete)
                     await TerminalLandingContinuationEvents.RecordLandedAsync(_Database, mission, _Logging, token).ConfigureAwait(false);

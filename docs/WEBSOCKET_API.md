@@ -2002,6 +2002,9 @@ Like `PUT /api/v1/missions/{id}`, the command writes metadata only: `Title`,
 stored; change a status with `transition_mission_status`. A `VesselId` or
 `VoyageId` that differs from the stored value returns `command.error` with
 `code` `mission_binding_immutable` and writes nothing.
+A save that finds the mission changed by another writer since it was read is
+retried once from a fresh read; a second such save returns `command.error`
+with `code` `mission_stale_write` and writes nothing.
 
 ---
 

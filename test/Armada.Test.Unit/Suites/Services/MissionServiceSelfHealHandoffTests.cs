@@ -356,6 +356,60 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
+            await RunTest("TryAssign_HandoffSaveMeetsOneCompetingWrite_RebuildsFromTheFreshRowAndKeepsTheEdit", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    ArmadaSettings settings = CreateSettings();
+                    MissionService missions = CreateMissionService(testDb.Driver, settings);
+                    Vessel vessel = await CreateVesselAsync(testDb.Driver, settings).ConfigureAwait(false);
+                    Mission worker = await CreateUpstreamAsync(testDb.Driver, vessel, "Worker", "armada/worker-fix").ConfigureAwait(false);
+                    Mission testEngineer = await CreateDependentAsync(
+                        testDb.Driver, vessel, "TestEngineer", worker.Id, "Original TestEngineer brief.").ConfigureAwait(false);
+                    await CreateIdleCaptainAsync(testDb.Driver, "te-captain", "claude-opus-5", "[\"TestEngineer\"]").ConfigureAwait(false);
+                    InterleavedMissionWrite competing = InterleavedMissionWrite.Install(testDb.Driver, testEngineer.Id, 1,
+                        mission => mission.Description += "\n\nOperator edit saved during the handoff.");
+
+                    bool assigned = await missions.TryAssignAsync(testEngineer, vessel).ConfigureAwait(false);
+
+                    Mission readBack = (await testDb.Driver.Missions.ReadAsync(testEngineer.Id).ConfigureAwait(false))!;
+                    AssertEqual(2, competing.CheckedSaves, "The refused handoff save is retried exactly once.");
+                    AssertTrue(assigned, "The retried handoff is applied and the dependent is assigned.");
+                    AssertContains("Operator edit saved during the handoff.", readBack.Description ?? "", "The competing edit is kept, not overwritten.");
+                    AssertContains("## Prior Stage Output", readBack.Description ?? "", "The handoff context is applied on the retry.");
+                    AssertEqual("armada/worker-fix", readBack.BranchName, "The upstream branch is stamped on the retry.");
+                }
+            });
+
+            await RunTest("TryAssign_HandoffSaveMeetsCompetingWritesTwice_RefusesAfterOneRetryAndHoldsTheDependent", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    ArmadaSettings settings = CreateSettings();
+                    MissionService missions = CreateMissionService(testDb.Driver, settings);
+                    Vessel vessel = await CreateVesselAsync(testDb.Driver, settings).ConfigureAwait(false);
+                    Mission worker = await CreateUpstreamAsync(testDb.Driver, vessel, "Worker", "armada/worker-fix").ConfigureAwait(false);
+                    Mission testEngineer = await CreateDependentAsync(
+                        testDb.Driver, vessel, "TestEngineer", worker.Id, "Original TestEngineer brief.").ConfigureAwait(false);
+                    await CreateIdleCaptainAsync(testDb.Driver, "te-captain", "claude-opus-5", "[\"TestEngineer\"]").ConfigureAwait(false);
+                    int edits = 0;
+                    InterleavedMissionWrite competing = InterleavedMissionWrite.Install(testDb.Driver, testEngineer.Id, 2,
+                        mission => mission.Description += "\n\nOperator edit " + (++edits) + ".");
+
+                    bool assigned = await missions.TryAssignAsync(testEngineer, vessel).ConfigureAwait(false);
+
+                    Mission readBack = (await testDb.Driver.Missions.ReadAsync(testEngineer.Id).ConfigureAwait(false))!;
+                    AssertEqual(2, competing.CheckedSaves, "The handoff save is tried twice and no more.");
+                    AssertFalse(assigned, "A dependent whose handoff was not saved is not assigned.");
+                    AssertEqual(MissionStatusEnum.Pending, readBack.Status, "The dependent stays Pending.");
+                    AssertEqual("dependency_handoff_pending", readBack.AssignmentHoldReason, "The dependent is held with the named handoff reason.");
+                    AssertFalse((readBack.Description ?? "").Contains("## Prior Stage Output", StringComparison.Ordinal), "No handoff context is saved.");
+                    AssertContains("Operator edit 1.", readBack.Description ?? "", "The first competing edit is kept.");
+                    AssertContains("Operator edit 2.", readBack.Description ?? "", "The second competing edit is kept by the hold save.");
+                    AssertTrue(String.IsNullOrEmpty(readBack.BranchName), "The upstream branch is not stamped without the handoff.");
+                }
+            });
+
             await RunTest("TryAssign_LongReport_HandoffCarriesVerifiableArtifactReference", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))

@@ -80,6 +80,18 @@ namespace Armada.Core.Database.Interfaces
         /// <returns>True when the row was written; false when the stored status had changed and nothing was written.</returns>
         Task<bool> TryUpdateIfStatusAsync(Mission mission, MissionStatusEnum expectedStatus, CancellationToken token = default);
 
+        /// <summary>
+        /// Update a mission only while the stored row still carries the update stamp it had when
+        /// <paramref name="mission"/> was read. Any write in between, including a heartbeat, refuses the save.
+        /// </summary>
+        /// <param name="mission">Mission read from the database, then changed.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>Written, StaleWrite when another writer changed the row, or NotFound.</returns>
+        Task<MissionWriteOutcomeEnum> TryUpdateIfUnchangedAsync(Mission mission, CancellationToken token = default)
+        {
+            throw new NotSupportedException("Checked mission persistence is not implemented by this database.");
+        }
+
         /// <summary>Save completion fields only while the loaded owner, launch, source, status, permission and update stamp remain exact.</summary>
         /// <param name="mission">Completion fields to save; captured source may advance from expected.</param>
         /// <param name="expected">Last persisted snapshot, separate from the mutated working model.</param>

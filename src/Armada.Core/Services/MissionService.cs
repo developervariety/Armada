@@ -710,7 +710,7 @@ namespace Armada.Core.Services
                             mission.FailureReason = "Parent voyage " + voyage.Id + " is " + voyage.Status + ".";
                         }
 
-                        await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                        await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                         _Logging.Info(_Header + "mission " + mission.Id + " belongs to terminal voyage " + voyage.Id +
                             " (" + voyage.Status + ") -- cancelling instead of assigning");
                         return false;
@@ -1874,7 +1874,7 @@ namespace Armada.Core.Services
                 // Entering a success state supersedes any earlier attempt's failure reason.
                 mission.FailureReason = null;
                 mission.LastUpdateUtc = DateTime.UtcNow;
-                await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 if (mission.Status != MissionStatusEnum.Complete) return mission;
 
                 await TryHandoffToNextStageAsync(mission, token).ConfigureAwait(false);
@@ -1899,7 +1899,7 @@ namespace Armada.Core.Services
             // Entering a success state supersedes any earlier attempt's failure reason.
             mission.FailureReason = null;
             mission.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
             if (mission.Status != MissionStatusEnum.WorkProduced) return mission;
 
             if (dock == null)
@@ -1908,7 +1908,7 @@ namespace Armada.Core.Services
                 mission.FailureReason = "Review approved but the mission dock was unavailable for landing.";
                 mission.CompletedUtc = DateTime.UtcNow;
                 mission.LastUpdateUtc = DateTime.UtcNow;
-                await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 await UpdateVoyageTerminalStatusAsync(mission.VoyageId, token).ConfigureAwait(false);
                 return mission;
             }
@@ -2020,7 +2020,7 @@ namespace Armada.Core.Services
                 mission.FailureReason = releasedBy + " but the mission dock was unavailable for landing.";
                 mission.CompletedUtc = DateTime.UtcNow;
                 mission.LastUpdateUtc = DateTime.UtcNow;
-                await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 await UpdateVoyageTerminalStatusAsync(mission.VoyageId, token).ConfigureAwait(false);
                 return mission;
             }
@@ -2350,7 +2350,7 @@ namespace Armada.Core.Services
             mission.ProcessId = null;
             mission.DockId = null;
             mission.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
             await MissionAttemptFactRecorder.RecordAsync(_Database, mission, MissionAttemptFactTypeEnum.Failed,
                 "judge_needs_revision", _Logging, token).ConfigureAwait(false);
             await RecordCheckWaitDecisionAsync(mission, "revision_worker", why, token).ConfigureAwait(false);
@@ -2402,7 +2402,7 @@ namespace Armada.Core.Services
             mission.ProcessId = null;
             mission.DockId = null;
             mission.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
             await MissionAttemptFactRecorder.RecordAsync(_Database, mission, MissionAttemptFactTypeEnum.Failed,
                 failureReason == JudgeNoChecksFailureReason ? "judge_missing_checks" : null, _Logging, token).ConfigureAwait(false);
             await RecordCheckWaitDecisionAsync(mission, "rejected", failureReason, token).ConfigureAwait(false);
@@ -2492,7 +2492,7 @@ namespace Armada.Core.Services
             mission.ProcessId = null;
             mission.DockId = null;
             mission.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
             await MissionAttemptFactRecorder.RecordAsync(_Database, mission, MissionAttemptFactTypeEnum.Failed,
                 "operator_review_hold_failed", _Logging, token).ConfigureAwait(false);
             await AppendMissionActivityAsync(mission.Id, "operator review hold failed by " + operatorText + ": " + reasonText, token).ConfigureAwait(false);
@@ -2547,7 +2547,7 @@ namespace Armada.Core.Services
                 mission.ProcessId = null;
                 mission.DockId = null;
                 mission.LastUpdateUtc = DateTime.UtcNow;
-                await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 await MissionAttemptFactRecorder.RecordAsync(_Database, mission, MissionAttemptFactTypeEnum.Failed,
                     "review_denied_" + effectiveAction.ToString(), _Logging, token).ConfigureAwait(false);
 
@@ -2583,7 +2583,7 @@ namespace Armada.Core.Services
             mission.CompletedUtc = null;
             mission.TotalRuntimeMs = null;
             mission.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
 
             if (!String.IsNullOrEmpty(mission.VesselId))
             {
@@ -2838,7 +2838,7 @@ namespace Armada.Core.Services
                 // A retry-exhausted mission is terminal; release its dock pointer so the dock is reclaimed.
                 mission.DockId = null;
                 mission.FailureReason = cause + " (retry bound)";
-                await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 _Logging.Warn(_Header + "mission " + mission.Id + " failed: dock worktree held after a retry; " + cause);
             }
             else
@@ -2901,7 +2901,7 @@ namespace Armada.Core.Services
             mission.DockId = null;
             mission.ProcessId = null;
             mission.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
             await AppendMissionActivityAsync(mission.Id, "validation failed: " + reason, token).ConfigureAwait(false);
             try
             {
@@ -2976,7 +2976,7 @@ namespace Armada.Core.Services
                 mission.CompletedUtc = DateTime.UtcNow;
                 mission.FailureReason = reason;
                 mission.LastUpdateUtc = DateTime.UtcNow;
-                await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 await AppendMissionActivityAsync(mission.Id, "validation failed: " + reason, token).ConfigureAwait(false);
 
                 await ReleaseClaimIfHeldAsync(captain.Id, mission.Id).ConfigureAwait(false);
@@ -3344,7 +3344,7 @@ namespace Armada.Core.Services
             // is judged afresh, and the Judge block below sets the hold again if this PASS is held too.
             ClearOperatorReviewHold(mission);
             mission.LastUpdateUtc = DateTime.UtcNow;
-            if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            if (completionWrites == null) await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
             else if (!await completionWrites.SaveAsync(mission, token).ConfigureAwait(false)) return;
             if (mission.Status != MissionStatusEnum.WorkProduced)
             {
@@ -3457,7 +3457,7 @@ namespace Armada.Core.Services
                 mission.CompletedUtc = DateTime.UtcNow;
                 mission.LastUpdateUtc = DateTime.UtcNow;
                 mission.FailureReason = CaptainBlockedResult.BuildFailureReason(mission.Persona, blockedQuestion);
-                if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                if (completionWrites == null) await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 else if (!await completionWrites.SaveAsync(mission, token).ConfigureAwait(false)) return;
                 await AppendMissionActivityAsync(mission.Id, "captain blocked: stage ended with [ARMADA:RESULT] BLOCKED; held for operator triage", token).ConfigureAwait(false);
                 _Logging.Warn(_Header + "mission " + mission.Id + " (" + (mission.Persona ?? "Worker") + ", " + mission.Mode
@@ -3486,7 +3486,7 @@ namespace Armada.Core.Services
                 mission.FailureReason = incompleteStatement != null
                     ? ReportIncompleteResult.BuildFailureReason(mission.Persona, incompleteStatement)
                     : ReportIncompleteResult.BuildTruncatedFailureReason(mission.Persona, truncationReason!, mission.AgentOutput);
-                if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                if (completionWrites == null) await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 else if (!await completionWrites.SaveAsync(mission, token).ConfigureAwait(false)) return;
                 await AppendMissionActivityAsync(mission.Id, incompleteStatement != null
                     ? "report incomplete: the report states its acceptance criteria are not met; reviewer stages not run"
@@ -3591,7 +3591,7 @@ namespace Armada.Core.Services
                     mission.CompletedUtc = DateTime.UtcNow;
                     mission.LastUpdateUtc = DateTime.UtcNow;
                     mission.FailureReason = BuildNoOpCompletionFailureReason(mission, runtime, agentOutputLength);
-                    if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                    if (completionWrites == null) await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                     else if (!await completionWrites.SaveAsync(mission, token).ConfigureAwait(false)) return;
                     await AppendMissionActivityAsync(mission.Id, "validation failed: " + mission.FailureReason, token).ConfigureAwait(false);
                     _Logging.Warn(_Header + "mission " + mission.Id + " failed no-op-completion check runtime="
@@ -3648,7 +3648,7 @@ namespace Armada.Core.Services
                     mission.FailureReason = "ineffective_rescue: " + assessment.Reason
                         + " Change set: " + DescribeChangedPaths(changedPaths)
                         + " Dispatch a replacement with a brief that quotes the defect, rather than retrying this one.";
-                    if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                    if (completionWrites == null) await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                     else if (!await completionWrites.SaveAsync(mission, token).ConfigureAwait(false)) return;
                     await AppendMissionActivityAsync(mission.Id, "validation failed: " + mission.FailureReason, token).ConfigureAwait(false);
                     _Logging.Warn(_Header + "mission " + mission.Id + " failed ineffective-rescue check substance="
@@ -3755,7 +3755,7 @@ namespace Armada.Core.Services
                                 mission.CompletedUtc = DateTime.UtcNow;
                                 mission.LastUpdateUtc = DateTime.UtcNow;
                                 mission.FailureReason = BuildDodFailureReason(dodResult);
-                                if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                                if (completionWrites == null) await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                                 else if (!await completionWrites.SaveAsync(mission, token).ConfigureAwait(false)) return;
                                 await AppendMissionActivityAsync(mission.Id, "validation failed: " + mission.FailureReason, token).ConfigureAwait(false);
                                 _Logging.Warn(_Header + "mission " + mission.Id + " failed DoD gate classification=" +
@@ -3805,7 +3805,7 @@ namespace Armada.Core.Services
                         mission.FailureReason =
                             "DoD gate failed: classification=Infra; gate-evaluation command exited -1\n" +
                             "Gate evaluation could not be completed due to an infrastructure error.";
-                        if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                        if (completionWrites == null) await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                         else if (!await completionWrites.SaveAsync(mission, token).ConfigureAwait(false)) return;
                         await AppendMissionActivityAsync(mission.Id, "validation failed: " + mission.FailureReason, token).ConfigureAwait(false);
                         _Logging.Warn(_Header + "infrastructure error in DoD gate for mission " + mission.Id +
@@ -3915,7 +3915,7 @@ namespace Armada.Core.Services
                                 terminalFailureReasonCode = "judge_failed_checks";
                                 mission.ReviewComment = BuildJudgeReviewComment(mission.AgentOutput, mission.FailureReason);
                                 ClearOperatorReviewHold(mission);
-                                if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                                if (completionWrites == null) await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                                 else if (!await completionWrites.SaveAsync(mission, token).ConfigureAwait(false)) return;
                                 verdict = JudgeVerdict.Fail;
                                 judgeGateRejected = true;
@@ -3954,7 +3954,7 @@ namespace Armada.Core.Services
                                 terminalFailureReasonCode = "judge_missing_checks";
                                 mission.ReviewComment = BuildJudgeReviewComment(mission.AgentOutput, mission.FailureReason);
                                 ClearOperatorReviewHold(mission);
-                                if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                                if (completionWrites == null) await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                                 else if (!await completionWrites.SaveAsync(mission, token).ConfigureAwait(false)) return;
                                 verdict = JudgeVerdict.Fail;
                                 judgeGateRejected = true;
@@ -4063,7 +4063,7 @@ namespace Armada.Core.Services
                     // rescue worker would revise with an empty feedback block and risk reproducing
                     // the rejected work (rescue_produced_no_commits).
                     mission.ReviewComment = BuildJudgeReviewComment(mission.AgentOutput, mission.FailureReason);
-                    if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                    if (completionWrites == null) await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                     else if (!await completionWrites.SaveAsync(mission, token).ConfigureAwait(false)) return;
                     _Logging.Warn(_Header + "judge mission " + mission.Id + " blocked landing with verdict " + verdict);
 
@@ -4135,7 +4135,7 @@ namespace Armada.Core.Services
                 mission.ReviewedByUserId = null;
                 mission.ReviewedUtc = null;
                 mission.LastUpdateUtc = DateTime.UtcNow;
-                if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                if (completionWrites == null) await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 else if (!await completionWrites.SaveAsync(mission, token).ConfigureAwait(false)) return;
                 OnReviewRequested?.Invoke(mission);
                 awaitingManualReview = true;
@@ -7947,7 +7947,7 @@ namespace Armada.Core.Services
                 completedMission.FailureReason = failureReason;
                 completedMission.CompletedUtc = DateTime.UtcNow;
                 completedMission.LastUpdateUtc = DateTime.UtcNow;
-                await _Database.Missions.UpdateAsync(completedMission, token).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, completedMission, _Logging, token).ConfigureAwait(false);
                 return false;
             }
 
@@ -9442,18 +9442,78 @@ namespace Armada.Core.Services
                 return;
             }
 
+            for (int handoffAttempt = 1; ; handoffAttempt++)
+            {
+                MissionWriteOutcomeEnum? handoffWrite = await WriteDependentHandoffAsync(
+                    completedMission, nextMission, unreadMailboxSignals, appliedSignalIds, voyageMissions, token).ConfigureAwait(false);
+                if (handoffWrite == null) return;
+                if (handoffWrite == MissionWriteOutcomeEnum.Written) break;
+                if (handoffWrite == MissionWriteOutcomeEnum.NotFound)
+                {
+                    _Logging.Warn(_Header + "pipeline handoff: mission " + nextMission.Id + " is gone; the handoff from " + completedMission.Id + " is not applied");
+                    return;
+                }
+
+                if (handoffAttempt >= MissionCheckedWrite.Attempts)
+                {
+                    _Logging.Warn(_Header + "pipeline handoff: " + MissionStaleWriteException.ReasonCode + ": mission " + nextMission.Id
+                        + " changed while the handoff from " + completedMission.Id + " was saved, again after one retry; the handoff is not applied");
+                    // A later save of this copy, such as an assignment hold, must carry the latest stored brief.
+                    Mission? latest = await _Database.Missions.ReadAsync(nextMission.Id, token).ConfigureAwait(false);
+                    if (latest != null)
+                    {
+                        nextMission.Description = latest.Description;
+                        nextMission.BranchName = latest.BranchName;
+                        nextMission.PrestagedFiles = latest.PrestagedFiles;
+                    }
+
+                    return;
+                }
+
+                _Logging.Info(_Header + "pipeline handoff: mission " + nextMission.Id + " changed during the handoff save; rebuilding from a fresh read");
+            }
+
+            // Stage-lag hardening: a prior stage whose dock is detached (a reviewer persona that
+            // commits anyway) commits on a detached HEAD, so its produced commit
+            // may never reach the shared mission branch ref -- it only lands in
+            // refs/armada-preserved/<branch> when the dock is reclaimed. Without this, the next
+            // attached stage (TestEngineer, Judge) cuts its dock from the stale branch head and
+            // silently loses the prior stage's source-fidelity work. Force the shared branch ref
+            // (and its origin twin) forward to the dependency's actual produced commit while its
+            // dock is still alive, so every downstream stage starts from it.
+            await AdvanceHandoffBranchToProducedCommitAsync(completedMission, token).ConfigureAwait(false);
+
+            _Logging.Info(_Header + "pipeline handoff: prepared mission " + nextMission.Id +
+                " (" + nextMission.Persona + ") with context from " + completedMission.Id +
+                " (" + completedMission.Persona + ")");
+        }
+
+        /// <summary>
+        /// Build the handoff brief for a dependent from a fresh read and save it with a compare-and-swap on the
+        /// stored update stamp.
+        /// </summary>
+        /// <returns>The save outcome, or null when the dependent is no longer Pending.</returns>
+        private async Task<MissionWriteOutcomeEnum?> WriteDependentHandoffAsync(
+            Mission completedMission,
+            Mission nextMission,
+            List<Signal> unreadMailboxSignals,
+            HashSet<string> appliedSignalIds,
+            List<Mission>? voyageMissions,
+            CancellationToken token)
+        {
             // The caller loaded the dependent before the handoff decisions ran, and they can take minutes.
-            // The write below replaces the whole row, so rebuild from the stored description: an edit saved
-            // since that load is kept, not overwritten. A dependent that left Pending is not handed off.
+            // The write below replaces the whole row, so rebuild from the stored description and save only
+            // while the row still carries the update stamp of that read. A dependent that left Pending is not handed off.
             Mission? storedNext = await _Database.Missions.ReadAsync(nextMission.Id, token).ConfigureAwait(false);
             if (storedNext == null || storedNext.Status != MissionStatusEnum.Pending)
             {
                 _Logging.Warn(_Header + "pipeline handoff: mission " + nextMission.Id + " is "
                     + (storedNext == null ? "gone" : storedNext.Status.ToString()) + ", not Pending; the handoff from "
                     + completedMission.Id + " is not applied");
-                return;
+                return null;
             }
             nextMission.Description = storedNext.Description;
+            nextMission.AutomaticWorkPermissionWriteStamp = storedNext.AutomaticWorkPermissionWriteStamp;
 
             // Build persona-specific preamble for the next stage
             int earlierWorkers = nextMission.IsReadOnlyMode ? CountEarlierWorkerStages(completedMission, nextMission, voyageMissions) : 0;
@@ -9600,21 +9660,16 @@ namespace Armada.Core.Services
             nextMission.BranchName = completedMission.BranchName;
             nextMission.PrestagedFiles = MergePrestagedFiles(completedMission.PrestagedFiles, nextMission.PrestagedFiles);
             nextMission.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Missions.UpdateAsync(nextMission, token).ConfigureAwait(false);
+            MissionWriteOutcomeEnum outcome = await _Database.Missions.TryUpdateIfUnchangedAsync(nextMission, token).ConfigureAwait(false);
+            if (outcome != MissionWriteOutcomeEnum.Written)
+            {
+                // Nothing was saved, so the caller's copy must not look handed off.
+                nextMission.Description = storedNext.Description;
+                nextMission.BranchName = storedNext.BranchName;
+                nextMission.PrestagedFiles = storedNext.PrestagedFiles;
+            }
 
-            // Stage-lag hardening: a prior stage whose dock is detached (a reviewer persona that
-            // commits anyway) commits on a detached HEAD, so its produced commit
-            // may never reach the shared mission branch ref -- it only lands in
-            // refs/armada-preserved/<branch> when the dock is reclaimed. Without this, the next
-            // attached stage (TestEngineer, Judge) cuts its dock from the stale branch head and
-            // silently loses the prior stage's source-fidelity work. Force the shared branch ref
-            // (and its origin twin) forward to the dependency's actual produced commit while its
-            // dock is still alive, so every downstream stage starts from it.
-            await AdvanceHandoffBranchToProducedCommitAsync(completedMission, token).ConfigureAwait(false);
-
-            _Logging.Info(_Header + "pipeline handoff: prepared mission " + nextMission.Id +
-                " (" + nextMission.Persona + ") with context from " + completedMission.Id +
-                " (" + completedMission.Persona + ")");
+            return outcome;
         }
 
         private static string BuildMissionOutputArtifactInstructions(MissionOutputArtifactPage artifact)
@@ -11233,7 +11288,7 @@ namespace Armada.Core.Services
                 current.FailureReason = BuildDodFailureReason(result);
                 current.CompletedUtc = DateTime.UtcNow;
                 current.LastUpdateUtc = DateTime.UtcNow;
-                await _Database.Missions.UpdateAsync(current, token).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, current, _Logging, token).ConfigureAwait(false);
                 await MissionAttemptFactRecorder.RecordAsync(_Database, current, MissionAttemptFactTypeEnum.Failed,
                     MissionAttemptFactReasonCode.FromDefinitionOfDoneFailure(result.FailureClass), _Logging, token).ConfigureAwait(false);
                 await AppendMissionActivityAsync(current.Id, "validation failed: definition-of-done gate re-run: " + current.FailureReason, token).ConfigureAwait(false);
@@ -11492,7 +11547,7 @@ namespace Armada.Core.Services
                 dependent.FailureReason = MissionDependentCancellation.BlockedByFailedDependencyPrefix + " " + failedMission.Id;
                 dependent.CompletedUtc = DateTime.UtcNow;
                 dependent.LastUpdateUtc = DateTime.UtcNow;
-                await _Database.Missions.UpdateAsync(dependent, token).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, dependent, _Logging, token).ConfigureAwait(false);
                 _Logging.Info(_Header + "cancelled dependent mission " + dependent.Id +
                     " because upstream mission " + failedMission.Id + " ended in " + failedMission.Status);
                 await CancelDependentPipelineStagesAsync(dependent, token).ConfigureAwait(false);
@@ -12156,7 +12211,7 @@ namespace Armada.Core.Services
             mission.TotalRuntimeMs = null;
             ClearOperatorReviewHold(mission);
             mission.LastUpdateUtc = DateTime.UtcNow;
-            if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            if (completionWrites == null) await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
             else await completionWrites.SaveOrAbandonAsync(mission, token).ConfigureAwait(false);
         }
 
@@ -13214,7 +13269,7 @@ namespace Armada.Core.Services
             mission.CompletedUtc = DateTime.UtcNow;
             mission.LastUpdateUtc = DateTime.UtcNow;
             mission.FailureReason = "Mission modified files outside its scoped file list: " + String.Join(", ", outOfScopeFiles);
-            if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            if (completionWrites == null) await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
             else await completionWrites.SaveOrAbandonAsync(mission, token).ConfigureAwait(false);
             _Logging.Warn(_Header + "mission " + mission.Id + " failed scope validation: " + mission.FailureReason);
             return true;
@@ -15186,7 +15241,7 @@ namespace Armada.Core.Services
             planner.FailureReason = reason;
             planner.CompletedUtc = DateTime.UtcNow;
             planner.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Missions.UpdateAsync(planner, token).ConfigureAwait(false);
+            await MissionStatusWrites.WriteAsync(_Database.Missions, planner, _Logging, token).ConfigureAwait(false);
             await MissionAttemptFactRecorder.RecordAsync(_Database, planner, MissionAttemptFactTypeEnum.Failed,
                 PlannerCommittedCodeReason, _Logging, token).ConfigureAwait(false);
 

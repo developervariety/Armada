@@ -2141,6 +2141,11 @@ Only the fields the body names change: `Title`, `Description`, `Priority`, `Bran
 
 Mission metadata updates preserve omitted `vesselId` and `voyageId`. Explicit changes, including clearing an existing binding with null, return 409.
 
+The save is a compare-and-swap on the stored `LastUpdateUtc`. When another writer changes the mission between the
+read and the save, the update reads the mission again, checks the request against the fresh copy and saves once more.
+When the second save also finds the mission changed, the update returns `409` with code `mission_stale_write` and
+writes nothing. WebSocket `update_mission` and MCP `armada_update_mission` return the same code.
+
 When the body names `Description` and the mission is running (Assigned or InProgress) on a runtime that does not
 apply a brief mid-mission, the response includes `Delivery` `stored_until_next_launch` and a `DeliveryReason` that
 names the runtime. Those fields are response-only and are not stored. The stored description is used at the next
@@ -2154,7 +2159,7 @@ launch. MCP `armada_update_mission` and WebSocket `update_mission` return the sa
 **Request Body:** [Mission](#mission) (fields to update)
 
 **Response:** `200 OK` - [Mission](#mission)
-**Error:** `404` - Mission not found
+**Error:** `404` - Mission not found; `409` - binding change or `mission_stale_write`
 
 ---
 

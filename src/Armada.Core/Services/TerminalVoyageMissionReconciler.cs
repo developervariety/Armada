@@ -248,7 +248,7 @@ namespace Armada.Core.Services
             mission.ProcessId = null;
             mission.CompletedUtc ??= now;
             mission.LastUpdateUtc = now;
-            await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
 
             if (target == MissionStatusEnum.Failed)
                 await MissionAttemptFactRecorder.RecordAsync(_Database, mission, MissionAttemptFactTypeEnum.Failed,

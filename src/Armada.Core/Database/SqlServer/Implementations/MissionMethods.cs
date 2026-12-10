@@ -72,6 +72,7 @@ namespace Armada.Core.Database.SqlServer.Implementations
                 await TouchVoyageAsync(conn, mission.VoyageId, mission.LastUpdateUtc, token).ConfigureAwait(false);
             }
 
+            mission.StoredStatus = mission.Status;
             if (mission.IntegrationBarrier != null)
                 return await ReadAsync(mission.Id, token).ConfigureAwait(false) ?? mission;
 
@@ -125,6 +126,16 @@ namespace Armada.Core.Database.SqlServer.Implementations
         }
 
         /// <inheritdoc />
+        public async Task<MissionWriteOutcomeEnum> TryUpdateIfUnchangedAsync(Mission mission, CancellationToken token = default)
+        {
+            if (mission == null) throw new ArgumentNullException(nameof(mission));
+            if (mission.AutomaticWorkPermissionWriteStamp == null)
+                throw new InvalidOperationException("mission_stale_write_unloaded: a checked mission write needs a mission read from the database.");
+            if (await UpdateCoreAsync(mission, null, token, null, true).ConfigureAwait(false) > 0) return MissionWriteOutcomeEnum.Written;
+            return await ReadAsync(mission.Id, token).ConfigureAwait(false) == null ? MissionWriteOutcomeEnum.NotFound : MissionWriteOutcomeEnum.StaleWrite;
+        }
+
+        /// <inheritdoc />
         public async Task<bool> TryUpdateCompletionAsync(Mission mission, Mission expected, CancellationToken token = default)
         {
             if (mission == null) throw new ArgumentNullException(nameof(mission));
@@ -139,7 +150,7 @@ namespace Armada.Core.Database.SqlServer.Implementations
             return await UpdateCoreAsync(mission, expected.Status, token, expected).ConfigureAwait(false) > 0;
         }
 
-        private async Task<int> UpdateCoreAsync(Mission mission, MissionStatusEnum? expectedStatus, CancellationToken token, Mission? completionExpected = null)
+        private async Task<int> UpdateCoreAsync(Mission mission, MissionStatusEnum? expectedStatus, CancellationToken token, Mission? completionExpected = null, bool requireUnchanged = false)
         {
             if (mission == null) throw new ArgumentNullException(nameof(mission));
             DateTime previousUpdateUtc = mission.LastUpdateUtc;
@@ -195,11 +206,12 @@ namespace Armada.Core.Database.SqlServer.Implementations
                         started_utc = @started_utc,
                         completed_utc = @completed_utc,
                         last_update_utc = @last_update_utc
-                        WHERE id = @id AND ((research_replay_id IS NULL AND @expected_replay_id IS NULL) OR research_replay_id = @expected_replay_id) AND ((generated_artifact_review_json IS NULL AND @generated_artifact_review_json IS NULL) OR generated_artifact_review_json = @generated_artifact_review_json)" + " AND " + MissionAutomaticWorkPermissionPersistence.UnchangedSql(DatabaseTypeEnum.SqlServer) + (expectedStatus.HasValue ? " AND status = @expected_status" : " AND (status <> 'Cancelled' OR @status IN ('Cancelled', 'Pending'))") + (completionExpected == null ? "" : " AND " + MissionCompletionWritePersistence.UnchangedSql(DatabaseTypeEnum.SqlServer)) + ";";
+                        WHERE id = @id AND ((research_replay_id IS NULL AND @expected_replay_id IS NULL) OR research_replay_id = @expected_replay_id) AND ((generated_artifact_review_json IS NULL AND @generated_artifact_review_json IS NULL) OR generated_artifact_review_json = @generated_artifact_review_json)" + " AND " + MissionAutomaticWorkPermissionPersistence.UnchangedSql(DatabaseTypeEnum.SqlServer) + (expectedStatus.HasValue ? " AND status = @expected_status" : " AND (status <> 'Cancelled' OR @status IN ('Cancelled', 'Pending'))") + (completionExpected == null ? "" : " AND " + MissionCompletionWritePersistence.UnchangedSql(DatabaseTypeEnum.SqlServer)) + (requireUnchanged ? " AND " + MissionStaleWritePersistence.UnchangedSql : "") + ";";
                     MissionColumns.Write(SqlServerDatabaseDriver.StoredBinder.For(cmd, "missions"), mission);
                     StoredValueBinder.Value(cmd, "@expected_replay_id", mission.ResearchReplayId);
                     MissionAutomaticWorkPermissionPersistence.BindExpected(StoredValueBinder.For(DatabaseTypeEnum.SqlServer).For(cmd, "missions"), completionExpected ?? mission);
                     if (completionExpected != null) MissionCompletionWritePersistence.Bind(cmd, DatabaseTypeEnum.SqlServer, completionExpected);
+                    if (requireUnchanged) MissionStaleWritePersistence.Bind(cmd, mission);
                     if (expectedStatus.HasValue) StoredValueBinder.Value(cmd, "@expected_status", expectedStatus.Value.ToString());
                     // A deadlock victim or lock timeout rolls this single statement back, so it is safe to repeat. The
                     // launch write (Assigned to InProgress) runs outside the admission retry loop; without this, a
@@ -219,6 +231,7 @@ namespace Armada.Core.Database.SqlServer.Implementations
             }
 
             if (affected == 0) mission.LastUpdateUtc = previousUpdateUtc;
+            else mission.StoredStatus = mission.Status;
             return affected;
         }
 

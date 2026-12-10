@@ -121,7 +121,10 @@ namespace Armada.Core.Services
             mission.ProcessId = null;
             mission.CompletedUtc = DateTime.UtcNow;
             mission.LastUpdateUtc = DateTime.UtcNow;
-            Mission stored = await database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            if (!await MissionStatusWrites.TryWriteAsync(database.Missions, mission, token).ConfigureAwait(false))
+                return MissionCancellationResult.Refused(mission, NotCancellableCode,
+                    "Mission " + mission.Id + " changed to " + mission.Status + " while it was being cancelled; " + MissionStatusWrites.StatusChangedCode + ".");
+            Mission stored = mission;
 
             // A produced mission may still be inside its definition-of-done gate. The gate runs the vessel's full
             // build and test command under the host-wide slot, so stop it: work nobody will land must not hold the

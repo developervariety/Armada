@@ -90,6 +90,7 @@ namespace Armada.Core.Database
             mission.LastRecoveryActionUtc = row.NullableUtc("last_recovery_action_utc");
             MissionIntegrationBarrierPersistence.Read(record, mission);
             MissionAutomaticWorkPermissionPersistence.Read(record, mission);
+            mission.StoredStatus = mission.Status;
             return mission;
         }
 

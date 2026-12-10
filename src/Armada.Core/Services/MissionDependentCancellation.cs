@@ -78,7 +78,7 @@ namespace Armada.Core.Services
                     dependent.ProcessId = null;
                     dependent.CompletedUtc = DateTime.UtcNow;
                     dependent.LastUpdateUtc = DateTime.UtcNow;
-                    Mission stored = await database.Missions.UpdateAsync(dependent, token).ConfigureAwait(false);
+                    Mission stored = await MissionStatusWrites.WriteAsync(database.Missions, dependent, null, token).ConfigureAwait(false);
                     cancelled.Add(stored);
                 }
             }

@@ -1001,7 +1001,7 @@ namespace Armada.Core.Services
                 mission.FailureReason = "Mission cancelled because its initial durable creation did not complete.";
                 mission.CompletedUtc = DateTime.UtcNow;
                 mission.LastUpdateUtc = DateTime.UtcNow;
-                await _Database.Missions.UpdateAsync(mission, CancellationToken.None).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception cleanupEx)
             {
@@ -1640,7 +1640,7 @@ namespace Armada.Core.Services
                     // Preserve DockId and BranchName so the next captain can continue
                     // from partial work in the existing worktree
 
-                    await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                    await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
 
                     if (!String.IsNullOrEmpty(mission.DockId))
                     {
@@ -2462,7 +2462,7 @@ namespace Armada.Core.Services
                                 mission.ProcessId = null;
                                 mission.CompletedUtc = DateTime.UtcNow;
                                 mission.LastUpdateUtc = DateTime.UtcNow;
-                                await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                                await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                                 _Logging.Warn(_Header + "mission " + mission.Id + " marked failed (captain stalled, recovery exhausted)");
 
                                 // Emit mission.failed event
@@ -3076,7 +3076,7 @@ namespace Armada.Core.Services
                         mission.DockId = null;
                         mission.ProcessId = null;
                         mission.LastUpdateUtc = DateTime.UtcNow;
-                        await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                        await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                         continue;
                     }
 
@@ -3126,7 +3126,7 @@ namespace Armada.Core.Services
                 mission.LastUpdateUtc = DateTime.UtcNow;
                 mission.CaptainId = null;
                 mission.ProcessId = null;
-                await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
 
                 await _Database.Signals.CreateAsync(new Signal
                 {
@@ -3915,7 +3915,7 @@ namespace Armada.Core.Services
                 mission.ProcessId = null;
                 mission.CompletedUtc = DateTime.UtcNow;
                 mission.LastUpdateUtc = DateTime.UtcNow;
-                await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 string? failureCause = modelGatewayTimeout ? "provider_timeout"
                     : failureKind == RuntimeFailureKindEnum.Crash && !exitCode.HasValue ? null
                     : MissionAttemptFactReasonCode.FromRuntimeFailure(failureKind);
@@ -4175,7 +4175,7 @@ namespace Armada.Core.Services
             mission.StartedUtc = null;
             mission.CompletedUtc = null;
             mission.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
             _Logging.Warn(_Header + "mission " + missionId + " " + reason);
             await MissionAttemptFactRecorder.RecordAsync(_Database, mission, MissionAttemptFactTypeEnum.Retried, "interrupted_process_exit", _Logging, token).ConfigureAwait(false);
 
@@ -4237,7 +4237,7 @@ namespace Armada.Core.Services
             mission.StartedUtc = null;
             mission.CompletedUtc = null;
             mission.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
             _Logging.Warn(_Header + "mission " + missionId + " requeued after transient captain failure: " + failureReason);
             await MissionAttemptFactRecorder.RecordAsync(_Database, mission, MissionAttemptFactTypeEnum.Retried, reasonCode, _Logging, token).ConfigureAwait(false);
 
@@ -4598,7 +4598,7 @@ namespace Armada.Core.Services
                 mission.ProcessId = null;
                 mission.CompletedUtc = DateTime.UtcNow;
                 mission.LastUpdateUtc = DateTime.UtcNow;
-                await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
                 _Logging.Warn(_Header + "mission " + missionId + " failed: " + label + " persisted after " +
                     mission.RecoveryAttempts + " re-routes");
 
@@ -4638,7 +4638,7 @@ namespace Armada.Core.Services
             mission.CompletedUtc = null;
             mission.RecoveryAttempts = mission.RecoveryAttempts + 1;
             mission.LastUpdateUtc = DateTime.UtcNow;
-            await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
             _Logging.Warn(_Header + "mission " + missionId + " re-routing after " + label + " (attempt " +
                 mission.RecoveryAttempts + "/" + _RerouteMaxAttempts + ")");
 

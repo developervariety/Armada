@@ -363,19 +363,44 @@ namespace Armada.Server
             if (unsupported.Count > 0)
                 return MissionUpdateResult.Refused(existing, "mission_field_not_patchable",
                     "Mission metadata field(s) cannot be updated: " + String.Join(", ", unsupported) + ".");
-            string? bindingError = MissionMetadataUpdate.CheckBindings(existing, patch.HasVesselId, patch.VesselId, patch.HasVoyageId, patch.VoyageId);
-            if (bindingError != null) return MissionUpdateResult.Refused(existing, MissionUpdateResult.BindingImmutableCode, bindingError);
 
-            Mission links = new Mission
+            // The save is checked against the stored update stamp. A save that finds the mission changed
+            // since it was read checks the refreshed copy again and retries once, then refuses by name.
+            MissionUpdateResult? refusal = null;
+            Mission? stored;
+            try
             {
-                DependsOnMissionId = patch.Has("dependsOnMissionId") ? EmptyAsNull(patch.DependsOnMissionId) : existing.DependsOnMissionId,
-                ParentMissionId = patch.Has("parentMissionId") ? EmptyAsNull(patch.ParentMissionId) : existing.ParentMissionId
-            };
-            string? unreachable = await MissionReferenceScope.FindUnreachableOnUpdateAsync(_Database, caller, existing, links, token).ConfigureAwait(false);
-            if (unreachable != null) return MissionUpdateResult.Refused(existing, MissionUpdateResult.LinkNotFoundCode, unreachable);
+                stored = await MissionCheckedWrite.UpdateAsync(_Database.Missions, existing, async current =>
+                {
+                    string? bindingError = MissionMetadataUpdate.CheckBindings(current, patch.HasVesselId, patch.VesselId, patch.HasVoyageId, patch.VoyageId);
+                    if (bindingError != null)
+                    {
+                        refusal = MissionUpdateResult.Refused(current, MissionUpdateResult.BindingImmutableCode, bindingError);
+                        return false;
+                    }
 
-            MissionMetadataUpdate.Apply(existing, patch);
-            Mission stored = await _Database.Missions.UpdateAsync(existing, token).ConfigureAwait(false);
+                    Mission links = new Mission
+                    {
+                        DependsOnMissionId = patch.Has("dependsOnMissionId") ? EmptyAsNull(patch.DependsOnMissionId) : current.DependsOnMissionId,
+                        ParentMissionId = patch.Has("parentMissionId") ? EmptyAsNull(patch.ParentMissionId) : current.ParentMissionId
+                    };
+                    string? unreachable = await MissionReferenceScope.FindUnreachableOnUpdateAsync(_Database, caller, current, links, token).ConfigureAwait(false);
+                    if (unreachable != null)
+                    {
+                        refusal = MissionUpdateResult.Refused(current, MissionUpdateResult.LinkNotFoundCode, unreachable);
+                        return false;
+                    }
+
+                    MissionMetadataUpdate.Apply(current, patch);
+                    return true;
+                }, token).ConfigureAwait(false);
+            }
+            catch (MissionStaleWriteException ex)
+            {
+                return MissionUpdateResult.Refused(existing, MissionStaleWriteException.ReasonCode, ex.Message);
+            }
+
+            if (stored == null) return refusal ?? MissionUpdateResult.Refused(existing, MissionStaleWriteException.ReasonCode, "Mission " + existing.Id + " was not saved.");
             if (patch.Has("description"))
                 stored = await SignalDelivery.AnnotateBriefEditAsync(_Database, stored, token).ConfigureAwait(false);
             Notifier.MissionChanged(stored);
