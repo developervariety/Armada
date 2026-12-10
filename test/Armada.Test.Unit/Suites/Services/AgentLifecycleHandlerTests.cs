@@ -1169,6 +1169,50 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
+            await RunTest("AppendBounded_FullBuffer_StaysUnderTheCapWithOneLeadingMarkerAndTheNewestTail", () =>
+            {
+                System.Text.StringBuilder sb = new System.Text.StringBuilder();
+                const int cap = 4096;
+                for (int i = 0; i < 2000; i++)
+                    AgentLifecycleHandler.AppendBounded(sb, "line " + i + " " + new string('x', 40), cap);
+
+                string output = sb.ToString();
+                const string marker = "[ARMADA: streamed output truncated to retain tail]";
+                AssertTrue(output.Length <= cap, "the buffer stays at or under its cap: " + output.Length);
+                AssertTrue(output.StartsWith(marker, StringComparison.Ordinal), "the marker leads the retained tail");
+                AssertEqual(1, (output.Length - output.Replace(marker, "").Length) / marker.Length, "repeated trims keep exactly one marker");
+                AssertContains("line 1999 ", output, "the newest line is kept");
+                AssertFalse(output.Contains("line 0 ", StringComparison.Ordinal), "the oldest line is dropped");
+                AssertTrue(output.Length >= cap / 2, "a trim keeps most of the cap, not a sliver: " + output.Length);
+                return Task.CompletedTask;
+            });
+
+            await RunTest("AppendBounded_LinesAtTheCap_DoNotRebuildTheBufferPerLine", () =>
+            {
+                System.Text.StringBuilder sb = new System.Text.StringBuilder();
+                string filler = new string('c', 1024);
+                string[] lines = new string[2048];
+                for (int i = 0; i < lines.Length; i++) lines[i] = "line " + i + " " + filler;
+
+                // Fill the default 256 KiB cap first, so every measured line lands on a full buffer.
+                for (int i = 0; i < 512; i++) AgentLifecycleHandler.AppendBounded(sb, lines[i]);
+                long appendedBytes = 0;
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 512; i < lines.Length; i++)
+                {
+                    AgentLifecycleHandler.AppendBounded(sb, lines[i]);
+                    appendedBytes += (lines[i].Length + Environment.NewLine.Length) * sizeof(char);
+                }
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+                // Rebuilding the retained tail on every line allocates about the cap (512 KB) per line, hundreds of
+                // times the appended text. An amortized trim stays within a small multiple of it.
+                AssertTrue(allocated < appendedBytes * 8,
+                    "appending " + appendedBytes + " bytes at the cap allocated " + allocated + " bytes");
+                AssertContains("line " + (lines.Length - 1) + " ", sb.ToString(), "the newest line is kept");
+                return Task.CompletedTask;
+            });
+
             await RunTest("DiscardUnclaimedMissionOutput removes streamed buffer and final-message artifact", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))

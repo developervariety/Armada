@@ -2790,13 +2790,15 @@ namespace Armada.Server
 
         /// <summary>
         /// Append a line to a per-mission output buffer with a tail-retention cap.
-        /// When the buffer would exceed the configured cap, drop the older half and insert
-        /// a single truncation marker so consumers can tell the streamed transcript was clipped.
+        /// When the buffer exceeds the cap, the older text is dropped in place and one truncation marker leads the
+        /// retained tail, so consumers can tell the streamed transcript was clipped. The trim keeps three quarters of
+        /// the cap, so a full buffer is trimmed once per quarter of the cap instead of being rebuilt on every line.
         /// StringBuilder is not thread-safe; the caller-provided instance is locked here.
         /// </summary>
         /// <param name="sb">Per-mission StringBuilder.</param>
         /// <param name="line">Output line to append (will be followed by a newline).</param>
-        private static void AppendBounded(System.Text.StringBuilder sb, string line)
+        /// <param name="capChars">Cap in characters.</param>
+        internal static void AppendBounded(System.Text.StringBuilder sb, string line, int capChars = _MissionOutputCapChars)
         {
             if (sb == null) return;
             string lineText = line ?? string.Empty;
@@ -2806,21 +2808,12 @@ namespace Armada.Server
                 sb.Append(lineText);
                 sb.Append(Environment.NewLine);
 
-                if (sb.Length <= _MissionOutputCapChars) return;
+                if (sb.Length <= capChars) return;
 
-                int markerLength = _MissionOutputTruncationMarker.Length + Environment.NewLine.Length;
-                int retainChars = Math.Max(0, _MissionOutputCapChars - markerLength);
-                string tail = retainChars > 0 && sb.Length > retainChars
-                    ? sb.ToString(sb.Length - retainChars, retainChars)
-                    : string.Empty;
-
-                sb.Clear();
-                sb.Append(_MissionOutputTruncationMarker);
-                sb.Append(Environment.NewLine);
-                if (!String.IsNullOrEmpty(tail))
-                {
-                    sb.Append(tail);
-                }
+                string markerLine = _MissionOutputTruncationMarker + Environment.NewLine;
+                int retainChars = Math.Max(0, (int)((long)capChars * 3 / 4) - markerLine.Length);
+                sb.Remove(0, sb.Length - Math.Min(retainChars, sb.Length));
+                sb.Insert(0, markerLine);
             }
         }
 

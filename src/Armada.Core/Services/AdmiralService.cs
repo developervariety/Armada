@@ -2780,6 +2780,13 @@ namespace Armada.Core.Services
                 List<Dock> allDocks = await _Database.Docks.EnumerateAsync(token).ConfigureAwait(false);
                 DateTime threshold = DateTime.UtcNow.AddMinutes(-5);
 
+                // The mission lists that can preserve a dock are read once per pass, on the first dock that needs
+                // them, instead of once per dock: a pass over many docks would otherwise read every Pending,
+                // WorkProduced and Review mission again for each one.
+                List<Mission>? pendingMissions = null;
+                List<Mission>? producedMissions = null;
+                List<Mission>? reviewMissions = null;
+
                 foreach (Dock dock in allDocks)
                 {
                     if (!dock.Active) continue;
@@ -2801,7 +2808,8 @@ namespace Armada.Core.Services
                     if (!inUse)
                     {
                         // Check if a Pending mission is preserving this dock for re-dispatch.
-                        List<Mission> pendingMissions = await _Database.Missions.EnumerateByStatusAsync(MissionStatusEnum.Pending, token).ConfigureAwait(false);
+                        if (pendingMissions == null)
+                            pendingMissions = await _Database.Missions.EnumerateByStatusAsync(MissionStatusEnum.Pending, token).ConfigureAwait(false);
 
                         // A restart-preserved root mission continues on its committed branch from a retained
                         // active dock, and the assignment path authorizes that continuation by the dock's EXACT
@@ -2827,7 +2835,8 @@ namespace Armada.Core.Services
 
                         // A held Judge PASS lands from its dock when the hold is released, so the dock
                         // outlives the captain that produced it.
-                        List<Mission> producedMissions = await _Database.Missions.EnumerateByStatusAsync(MissionStatusEnum.WorkProduced, token).ConfigureAwait(false);
+                        if (producedMissions == null)
+                            producedMissions = await _Database.Missions.EnumerateByStatusAsync(MissionStatusEnum.WorkProduced, token).ConfigureAwait(false);
                         if (producedMissions.Any(m => m.HeldForOperatorReview && m.DockId == dock.Id))
                         {
                             _Logging.Info(_Header + "skipping reclaim of dock " + dock.Id + " -- preserved for a held Judge PASS");
@@ -2854,7 +2863,8 @@ namespace Armada.Core.Services
 
                         // A mission awaiting operator review keeps its dock on purpose and releases its
                         // captain; approving it lands from that dock, so the dock is not an orphan.
-                        List<Mission> reviewMissions = await _Database.Missions.EnumerateByStatusAsync(MissionStatusEnum.Review, token).ConfigureAwait(false);
+                        if (reviewMissions == null)
+                            reviewMissions = await _Database.Missions.EnumerateByStatusAsync(MissionStatusEnum.Review, token).ConfigureAwait(false);
                         if (reviewMissions.Any(m => m.DockId == dock.Id))
                         {
                             _Logging.Info(_Header + "skipping reclaim of dock " + dock.Id + " -- preserved for a mission awaiting review");

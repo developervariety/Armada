@@ -18,6 +18,32 @@ namespace Armada.Test.Unit.Suites.Services
 
         protected override async Task RunTestsAsync()
         {
+            await RunTest("BoundedTextBuffer_RepeatedTrims_KeepTheHeadOneMarkerAndTheNewestTailUnderTheCap", () =>
+            {
+                System.Text.StringBuilder output = new System.Text.StringBuilder();
+                const int cap = 2048;
+                BoundedTextBuffer.AppendLine(output, "HEAD-CONTEXT " + new string('h', 200), cap);
+                for (int i = 0; i < 1000; i++)
+                    BoundedTextBuffer.AppendLine(output, "row " + i + " " + new string('r', 30), cap);
+
+                string text = output.ToString();
+                AssertTrue(text.Length <= cap, "the buffer stays at or under its cap: " + text.Length);
+                AssertTrue(text.StartsWith("HEAD-CONTEXT ", StringComparison.Ordinal), "the early context is kept");
+                AssertEqual(1, (text.Length - text.Replace(BoundedTextBuffer.TruncationMarker, "").Length) / BoundedTextBuffer.TruncationMarker.Length,
+                    "repeated trims keep exactly one marker");
+                AssertTrue(text.EndsWith("row 999 " + new string('r', 30), StringComparison.Ordinal), "the newest row is kept");
+                AssertFalse(text.Contains("row 500 ", StringComparison.Ordinal), "the middle is dropped");
+                return Task.CompletedTask;
+            });
+
+            await RunTest("BoundedTextBuffer_CapSmallerThanTheMarker_HoldsOnlyTheMarker", () =>
+            {
+                System.Text.StringBuilder output = new System.Text.StringBuilder();
+                BoundedTextBuffer.AppendLine(output, new string('z', 100), 8);
+                AssertEqual(BoundedTextBuffer.TruncationMarker, output.ToString(), "a cap too small for any text keeps only the marker");
+                return Task.CompletedTask;
+            });
+
             await RunTest("Runtime JSON carries structured dispatch preparation", () =>
             {
                 string json = "{\"summary\":\"Prepared\",\"preparation\":{\"requiredForDispatch\":true,\"requiredClaimKinds\":[\"SourcePath\",\"ResponseRule\"],\"requiredSiblingInputs\":[{\"vesselRef\":\"ReferenceSource\",\"relativePath\":\"../ReferenceSource\",\"requiredArtifactPaths\":null}],\"source\":{\"vesselId\":\"source-vessel\",\"ref\":\"main\",\"resolvedCommit\":\"0123456789abcdef0123456789abcdef01234567\"},\"target\":null,\"claims\":[{\"id\":\"source-path\",\"kind\":\"SourcePath\",\"text\":\"Read source.cs\",\"evidenceLinks\":null,\"dependsOn\":\"Source\",\"state\":\"Verified\",\"verifiedUtc\":\"2026-09-12T00:00:00Z\"}]}}";

@@ -8,8 +8,29 @@ namespace Armada.Server
     /// </summary>
     internal static class BoundedTextBuffer
     {
-        private const string TruncationMarker = "\n[...output truncated...]\n";
+        #region Public-Members
 
+        /// <summary>
+        /// Marker placed between the retained head and the retained tail of a trimmed buffer.
+        /// </summary>
+        public const string TruncationMarker = "\n[...output truncated...]\n";
+
+        /// <summary>
+        /// Share of the cap, in percent, a trimmed buffer keeps. Trimming below the cap leaves room for later lines,
+        /// so a full buffer is trimmed once per quarter of the cap instead of on every line.
+        /// </summary>
+        public const int TrimWatermarkPercent = 75;
+
+        #endregion
+
+        #region Public-Methods
+
+        /// <summary>
+        /// Append a line and keep the buffer at or under <paramref name="maxChars"/>.
+        /// </summary>
+        /// <param name="builder">Buffer.</param>
+        /// <param name="line">Line to append.</param>
+        /// <param name="maxChars">Cap in characters.</param>
         public static void AppendLine(StringBuilder builder, string line, int maxChars)
         {
             if (builder == null) throw new ArgumentNullException(nameof(builder));
@@ -20,6 +41,14 @@ namespace Armada.Server
             Trim(builder, maxChars);
         }
 
+        /// <summary>
+        /// Trim a buffer over <paramref name="maxChars"/> to its head, one <see cref="TruncationMarker"/> and its most
+        /// recent tail. The head keeps the same size on every trim, so the early context is stable; the tail is cut so
+        /// the buffer holds <see cref="TrimWatermarkPercent"/> percent of the cap. The trim works in place and removes
+        /// the marker of an earlier trim with the dropped middle, so the buffer holds exactly one marker.
+        /// </summary>
+        /// <param name="builder">Buffer.</param>
+        /// <param name="maxChars">Cap in characters.</param>
         public static void Trim(StringBuilder builder, int maxChars)
         {
             if (builder == null) throw new ArgumentNullException(nameof(builder));
@@ -27,26 +56,21 @@ namespace Armada.Server
             if (builder.Length <= maxChars) return;
 
             int markerLength = TruncationMarker.Length;
-            int headChars = Math.Max(0, (maxChars - markerLength) / 2);
-            int tailChars = Math.Max(0, maxChars - markerLength - headChars);
-            string current = builder.ToString();
-
-            string head = headChars > 0
-                ? current.Substring(0, Math.Min(headChars, current.Length))
-                : String.Empty;
-            string tail = tailChars > 0
-                ? current.Substring(Math.Max(0, current.Length - tailChars))
-                : String.Empty;
-
-            builder.Clear();
-            builder.Append(head);
-            if (builder.Length + markerLength + tail.Length > maxChars && tail.Length > 0)
+            if (maxChars <= markerLength)
             {
-                int allowedTail = Math.Max(0, maxChars - builder.Length - markerLength);
-                tail = tail.Substring(Math.Max(0, tail.Length - allowedTail));
+                builder.Clear();
+                builder.Append(TruncationMarker);
+                return;
             }
-            builder.Append(TruncationMarker);
-            builder.Append(tail);
+
+            int headChars = (maxChars - markerLength) / 2;
+            int target = Math.Max(headChars + markerLength, (int)((long)maxChars * TrimWatermarkPercent / 100));
+            int tailChars = Math.Max(0, target - headChars - markerLength);
+            int removeCount = builder.Length - headChars - tailChars;
+            builder.Remove(headChars, removeCount);
+            builder.Insert(headChars, TruncationMarker);
         }
+
+        #endregion
     }
 }
