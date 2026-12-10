@@ -375,6 +375,7 @@ namespace Armada.Core.Services
         {
             BatteryTaskResult result = new BatteryTaskResult { TaskId = task.Id!, Title = task.Title, StartedUtc = DateTime.UtcNow };
             Stopwatch clock = Stopwatch.StartNew();
+            string? dispatchVoyageId = null;
             try
             {
                 List<string> needed = pack.ToolchainFor(task);
@@ -402,6 +403,7 @@ namespace Armada.Core.Services
                     int timeoutMinutes = task.TimeoutMinutes ?? DefaultTaskTimeoutMinutes;
                     Stopwatch missionClock = Stopwatch.StartNew();
                     dispatch = await _Dispatcher.RunAsync(new BatteryDispatchRequest(vessel, captain, task.Title!, task.Prompt!, timeoutMinutes * 60000), token).ConfigureAwait(false);
+                    dispatchVoyageId = dispatch.VoyageId;
                     result.MissionDurationMs = dispatch.VoyageId == null ? null : missionClock.ElapsedMilliseconds;
                 }
 
@@ -409,7 +411,6 @@ namespace Armada.Core.Services
                 result.MissionId = dispatch.Mission?.Id;
                 using (dispatch.Workspace as IDisposable)
                     Apply(result, await GradeAsync(pack, task, captain, dispatch, needed, missingTools).ConfigureAwait(false));
-                await ReleaseGradedVoyageAsync(dispatch.VoyageId).ConfigureAwait(false);
             }
             catch (Exception ex) when (!(ex is OperationCanceledException))
             {
@@ -418,6 +419,8 @@ namespace Armada.Core.Services
             }
             finally
             {
+                if (!String.IsNullOrWhiteSpace(dispatchVoyageId))
+                    await ReleaseGradedVoyageAsync(dispatchVoyageId).ConfigureAwait(false);
                 result.CompletedUtc = DateTime.UtcNow;
                 result.DurationMs = clock.ElapsedMilliseconds;
             }

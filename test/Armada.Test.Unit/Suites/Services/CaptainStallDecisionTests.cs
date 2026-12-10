@@ -1213,6 +1213,69 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             }).ConfigureAwait(false);
 
+            await RunTest("HarborUnreachable_SecondDisconnectAfterOutputGetsFreshGrace", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Scene scene = await CreateHarborStallSceneAsync(testDb, 0).ConfigureAwait(false);
+                    CaptainStallEvaluator evaluator = CreateEvaluator(scene, new FixedProcessTree(CaptainProcessTreeRead.Unavailable("test", null)));
+                    SettableHarborLinks links = new SettableHarborLinks();
+                    evaluator.HarborRunnerLinks = links;
+
+                    DateTime start = DateTime.UtcNow;
+                    scene.Captain.LastHeartbeatUtc = start.AddMinutes(-30);
+                    CaptainStallDecision first = await evaluator.EvaluateAsync(scene.Captain, scene.Mission, 10, start).ConfigureAwait(false);
+                    AssertFalse(first.IsStalled);
+                    AssertEqual(CaptainStallEvaluator.SignalHarborUnreachable, first.DecidingSignal);
+                    AssertEqual(start, first.HarborUnlinkedSinceUtc ?? DateTime.MinValue);
+
+                    // Runner reconnects and streams output without calling EvaluateAsync while healthy, then disconnects again past first + grace.
+                    scene.Captain.LastHeartbeatUtc = start.AddMinutes(15);
+                    DateTime secondDisconnect = start.AddMinutes(90);
+                    CaptainStallDecision second = await evaluator.EvaluateAsync(scene.Captain, scene.Mission, 10, secondDisconnect).ConfigureAwait(false);
+                    AssertFalse(second.IsStalled, "a second disconnect after new output must get a fresh grace window");
+                    AssertEqual(CaptainStallEvaluator.SignalHarborUnreachable, second.DecidingSignal);
+                    AssertEqual(secondDisconnect, second.HarborUnlinkedSinceUtc ?? DateTime.MinValue);
+
+                    // Healthy EvaluateAsync call (ProviderStallKind.None) also clears stale unlinked state directly.
+                    scene.Captain.LastHeartbeatUtc = start.AddMinutes(204);
+                    CaptainStallDecision healthy = await evaluator.EvaluateAsync(scene.Captain, scene.Mission, 10, start.AddMinutes(205)).ConfigureAwait(false);
+                    AssertFalse(healthy.IsStalled);
+                    AssertEqual(CaptainStallEvaluator.SignalOutput, healthy.DecidingSignal);
+
+                    DateTime thirdDisconnect = start.AddMinutes(220);
+                    CaptainStallDecision third = await evaluator.EvaluateAsync(scene.Captain, scene.Mission, 10, thirdDisconnect).ConfigureAwait(false);
+                    AssertFalse(third.IsStalled, "a disconnect after healthy EvaluateAsync clears unlinked state also starts a fresh grace window");
+                    AssertEqual(CaptainStallEvaluator.SignalHarborUnreachable, third.DecidingSignal);
+                    AssertEqual(thirdDisconnect, third.HarborUnlinkedSinceUtc ?? DateTime.MinValue);
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("HarborUnreachable_LaterGenuineHangAfterOutputDoesNotFabricateRelink", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Scene scene = await CreateHarborStallSceneAsync(testDb, 0).ConfigureAwait(false);
+                    CaptainStallEvaluator evaluator = CreateEvaluator(scene, new FixedProcessTree(CaptainProcessTreeRead.Unavailable("test", null)));
+                    SettableHarborLinks links = new SettableHarborLinks();
+                    evaluator.HarborRunnerLinks = links;
+
+                    DateTime start = DateTime.UtcNow;
+                    scene.Captain.LastHeartbeatUtc = start.AddMinutes(-30);
+                    CaptainStallDecision unlinked = await evaluator.EvaluateAsync(scene.Captain, scene.Mission, 10, start).ConfigureAwait(false);
+                    AssertFalse(unlinked.IsStalled);
+                    AssertEqual(CaptainStallEvaluator.SignalHarborUnreachable, unlinked.DecidingSignal);
+
+                    // Runner relinks and writes output without EvaluateAsync running while healthy, then genuinely hangs past the window.
+                    links.State = Armada.Core.Harbor.HarborRunnerLinkStateEnum.Linked;
+                    scene.Captain.LastHeartbeatUtc = start.AddMinutes(15);
+                    CaptainStallDecision stalled = await evaluator.EvaluateAsync(scene.Captain, scene.Mission, 10, start.AddMinutes(30)).ConfigureAwait(false);
+                    AssertTrue(stalled.IsStalled, "a genuine hang after new output must not fabricate a fresh relink hold");
+                    AssertNotEqual(CaptainStallEvaluator.SignalHarborRelinked, stalled.DecidingSignal);
+                    AssertNull(stalled.HarborRelinkedUtc);
+                }
+            }).ConfigureAwait(false);
+
             await RunTest("AdmiralHeartbeatStall_HarborRunnerUnlinked_IsNotStoppedOrCharged", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))

@@ -213,6 +213,12 @@ namespace Armada.Core.Services
 
             if (decision.Kind == ProviderStallKind.None)
             {
+                if (mission != null)
+                {
+                    _HarborUnlinkedSince.TryRemove(mission.Id, out DateTime _);
+                    _HarborRelinkedUtc.TryRemove(mission.Id, out DateTime _);
+                }
+
                 decision.DecidingSignal = SignalOutput;
                 return decision;
             }
@@ -525,6 +531,15 @@ namespace Armada.Core.Services
                 return false;
             }
 
+            DateTime? latestOutputUtc = LatestOutputUtc(decision);
+            if (latestOutputUtc.HasValue)
+            {
+                if (_HarborUnlinkedSince.TryGetValue(mission.Id, out DateTime recordedUnlinked) && recordedUnlinked < latestOutputUtc.Value)
+                    ((ICollection<KeyValuePair<string, DateTime>>)_HarborUnlinkedSince).Remove(new KeyValuePair<string, DateTime>(mission.Id, recordedUnlinked));
+                if (_HarborRelinkedUtc.TryGetValue(mission.Id, out DateTime recordedRelinked) && recordedRelinked < latestOutputUtc.Value)
+                    ((ICollection<KeyValuePair<string, DateTime>>)_HarborRelinkedUtc).Remove(new KeyValuePair<string, DateTime>(mission.Id, recordedRelinked));
+            }
+
             if (link == HarborRunnerLinkStateEnum.Unlinked)
             {
                 _HarborRelinkedUtc.TryRemove(mission.Id, out DateTime _);
@@ -556,6 +571,18 @@ namespace Armada.Core.Services
             }
 
             return false;
+        }
+
+        private static DateTime? LatestOutputUtc(CaptainStallDecision decision)
+        {
+            if (decision.LastHeartbeatUtc.HasValue && decision.LastProviderProgressUtc.HasValue)
+            {
+                return decision.LastHeartbeatUtc.Value >= decision.LastProviderProgressUtc.Value
+                    ? decision.LastHeartbeatUtc.Value
+                    : decision.LastProviderProgressUtc.Value;
+            }
+
+            return decision.LastHeartbeatUtc ?? decision.LastProviderProgressUtc;
         }
 
         private async Task<Dock?> ReadDockAsync(Captain captain, Mission? mission, CancellationToken token)
