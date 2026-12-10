@@ -2331,6 +2331,117 @@ namespace Armada.Test.Unit.Suites.Services
                     "The stale frame is not promoted into the current rescue contract.");
             }).ConfigureAwait(false);
 
+            // The recovery attempt is charged before the rescue exists, so an Admiral that stops between the rescue
+            // dispatch and a later write cannot leave a rescue with no attempt spent. A production rescue prefers a
+            // captain other than the one that failed; evaluation work keeps its pinned captains and carries no exclusion.
+            await RunTest("Rescue_ChargesTheAttemptBeforeDispatch_AndExcludesTheFailedCaptain", async () =>
+            {
+                foreach (bool isEvaluation in new[] { false, true })
+                {
+                    string label = isEvaluation ? "evaluation" : "production";
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        await EnsureTenantAndUserAsync(testDb, "ten_rescue_charge", "usr_rescue_charge").ConfigureAwait(false);
+                        Vessel vessel = await CreateVesselAsync(testDb, "ten_rescue_charge", "usr_rescue_charge").ConfigureAwait(false);
+                        await SeedEligibleRecoveryCaptainsAsync(testDb, vessel, "Worker").ConfigureAwait(false);
+                        Captain failedCaptain = await testDb.Driver.Captains.CreateAsync(new Captain("failed-worker-" + Guid.NewGuid().ToString("N"))
+                        {
+                            TenantId = vessel.TenantId,
+                            UserId = vessel.UserId,
+                            State = CaptainStateEnum.Idle
+                        }).ConfigureAwait(false);
+                        Mission failed = await CreateFailedMissionAsync(testDb, vessel, "Agent process exited with code 1").ConfigureAwait(false);
+                        failed.Persona = "Worker";
+                        failed.CaptainId = failedCaptain.Id;
+                        failed.IsEvaluation = isEvaluation;
+                        failed = await testDb.Driver.Missions.UpdateAsync(failed).ConfigureAwait(false);
+
+                        RecordingAdmiralService admiral = new RecordingAdmiralService(testDb.Driver);
+                        int storedAttemptsAtDispatch = -1;
+                        bool chargeStampedAtDispatch = false;
+                        admiral.BeforeDispatch = async () =>
+                        {
+                            Mission stored = (await testDb.Driver.Missions.ReadAsync(failed.Id).ConfigureAwait(false))!;
+                            storedAttemptsAtDispatch = stored.RecoveryAttempts;
+                            chargeStampedAtDispatch = stored.LastRecoveryActionUtc.HasValue;
+                        };
+                        AutonomousRecoveryOrchestrator orchestrator = CreateOrchestrator(testDb.Driver, admiral,
+                            new IncidentService(testDb.Driver), new RunbookService(testDb.Driver, new LoggingModule()));
+                        await orchestrator.HandleMissionOutcomeAsync(failed, false).ConfigureAwait(false);
+
+                        AssertEqual(1, admiral.DispatchedMissions.Count, label + ": one rescue is dispatched");
+                        AssertEqual(1, storedAttemptsAtDispatch, label + ": the attempt is stored before the rescue is dispatched");
+                        AssertTrue(chargeStampedAtDispatch, label + ": the recovery action time is stored before the rescue is dispatched");
+                        Mission after = (await testDb.Driver.Missions.ReadAsync(failed.Id).ConfigureAwait(false))!;
+                        AssertEqual(1, after.RecoveryAttempts, label + ": one rescue spends exactly one attempt");
+                        Mission rescue = admiral.DispatchedMissions[0];
+                        AssertEqual(1, rescue.RecoveryAttempts, label + ": the rescue carries the charged attempt number");
+                        if (isEvaluation)
+                        {
+                            AssertNull(rescue.RetrySkipCaptainIds, "an evaluation rescue keeps its pinned captains and excludes no captain");
+                        }
+                        else
+                        {
+                            AssertTrue(MissionService.IsCaptainOnRetrySkipList(rescue.RetrySkipCaptainIds, failedCaptain.Id),
+                                "a production rescue prefers a captain other than the one that failed");
+                        }
+                    }
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("Rescue_RefusedForCapacity_RefundsTheChargedAttempt", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    await EnsureTenantAndUserAsync(testDb, "ten_rescue_refund", "usr_rescue_refund").ConfigureAwait(false);
+                    Vessel vessel = await CreateVesselAsync(testDb, "ten_rescue_refund", "usr_rescue_refund").ConfigureAwait(false);
+                    await SeedEligibleRecoveryCaptainsAsync(testDb, vessel, "Worker").ConfigureAwait(false);
+                    Mission failed = await CreateFailedMissionAsync(testDb, vessel, "Agent process exited with code 1").ConfigureAwait(false);
+                    failed.Persona = "Worker";
+                    failed = await testDb.Driver.Missions.UpdateAsync(failed).ConfigureAwait(false);
+
+                    RecordingAdmiralService admiral = new RecordingAdmiralService(testDb.Driver)
+                    {
+                        ThrowOnDispatch = new FleetCapacityAdmissionException(
+                            "sibling_lane_capacity_reached", "Sibling lane capacity is full: 4 active work unit(s), limit 4.",
+                            4, 4, vessel.Id, new List<string> { vessel.Id })
+                    };
+                    AutonomousRecoveryOrchestrator orchestrator = CreateOrchestrator(testDb.Driver, admiral,
+                        new IncidentService(testDb.Driver), new RunbookService(testDb.Driver, new LoggingModule()));
+                    await orchestrator.HandleMissionOutcomeAsync(failed, false).ConfigureAwait(false);
+
+                    Mission after = (await testDb.Driver.Missions.ReadAsync(failed.Id).ConfigureAwait(false))!;
+                    AssertEqual(0, admiral.DispatchedMissions.Count, "the refused rescue is not created");
+                    AssertEqual(0, after.RecoveryAttempts, "a capacity refusal spends no recovery attempt");
+                    AssertNull(after.LastRecoveryActionUtc, "a capacity refusal leaves no recovery action time");
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("Rescue_DispatchErrorWithNoRescueCreated_RefundsTheChargedAttempt", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    await EnsureTenantAndUserAsync(testDb, "ten_rescue_error", "usr_rescue_error").ConfigureAwait(false);
+                    Vessel vessel = await CreateVesselAsync(testDb, "ten_rescue_error", "usr_rescue_error").ConfigureAwait(false);
+                    await SeedEligibleRecoveryCaptainsAsync(testDb, vessel, "Worker").ConfigureAwait(false);
+                    Mission failed = await CreateFailedMissionAsync(testDb, vessel, "Agent process exited with code 1").ConfigureAwait(false);
+                    failed.Persona = "Worker";
+                    failed = await testDb.Driver.Missions.UpdateAsync(failed).ConfigureAwait(false);
+
+                    RecordingAdmiralService admiral = new RecordingAdmiralService(testDb.Driver)
+                    {
+                        ThrowOnDispatch = new InvalidOperationException("dispatch store unavailable")
+                    };
+                    AutonomousRecoveryOrchestrator orchestrator = CreateOrchestrator(testDb.Driver, admiral,
+                        new IncidentService(testDb.Driver), new RunbookService(testDb.Driver, new LoggingModule()));
+                    await orchestrator.HandleMissionOutcomeAsync(failed, false).ConfigureAwait(false);
+
+                    Mission after = (await testDb.Driver.Missions.ReadAsync(failed.Id).ConfigureAwait(false))!;
+                    AssertEqual(0, after.RecoveryAttempts, "a dispatch error that created no rescue spends no recovery attempt");
+                    AssertNull(after.LastRecoveryActionUtc, "the refund restores the recovery action time");
+                }
+            }).ConfigureAwait(false);
+
             await RunTest("An evaluation rescue keeps the evaluation flag and captain assignments on its voyage and every stage; a production rescue keeps neither", async () =>
             {
                 foreach (bool isEvaluation in new[] { false, true })

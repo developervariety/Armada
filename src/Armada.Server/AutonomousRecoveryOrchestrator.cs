@@ -1381,35 +1381,49 @@ namespace Armada.Server
                 if (await IsOperatorRecoveryStoppedAsync(latest, token).ConfigureAwait(false))
                     return false;
 
+                // Charge the recovery attempt before the rescue exists. An Admiral that stops between the rescue
+                // dispatch and a later write would otherwise leave a rescue with no attempt spent, and the next
+                // sweep could dispatch past the budget. A refusal that creates no rescue refunds the charge.
+                RescueAttemptCharge charge = await ChargeRescueAttemptAsync(latest, token).ConfigureAwait(false);
                 Mission rescue;
                 try
                 {
-                    rescue = await DispatchRescueMissionAsync(latest, incident, rescueStartFromRef, owningObjective, challenge, token).ConfigureAwait(false);
+                    rescue = await DispatchRescueMissionAsync(latest, incident, rescueStartFromRef, owningObjective, challenge, charge.AttemptNumber, token).ConfigureAwait(false);
                 }
                 catch (UnassignableRescueException refused)
                 {
+                    await RefundRescueAttemptAsync(latest, charge).ConfigureAwait(false);
                     await DeferRescueForUnassignableConfigurationAsync(auth, latest, incident, refused.Reason, token).ConfigureAwait(false);
                     return true;
                 }
                 catch (FleetCapacityAdmissionException capacity)
                 {
+                    await RefundRescueAttemptAsync(latest, charge).ConfigureAwait(false);
                     await DeferRescueForCapacityAsync(auth, latest, incident, capacity, token).ConfigureAwait(false);
                     return true;
                 }
                 catch (DispatchHoldActiveException held)
                 {
                     // The hold was engaged between the admission check above and the dispatch.
+                    await RefundRescueAttemptAsync(latest, charge).ConfigureAwait(false);
                     return await DeferRescueForDispatchHoldAsync(auth, latest, decision, held.Hold, token).ConfigureAwait(false);
                 }
                 catch (PipelineInactiveException inactive)
                 {
+                    await RefundRescueAttemptAsync(latest, charge).ConfigureAwait(false);
                     await BlockRescueForInactivePipelineAsync(auth, latest, incident, inactive, token).ConfigureAwait(false);
                     return true;
                 }
+                catch (Exception)
+                {
+                    // Keep the charge when the failed dispatch still created a rescue: that rescue spent the attempt.
+                    List<MissionSummary> rescuesAfter = await EnumerateRescueMissionSummariesAsync(latest, CancellationToken.None).ConfigureAwait(false);
+                    if (rescuesAfter.Count <= charge.RescueCountBefore)
+                        await RefundRescueAttemptAsync(latest, charge).ConfigureAwait(false);
+                    throw;
+                }
                 _CapacityDeferredRescues.TryRemove(latest.Id, out string? _);
                 await ApplyClaudeThinkingDisableAsync(latest, rescue, token).ConfigureAwait(false);
-                latest.RecoveryAttempts++;
-                latest.LastRecoveryActionUtc = DateTime.UtcNow;
                 latest.LastUpdateUtc = DateTime.UtcNow;
                 await _Database.Missions.UpdateAsync(latest, token).ConfigureAwait(false);
 
@@ -2241,15 +2255,85 @@ namespace Armada.Server
             }, token).ConfigureAwait(false);
         }
 
+        // The failed mission's own skip list carries forward, so a later rescue also avoids the captains that failed
+        // the earlier attempts.
+        private static string? BuildRescueSkipList(Mission failedMission)
+        {
+            List<string> ids = new List<string>();
+            foreach (string part in (failedMission.RetrySkipCaptainIds ?? String.Empty).Split(','))
+            {
+                string id = part.Trim();
+                if (id.Length > 0 && !ids.Contains(id, StringComparer.Ordinal)) ids.Add(id);
+            }
+            string? failedCaptainId = failedMission.CaptainId?.Trim();
+            if (!String.IsNullOrEmpty(failedCaptainId) && !ids.Contains(failedCaptainId, StringComparer.Ordinal))
+                ids.Add(failedCaptainId);
+            return ids.Count == 0 ? null : String.Join(",", ids);
+        }
+
+        private async Task<RescueAttemptCharge> ChargeRescueAttemptAsync(Mission failedMission, CancellationToken token)
+        {
+            List<MissionSummary> rescuesBefore = await EnumerateRescueMissionSummariesAsync(failedMission, token).ConfigureAwait(false);
+            RescueAttemptCharge charge = new RescueAttemptCharge(
+                failedMission.RecoveryAttempts,
+                failedMission.LastRecoveryActionUtc,
+                rescuesBefore.Count);
+            DateTime now = DateTime.UtcNow;
+            failedMission.RecoveryAttempts = charge.AttemptNumber;
+            failedMission.LastRecoveryActionUtc = now;
+            failedMission.LastUpdateUtc = now;
+            await _Database.Missions.UpdateAsync(failedMission, token).ConfigureAwait(false);
+            return charge;
+        }
+
+        // A refund restores only the two recovery fields, on a fresh read, so changes a refused dispatch made to the
+        // in-memory mission are not written. It runs without the sweep's token: a cancelled sweep must not leave an
+        // attempt spent for a rescue that does not exist.
+        private async Task RefundRescueAttemptAsync(Mission failedMission, RescueAttemptCharge charge)
+        {
+            failedMission.RecoveryAttempts = charge.PriorAttempts;
+            failedMission.LastRecoveryActionUtc = charge.PriorLastRecoveryActionUtc;
+            Mission? stored = await _Database.Missions.ReadAsync(failedMission.Id, CancellationToken.None).ConfigureAwait(false);
+            if (stored == null) return;
+            if (stored.RecoveryAttempts != charge.AttemptNumber)
+            {
+                _Logging.Warn(_Header + "recovery attempt refund skipped for mission " + failedMission.Id
+                    + ": stored attempts " + stored.RecoveryAttempts + " no longer match the charge " + charge.AttemptNumber);
+                return;
+            }
+            stored.RecoveryAttempts = charge.PriorAttempts;
+            stored.LastRecoveryActionUtc = charge.PriorLastRecoveryActionUtc;
+            stored.LastUpdateUtc = DateTime.UtcNow;
+            await _Database.Missions.UpdateAsync(stored, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        private sealed class RescueAttemptCharge
+        {
+            public RescueAttemptCharge(int priorAttempts, DateTime? priorLastRecoveryActionUtc, int rescueCountBefore)
+            {
+                PriorAttempts = priorAttempts;
+                PriorLastRecoveryActionUtc = priorLastRecoveryActionUtc;
+                RescueCountBefore = rescueCountBefore;
+            }
+
+            public int PriorAttempts { get; }
+
+            public DateTime? PriorLastRecoveryActionUtc { get; }
+
+            public int RescueCountBefore { get; }
+
+            public int AttemptNumber => PriorAttempts + 1;
+        }
+
         private async Task<Mission> DispatchRescueMissionAsync(
             Mission failedMission,
             Incident incident,
             string? startFromRef,
             Objective? owningObjective,
             JudgeChallengeOutcome challenge,
+            int attemptNumber,
             CancellationToken token)
         {
-            int attemptNumber = failedMission.RecoveryAttempts + 1;
             string rescuePersona = ResolveRescuePersona(failedMission.Persona, failedMission.FailureReason);
             List<SelectedPlaybook> rescuePlaybooks = await ResolveRescuePlaybooksAsync(
                 failedMission,
@@ -2306,7 +2390,11 @@ namespace Armada.Server
                 // attempt count, so Classify blocks further rescues once the budget is spent and
                 // the bounded revise->retest->rejudge loop terminates instead of recursing.
                 RecoveryAttempts = attemptNumber,
-                IsEvaluation = evaluation
+                IsEvaluation = evaluation,
+                // A production rescue prefers a captain other than the one that failed, so a captain-specific fault
+                // is not repeated. The exclusion is a preference: with no other eligible captain the rescue still
+                // runs on the failed one. Evaluation work keeps its pinned captains, so it carries no exclusion.
+                RetrySkipCaptainIds = evaluation ? null : BuildRescueSkipList(failedMission)
             };
 
             // A rescue that commits must be re-verified before it lands rather than landing with no
