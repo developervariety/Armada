@@ -44,7 +44,9 @@ namespace Armada.Test.Unit.Suites.Services
 
                     AssertEqual(1, client.CallCount, "the decision reads the Worker's diff once");
                     AssertContains("public class WidgetCopy", FakeTypedDecisionClient.StateText(client.LastRequest), "the state carries the diff");
-                    string brief = judge.Description ?? String.Empty;
+                    string brief = await MissionNoteRenderer.EffectiveDescriptionAsync(testDb.Driver, judge).ConfigureAwait(false);
+                    AssertFalse((judge.Description ?? String.Empty).Contains(MissionService.CustomDecisionNotePhrase, StringComparison.Ordinal),
+                        "the stored description keeps the Judge's own text; the note is a typed note");
                     AssertContains(MissionService.CustomDecisionNotePhrase, brief, "the note names the check");
                     AssertContains("duplicates_logic", brief, "and the decision that flagged");
                     AssertContains("duplicates_existing", brief, "and the question at or above the threshold");
@@ -72,7 +74,7 @@ namespace Armada.Test.Unit.Suites.Services
                     Mission judge = await RunWorkerHandoffAsync(testDb, settings, client).ConfigureAwait(false);
 
                     AssertEqual(1, client.CallCount, "only the unbound MissionDiff decision is consulted; Off, CaptainTool, and another vessel's are not");
-                    AssertFalse((judge.Description ?? String.Empty).Contains(MissionService.CustomDecisionNotePhrase, StringComparison.Ordinal),
+                    AssertFalse((await MissionNoteRenderer.EffectiveDescriptionAsync(testDb.Driver, judge).ConfigureAwait(false)).Contains(MissionService.CustomDecisionNotePhrase, StringComparison.Ordinal),
                         "an unbound decision records its answer but adds no note");
                 }
             });

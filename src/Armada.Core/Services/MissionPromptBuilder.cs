@@ -118,6 +118,20 @@ namespace Armada.Core.Services
         }
 
         /// <summary>
+        /// The mission description as the captain reads it: the stored description with any typed notes loaded on the
+        /// mission, or a placeholder when both are empty.
+        /// </summary>
+        /// <param name="mission">Mission.</param>
+        /// <returns>The description text.</returns>
+        public static string DescribeMission(Mission mission)
+        {
+            if (mission == null) throw new ArgumentNullException(nameof(mission));
+            string rendered = MissionNoteRenderer.Render(mission);
+            if (mission.Description == null && rendered.Length == 0) return "No additional description provided.";
+            return rendered;
+        }
+
+        /// <summary>
         /// Build a consistent template parameter dictionary for mission prompt rendering.
         /// </summary>
         public static Dictionary<string, string> BuildTemplateParams(
@@ -134,7 +148,7 @@ namespace Armada.Core.Services
             {
                 ["MissionId"] = mission.Id,
                 ["MissionTitle"] = mission.Title,
-                ["MissionDescription"] = mission.Description ?? "No additional description provided.",
+                ["MissionDescription"] = DescribeMission(mission),
                 ["MissionPersona"] = PersonaCatalog.NormalizeName(mission.Persona ?? PersonaCatalog.Worker),
                 ["VoyageId"] = mission.VoyageId ?? "",
                 ["VesselId"] = vessel.Id,
@@ -290,7 +304,7 @@ namespace Armada.Core.Services
 
             // A read rule written inside the instruction file is seen only after the first read, so a
             // mission's own read contract goes in the launch prompt, ahead of the read directive.
-            List<string> readContract = ExtractReadContractLines(mission.Description);
+            List<string> readContract = ExtractReadContractLines(MissionNoteRenderer.Render(mission));
             string? readContractSection = BuildReadContractSection(readContract, out bool readContractApplies);
             if (readContractSection != null) sections.Add(readContractSection);
 

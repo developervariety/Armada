@@ -2,8 +2,8 @@ namespace Armada.Core.Database
 {
     /// <summary>
     /// Schema of the typed mission notes table for each supported database. A note carries text that a launch
-    /// renders after the mission's brief (review feedback, reviewer guidance, output repair, resume, escalation,
-    /// integration and orchestrator notes), so the stored description stays as it was created. One row is kept per
+    /// renders with the mission's brief (review feedback, reviewer guidance, handoff notes and blocked-verifier
+    /// findings), so the stored description keeps the operator's text. One row is kept per
     /// mission, kind and key; writing the same kind and key again replaces the text.
     /// </summary>
     internal static class MissionNoteSchema

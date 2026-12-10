@@ -495,9 +495,11 @@ namespace Armada.Test.Unit.Suites.Routes
                         AssertTrue(PersonaCatalog.Matches(rework.Persona, PersonaCatalog.Worker), surface + ": the rework stage is a Worker");
                         AssertEqual(MissionStatusEnum.Pending, rework.Status, surface + ": the rework stage is Pending");
                         AssertEqual(chain.Producer.Id, rework.DependsOnMissionId, surface + ": the rework runs on the verifier's upstream stage");
+                        string reworkBrief = await MissionNoteRenderer.EffectiveDescriptionAsync(harness.Driver, rework).ConfigureAwait(false);
                         AssertContains("Implement the record parser.", rework.Description ?? "", surface + ": the rework carries the Worker brief");
-                        AssertContains(MissionRestartService.BlockedFindingHeading, rework.Description ?? "", surface + ": the rework names the blocked finding");
-                        AssertContains("The parser drops the last record.", rework.Description ?? "", surface + ": the rework carries the finding text");
+                        AssertFalse((rework.Description ?? "").Contains(MissionRestartService.BlockedFindingHeading, StringComparison.Ordinal), surface + ": the finding is a typed note, not description text");
+                        AssertContains(MissionRestartService.BlockedFindingHeading, reworkBrief, surface + ": the rework names the blocked finding");
+                        AssertContains("The parser drops the last record.", reworkBrief, surface + ": the rework carries the finding text");
 
                         Mission verifier = (await harness.Driver.Missions.ReadAsync(chain.FailedStage.Id).ConfigureAwait(false))!;
                         AssertEqual(MissionStatusEnum.Pending, verifier.Status, surface + ": the verifier runs again");

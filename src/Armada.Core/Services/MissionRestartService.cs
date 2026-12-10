@@ -549,6 +549,21 @@ namespace Armada.Core.Services
             string sourceTitle = source.Title ?? String.Empty;
             if (sourceTitle.StartsWith(BlockedVerifierReworkPrefix, StringComparison.Ordinal))
                 sourceTitle = sourceTitle.Substring(BlockedVerifierReworkPrefix.Length);
+            // With typed notes the rework's description carries the source Worker's brief, and the finding is a typed
+            // note the brief renders after it, so a later round replaces the finding without rewriting the description.
+            bool typedNotes = _Database.MissionNotes != null;
+            string reworkDescription;
+            if (typedNotes)
+            {
+                List<MissionNote> sourceNotes = await _Database.MissionNotes!.EnumerateByMissionAsync(source.Id, token).ConfigureAwait(false);
+                sourceNotes.RemoveAll(n => n.Kind == MissionNoteKindEnum.BlockedVerifierFinding);
+                reworkDescription = BuildReworkBase(MissionNoteRenderer.Render(source.Description, sourceNotes));
+            }
+            else
+            {
+                reworkDescription = BuildReworkBrief(source.Description, verifier, finding, guidance);
+            }
+
             Mission rework = new Mission
             {
                 TenantId = verifier.TenantId,
@@ -557,7 +572,7 @@ namespace Armada.Core.Services
                 VoyageId = verifier.VoyageId,
                 Persona = source.Persona,
                 Title = BlockedVerifierReworkPrefix + sourceTitle,
-                Description = BuildReworkBrief(source.Description, verifier, finding, guidance),
+                Description = reworkDescription,
                 Status = MissionStatusEnum.Pending,
                 DependsOnMissionId = verifier.DependsOnMissionId,
                 StartFromRef = verifier.StartFromRef,
@@ -571,6 +586,11 @@ namespace Armada.Core.Services
                 LastUpdateUtc = DateTime.UtcNow
             };
             rework = await _Database.Missions.CreateAsync(rework, token).ConfigureAwait(false);
+            if (typedNotes)
+            {
+                await _Database.MissionNotes!.UpsertAsync(new MissionNote(rework.Id, MissionNoteKindEnum.BlockedVerifierFinding,
+                    MissionNoteRenderer.BlockedVerifierFindingKey, BuildFindingSection(verifier, finding, guidance)), token).ConfigureAwait(false);
+            }
             List<MissionPlaybookSnapshot> snapshots = await _Database.Playbooks.GetMissionSnapshotsAsync(source.Id, token).ConfigureAwait(false);
             if (snapshots.Count > 0)
                 await _Database.Playbooks.SetMissionSnapshotsAsync(rework.Id, snapshots, token).ConfigureAwait(false);
@@ -588,13 +608,34 @@ namespace Armada.Core.Services
         /// <returns>The rework brief.</returns>
         internal static string BuildReworkBrief(string? sourceBrief, Mission verifier, string finding, string? guidance)
         {
+            string brief = BuildReworkBase(sourceBrief);
+            string section = BuildFindingSection(verifier, finding, guidance);
+            return brief.Length > 0 ? brief + "\n\n" + section : section;
+        }
+
+        /// <summary>
+        /// The source Worker's brief without an earlier round's finding.
+        /// </summary>
+        /// <param name="sourceBrief">The nearest upstream Worker's brief.</param>
+        /// <returns>The brief, trimmed.</returns>
+        internal static string BuildReworkBase(string? sourceBrief)
+        {
             string brief = sourceBrief ?? String.Empty;
             int earlier = brief.IndexOf(BlockedFindingHeading, StringComparison.Ordinal);
             if (earlier >= 0) brief = brief.Substring(0, earlier);
-            brief = brief.TrimEnd();
+            return brief.TrimEnd();
+        }
 
+        /// <summary>
+        /// The blocked-finding section of a Worker rework brief, with the operator guidance when it is not blank.
+        /// </summary>
+        /// <param name="verifier">The blocked verifier stage.</param>
+        /// <param name="finding">The blocked finding.</param>
+        /// <param name="guidance">Operator guidance, or null.</param>
+        /// <returns>The section text.</returns>
+        internal static string BuildFindingSection(Mission verifier, string finding, string? guidance)
+        {
             StringBuilder sb = new StringBuilder();
-            if (brief.Length > 0) sb.Append(brief).Append("\n\n");
             sb.Append(BlockedFindingHeading).Append("\n\n");
             sb.Append("The ").Append(verifier.Persona).Append(" stage ").Append(verifier.Id)
                 .Append(" ended BLOCKED on a defect it cannot fix, because a verifier does not change production code. ")

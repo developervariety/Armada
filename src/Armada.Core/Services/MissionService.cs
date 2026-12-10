@@ -2541,7 +2541,16 @@ namespace Armada.Core.Services
             }
 
             mission.Status = MissionStatusEnum.Pending;
-            mission.Description = ApplyReviewFeedback(mission.Description, reviewComment);
+            // Rework instructions go into a typed note; the stored description keeps the operator's text.
+            if (_Database.MissionNotes != null)
+            {
+                await _Database.MissionNotes.UpsertAsync(new MissionNote(mission.Id, MissionNoteKindEnum.ReviewFeedback,
+                    MissionNoteRenderer.ReviewFeedbackKey, ReworkPromptBuilder.Build(reviewComment) + "\n"), token).ConfigureAwait(false);
+            }
+            else
+            {
+                mission.Description = ApplyReviewFeedback(mission.Description, reviewComment);
+            }
             mission.CaptainId = null;
             mission.DockId = null;
             mission.ProcessId = null;
@@ -4378,6 +4387,7 @@ namespace Armada.Core.Services
             if (mission == null) throw new ArgumentNullException(nameof(mission));
             if (vessel == null) throw new ArgumentNullException(nameof(vessel));
 
+            await MissionNoteRenderer.LoadAsync(_Database, mission, token).ConfigureAwait(false);
             HashSet<string>? existingInstructionNames = await ReadOwnedInstructionNamesAsync(worktreePath, token).ConfigureAwait(false);
             string? runtimeName = captain != null ? captain.Runtime.ToString() : null;
             string instructionsFileName = MissionPromptBuilder.GetInstructionsFileName(runtimeName);
@@ -8910,8 +8920,9 @@ namespace Armada.Core.Services
         }
 
         /// <summary>
-        /// Prepend an orchestrator note to each pending dependent's brief, idempotent on a distinctive
-        /// phrase so a repeated handoff does not append the block twice.
+        /// Add an orchestrator note to each pending dependent's brief, idempotent on a distinctive
+        /// phrase so a repeated handoff does not add the block twice. The brief renders the note before the
+        /// description.
         /// </summary>
         private async Task PrependOrchestratorNoteAsync(List<Mission> dependentMissions, string idempotencyPhrase, string note, CancellationToken token)
         {
@@ -8919,6 +8930,14 @@ namespace Armada.Core.Services
             {
                 if (dependent.Description != null && dependent.Description.Contains(idempotencyPhrase, StringComparison.Ordinal))
                     continue;
+                // The note goes into a typed row keyed by its check; the first note of a check is kept.
+                if (_Database.MissionNotes != null)
+                {
+                    await _Database.MissionNotes.AddIfAbsentAsync(new MissionNote(dependent.Id, MissionNoteKindEnum.OrchestratorNote,
+                        idempotencyPhrase, note), token).ConfigureAwait(false);
+                    continue;
+                }
+
                 dependent.Description = note + "\n\n" + (dependent.Description ?? String.Empty);
                 dependent.LastUpdateUtc = DateTime.UtcNow;
                 await _Database.Missions.UpdateAsync(dependent, token).ConfigureAwait(false);
@@ -15464,10 +15483,24 @@ namespace Armada.Core.Services
                 if (next.DependsOnMissionId != mission.Id) continue;
                 if (next.Status != MissionStatusEnum.Pending) continue;
 
+                if (_Database.MissionNotes != null)
+                {
+                    await _Database.MissionNotes.UpsertAsync(new MissionNote(next.Id, MissionNoteKindEnum.ReviewerGuidance,
+                        MissionNoteRenderer.ReviewerGuidanceKey, BuildReviewerGuidanceContent(reviewComment)), token).ConfigureAwait(false);
+                    continue;
+                }
+
                 next.Description = ApplyReviewerGuidance(next.Description, reviewComment);
                 next.LastUpdateUtc = DateTime.UtcNow;
                 await _Database.Missions.UpdateAsync(next, token).ConfigureAwait(false);
             }
+        }
+
+        private static string BuildReviewerGuidanceContent(string reviewComment)
+        {
+            return "## Reviewer Guidance (from prior stage approval)\n" +
+                reviewComment.Trim() + "\n\n" +
+                "The previous stage was conditionally approved with the guidance above. Take it into account as you carry out this stage.\n";
         }
 
         private static string ApplyReviewerGuidance(string? description, string reviewComment)
@@ -15479,11 +15512,7 @@ namespace Armada.Core.Services
                 existing = existing.Substring(0, markerIndex).TrimEnd();
             }
 
-            string guidanceSection =
-                ReviewerGuidanceMarker + "\n" +
-                "## Reviewer Guidance (from prior stage approval)\n" +
-                reviewComment.Trim() + "\n\n" +
-                "The previous stage was conditionally approved with the guidance above. Take it into account as you carry out this stage.\n";
+            string guidanceSection = ReviewerGuidanceMarker + "\n" + BuildReviewerGuidanceContent(reviewComment);
 
             if (String.IsNullOrWhiteSpace(existing))
             {

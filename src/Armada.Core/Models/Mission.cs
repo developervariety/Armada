@@ -27,6 +27,13 @@ namespace Armada.Core.Models
         [JsonIgnore]
         public MissionIntegrationBarrier? IntegrationBarrier { get; internal set; }
 
+        /// <summary>
+        /// Typed notes loaded for rendering the captain's brief. Not stored on the mission row and not serialized;
+        /// null until a caller loads them.
+        /// </summary>
+        [JsonIgnore]
+        public List<MissionNote>? TypedNotes { get; set; } = null;
+
         internal long AdmissionWriteRevision { get; set; }
         internal object? AdmissionWriteStamp { get; set; }
         internal string? AdmissionWriteJson { get; set; }

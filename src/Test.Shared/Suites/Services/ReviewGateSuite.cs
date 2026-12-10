@@ -121,10 +121,12 @@ namespace Test.Shared.Suites.Services
                     AssertEqual(branchName, retried.BranchName, "Retry should stay on the existing branch");
                     AssertEqual("usr_reviewer", retried.ReviewedByUserId, "Reviewer should be recorded");
                     AssertEqual("Add tests before continuing", retried.ReviewComment, "Denial comment should be recorded");
-                    AssertContains("## Review Feedback", retried.Description ?? "", "Retry description should embed review feedback");
-                    AssertContains("1. Add tests before continuing", retried.Description ?? "", "Retry description should number the reviewer comment as finding 1");
-                    AssertContains("1. Finding 1: ", retried.Description ?? "", "Retry description should carry one demand for the finding");
-                    AssertContains(ReworkPromptBuilder.OutputContract, retried.Description ?? "", "Retry description should restate the output contract");
+                    string retryBrief = await MissionNoteRenderer.EffectiveDescriptionAsync(testDb.Driver, retried).ConfigureAwait(false);
+                    AssertFalse((retried.Description ?? "").Contains("## Review Feedback", StringComparison.Ordinal), "The stored description keeps the operator's text; the feedback is a typed note");
+                    AssertContains("## Review Feedback", retryBrief, "Retry brief should embed review feedback");
+                    AssertContains("1. Add tests before continuing", retryBrief, "Retry brief should number the reviewer comment as finding 1");
+                    AssertContains("1. Finding 1: ", retryBrief, "Retry brief should carry one demand for the finding");
+                    AssertContains(ReworkPromptBuilder.OutputContract, retryBrief, "Retry brief should restate the output contract");
                     AssertNotNull(downstream, "Downstream stage should still exist");
                     AssertEqual(MissionStatusEnum.Pending, downstream!.Status, "Denied review should keep downstream work blocked");
                 }

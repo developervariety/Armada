@@ -248,6 +248,11 @@ namespace Armada.Core
         public static readonly string SignalIdPrefix = "sig_";
 
         /// <summary>
+        /// Mission note ID prefix.
+        /// </summary>
+        public static readonly string MissionNoteIdPrefix = "mnt_";
+
+        /// <summary>
         /// Agent runtime ID prefix.
         /// </summary>
         public static readonly string AgentRuntimeIdPrefix = "art_";

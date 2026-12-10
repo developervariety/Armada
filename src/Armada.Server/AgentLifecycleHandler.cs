@@ -849,6 +849,7 @@ namespace Armada.Server
                 Name = "Unknown Vessel",
                 DefaultBranch = dock.BranchName ?? mission.BranchName ?? "main"
             };
+            await MissionNoteRenderer.LoadAsync(_Database, mission).ConfigureAwait(false);
             string prompt = await MissionPromptBuilder.BuildLaunchPromptAsync(
                 mission,
                 launchVessel,

@@ -165,6 +165,12 @@ namespace Armada.Core.Database
         /// </summary>
         public IEscalationCooldownMethods? EscalationCooldowns { get; protected set; } = null;
 
+        /// <summary>
+        /// Typed mission notes that a launch renders with the mission's brief. Null on a driver that does not provide
+        /// them; callers then write the text into the mission description.
+        /// </summary>
+        public IMissionNoteMethods? MissionNotes { get; protected set; } = null;
+
         /// <summary>Atomic full Research replay and immutable prior-attempt history.</summary>
         public IResearchReplayMethods ResearchReplays { get; protected set; } = null!;
 
