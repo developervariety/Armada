@@ -24,6 +24,8 @@ namespace Armada.Core.Database.Postgresql.Implementations
 #pragma warning restore CS0414
         private PostgresqlDatabaseDriver _Driver;
         private DatabaseSettings _Settings;
+        private const string _DispatchOrder = "priority ASC, created_utc ASC";
+        private const string _NewestFirstOrder = "created_utc DESC";
         private LoggingModule _Logging;
 
         #endregion
@@ -360,7 +362,8 @@ namespace Armada.Core.Database.Postgresql.Implementations
         /// <returns>List of missions with the specified status.</returns>
         public async Task<List<Mission>> EnumerateByStatusAsync(MissionStatusEnum status, CancellationToken token = default)
         {
-            return await EnumerateByColumnAsync("status", status.ToString(), token).ConfigureAwait(false);
+            // Dispatch order, as on the other providers: priority first, then oldest first.
+            return await EnumerateByColumnAsync("status", status.ToString(), token, _DispatchOrder).ConfigureAwait(false);
         }
 
         /// <inheritdoc />
@@ -605,7 +608,8 @@ namespace Armada.Core.Database.Postgresql.Implementations
         public async Task<List<Mission>> EnumerateByStatusAsync(string tenantId, MissionStatusEnum status, CancellationToken token = default)
         {
             if (string.IsNullOrEmpty(tenantId)) throw new ArgumentNullException(nameof(tenantId));
-            return await EnumerateByTenantColumnAsync(tenantId, "status", status.ToString(), token).ConfigureAwait(false);
+            // Dispatch order, as on the other providers: priority first, then oldest first.
+            return await EnumerateByTenantColumnAsync(tenantId, "status", status.ToString(), token, _DispatchOrder).ConfigureAwait(false);
         }
 
         /// <inheritdoc />
@@ -731,7 +735,7 @@ namespace Armada.Core.Database.Postgresql.Implementations
             }
         }
 
-        private async Task<List<Mission>> EnumerateByColumnAsync(string column, string value, CancellationToken token)
+        private async Task<List<Mission>> EnumerateByColumnAsync(string column, string value, CancellationToken token, string orderBy = _NewestFirstOrder)
         {
             List<Mission> results = new List<Mission>();
 
@@ -741,7 +745,7 @@ namespace Armada.Core.Database.Postgresql.Implementations
                 using (NpgsqlCommand cmd = new NpgsqlCommand())
                 {
                     cmd.Connection = conn;
-                    cmd.CommandText = "SELECT * FROM missions WHERE " + column + " = @value ORDER BY created_utc DESC;";
+                    cmd.CommandText = "SELECT * FROM missions WHERE " + column + " = @value ORDER BY " + orderBy + ";";
                     StoredValueBinder.Value(cmd, "@value", value);
                     using (NpgsqlDataReader reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false))
                     {
@@ -754,7 +758,7 @@ namespace Armada.Core.Database.Postgresql.Implementations
             return results;
         }
 
-        private async Task<List<Mission>> EnumerateByTenantColumnAsync(string tenantId, string column, string value, CancellationToken token)
+        private async Task<List<Mission>> EnumerateByTenantColumnAsync(string tenantId, string column, string value, CancellationToken token, string orderBy = _NewestFirstOrder)
         {
             List<Mission> results = new List<Mission>();
 
@@ -764,7 +768,7 @@ namespace Armada.Core.Database.Postgresql.Implementations
                 using (NpgsqlCommand cmd = new NpgsqlCommand())
                 {
                     cmd.Connection = conn;
-                    cmd.CommandText = "SELECT * FROM missions WHERE tenant_id = @tenantId AND " + column + " = @value ORDER BY created_utc DESC;";
+                    cmd.CommandText = "SELECT * FROM missions WHERE tenant_id = @tenantId AND " + column + " = @value ORDER BY " + orderBy + ";";
                     StoredValueBinder.Value(cmd, "@tenantId", tenantId);
                     StoredValueBinder.Value(cmd, "@value", value);
                     using (NpgsqlDataReader reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false))

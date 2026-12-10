@@ -25,6 +25,9 @@ namespace Armada.Core.Database.SqlServer.Implementations
         private readonly SqlServerDatabaseDriver _Driver;
         private readonly DatabaseSettings _Settings;
         private readonly LoggingModule _Logging;
+        private const int _TransientWriteAttempts = 3;
+        private const int _SqlServerDeadlockVictim = 1205;
+        private const int _SqlServerLockRequestTimeout = 1222;
 
         #endregion
 
@@ -198,10 +201,21 @@ namespace Armada.Core.Database.SqlServer.Implementations
                     MissionAutomaticWorkPermissionPersistence.BindExpected(StoredValueBinder.For(DatabaseTypeEnum.SqlServer).For(cmd, "missions"), completionExpected ?? mission);
                     if (completionExpected != null) MissionCompletionWritePersistence.Bind(cmd, DatabaseTypeEnum.SqlServer, completionExpected);
                     if (expectedStatus.HasValue) StoredValueBinder.Value(cmd, "@expected_status", expectedStatus.Value.ToString());
-                    affected = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                    // A deadlock victim or lock timeout rolls this single statement back, so it is safe to repeat. The
+                    // launch write (Assigned to InProgress) runs outside the admission retry loop; without this, a
+                    // deadlock under concurrent admissions leaves the mission Assigned with a running agent.
+                    affected = await RetryTransientAsync(() => cmd.ExecuteNonQueryAsync(token), IsTransientSqlServerError, _TransientWriteAttempts, TransientRetryDelay, token).ConfigureAwait(false);
                 }
 
-                if (affected > 0) await TouchVoyageAsync(conn, mission.VoyageId, mission.LastUpdateUtc, token).ConfigureAwait(false);
+                if (affected > 0)
+                {
+                    // Retried on its own: repeating the guarded mission UPDATE after it committed would match no row.
+                    await RetryTransientAsync(async () =>
+                    {
+                        await TouchVoyageAsync(conn, mission.VoyageId, mission.LastUpdateUtc, token).ConfigureAwait(false);
+                        return 0;
+                    }, IsTransientSqlServerError, _TransientWriteAttempts, TransientRetryDelay, token).ConfigureAwait(false);
+                }
             }
 
             if (affected == 0) mission.LastUpdateUtc = previousUpdateUtc;
@@ -814,6 +828,57 @@ namespace Armada.Core.Database.SqlServer.Implementations
         {
             if (entries == null || entries.Count == 0) return null;
             return JsonSerializer.Serialize(entries);
+        }
+
+        /// <summary>
+        /// True when a SQL Server error number names a write that the server rolled back and that is safe to repeat:
+        /// a deadlock victim (1205) or a lock request timeout (1222).
+        /// </summary>
+        /// <param name="errorNumber">SQL Server error number.</param>
+        /// <returns>True when the write may be retried.</returns>
+        internal static bool IsTransientSqlServerErrorNumber(int errorNumber)
+        {
+            return errorNumber == _SqlServerDeadlockVictim || errorNumber == _SqlServerLockRequestTimeout;
+        }
+
+        /// <summary>
+        /// Run a write, repeating it while it fails with a transient error, up to <paramref name="maxAttempts"/> attempts.
+        /// The last failure, and every non-transient failure, surfaces unchanged.
+        /// </summary>
+        /// <param name="write">The write to run.</param>
+        /// <param name="isTransient">Classifies a failure as safe to repeat.</param>
+        /// <param name="maxAttempts">Total attempts, at least one.</param>
+        /// <param name="delay">Wait before the given retry attempt (1 for the first retry).</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>The write's result.</returns>
+        internal static async Task<int> RetryTransientAsync(Func<Task<int>> write, Func<Exception, bool> isTransient, int maxAttempts, Func<int, TimeSpan> delay, CancellationToken token = default)
+        {
+            if (write == null) throw new ArgumentNullException(nameof(write));
+            if (isTransient == null) throw new ArgumentNullException(nameof(isTransient));
+            if (delay == null) throw new ArgumentNullException(nameof(delay));
+            if (maxAttempts < 1) maxAttempts = 1;
+
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return await write().ConfigureAwait(false);
+                }
+                catch (Exception exception) when (attempt < maxAttempts && isTransient(exception))
+                {
+                    await Task.Delay(delay(attempt), token).ConfigureAwait(false);
+                }
+            }
+        }
+
+        private static bool IsTransientSqlServerError(Exception exception)
+        {
+            return exception is SqlException sqlException && IsTransientSqlServerErrorNumber(sqlException.Number);
+        }
+
+        private static TimeSpan TransientRetryDelay(int retry)
+        {
+            return TimeSpan.FromMilliseconds(25 * retry + Random.Shared.Next(0, 50));
         }
 
         #endregion

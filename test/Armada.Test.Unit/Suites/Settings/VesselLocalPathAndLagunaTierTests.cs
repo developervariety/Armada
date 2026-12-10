@@ -1,5 +1,8 @@
 namespace Armada.Test.Unit.Suites.Settings
 {
+    using System;
+    using System.Collections.Generic;
+    using System.Linq;
     using System.Text.Json;
     using System.Threading.Tasks;
     using Armada.Core.Enums;
@@ -108,6 +111,50 @@ namespace Armada.Test.Unit.Suites.Settings
                     AssertEqual(tiers[i], FleetTier(models[i]),
                         models[i] + " must classify " + tiers[i]);
                 }
+                return Task.CompletedTask;
+            });
+
+            await RunTest("ClassifyModel_TableAcrossVendorsAndVersions_GptSixAndLaterPremium_O3O4OnlyAsModelNames_GeminiPremiumNeedsPro", () =>
+            {
+                Dictionary<string, CaptainTierEnum> table = new Dictionary<string, CaptainTierEnum>(StringComparer.Ordinal)
+                {
+                    ["claude-opus-5-5"] = CaptainTierEnum.Premium,
+                    ["claude-opus-4-8"] = CaptainTierEnum.Premium,
+                    ["gpt-5"] = CaptainTierEnum.Premium,
+                    ["gpt-5.2"] = CaptainTierEnum.Premium,
+                    ["gpt-6"] = CaptainTierEnum.Premium,
+                    ["gpt-6.1"] = CaptainTierEnum.Premium,
+                    ["gpt-7.0-codex"] = CaptainTierEnum.Premium,
+                    ["gpt-10"] = CaptainTierEnum.Premium,
+                    ["openai/gpt-6.1"] = CaptainTierEnum.Premium,
+                    ["o3"] = CaptainTierEnum.Premium,
+                    ["o3-pro"] = CaptainTierEnum.Premium,
+                    ["openai/o4"] = CaptainTierEnum.Premium,
+                    ["gemini-2.5-pro"] = CaptainTierEnum.Premium,
+                    ["gemini-3-pro"] = CaptainTierEnum.Premium,
+                    ["gpt-6.1-mini"] = CaptainTierEnum.Economy,
+                    ["gpt-5-nano"] = CaptainTierEnum.Economy,
+                    ["o4-mini"] = CaptainTierEnum.Economy,
+                    ["gemini-2.5-flash"] = CaptainTierEnum.Economy,
+                    ["claude-haiku-5-5"] = CaptainTierEnum.Economy,
+                    ["gpt-oss:120b"] = CaptainTierEnum.Economy,
+                    ["deepseek-v4.1-flash"] = CaptainTierEnum.Economy,
+                    ["inkling-2-mini"] = CaptainTierEnum.Economy,
+                    ["claude-sonnet-5-5"] = CaptainTierEnum.Standard,
+                    ["gpt-4.1"] = CaptainTierEnum.Standard,
+                    ["gpt-4o"] = CaptainTierEnum.Standard,
+                    ["gemini-2.5"] = CaptainTierEnum.Standard,
+                    ["gemini-pro-vision"] = CaptainTierEnum.Standard,
+                    ["deepseek-v4-pro:0813"] = CaptainTierEnum.Standard,
+                    ["qwen3-o3-merge"] = CaptainTierEnum.Standard,
+                    ["photo4-model"] = CaptainTierEnum.Standard
+                };
+                List<string> wrong = table.Where(pair => CaptainTierSelector.ClassifyModel(pair.Key) != pair.Value)
+                    .Select(pair => pair.Key + " => " + CaptainTierSelector.ClassifyModel(pair.Key) + " (want " + pair.Value + ")").ToList();
+                AssertTrue(wrong.Count == 0, String.Join("; ", wrong));
+
+                AssertEqual(CaptainTierEnum.Standard, CaptainTierSelector.ClassifyKnownFamily("gemini-2.5"), "a Gemini model without -pro is a known Standard family");
+                AssertNull(CaptainTierSelector.ClassifyKnownFamily("qwen3-o3-merge"), "o3 inside another model's name names no known family");
                 return Task.CompletedTask;
             });
         }

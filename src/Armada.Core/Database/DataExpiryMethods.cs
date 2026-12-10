@@ -532,7 +532,7 @@ namespace Armada.Core.Database
         /// </summary>
         private void AddTimestamp(DbCommand command, string name, string table, DateTime value)
         {
-            DateTime utc = value.Kind == DateTimeKind.Utc ? value : DateTime.SpecifyKind(value.ToUniversalTime(), DateTimeKind.Utc);
+            DateTime utc = UtcClock.ToUtc(value);
             if (StoresTextTimestamps(_Provider, table)) ProductionFactSql.Add(command, name, utc.ToString(_Iso8601Format, CultureInfo.InvariantCulture));
             else ProductionFactSql.AddUtc(command, name, utc, _Provider);
         }

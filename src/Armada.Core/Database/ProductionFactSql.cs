@@ -43,7 +43,7 @@ namespace Armada.Core.Database
             }
             else
             {
-                DateTime utc = value.Value.Kind == DateTimeKind.Utc ? value.Value : DateTime.SpecifyKind(value.Value.ToUniversalTime(), DateTimeKind.Utc);
+                DateTime utc = UtcClock.ToUtc(value.Value);
                 if (provider == DatabaseTypeEnum.Sqlite) parameter.Value = utc.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture);
                 else if (provider == DatabaseTypeEnum.SqlServer) { parameter.DbType = DbType.DateTime2; parameter.Value = utc; }
                 else parameter.Value = utc;

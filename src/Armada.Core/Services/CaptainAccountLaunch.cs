@@ -191,6 +191,21 @@ namespace Armada.Core.Services
             return login != null && !File.Exists(login) ? ReasonLoginMissing : null;
         }
 
+        /// <summary>
+        /// True when the entry is a symbolic link or a reparse point. A credential file that is one could hand this
+        /// account another account's login (and its refresh token), so Armada never reads a credential through it.
+        /// </summary>
+        /// <param name="info">The credential file.</param>
+        /// <returns>True when the entry is a link or reparse point, including a link whose target is missing.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="info"/> is null.</exception>
+        public static bool IsLinkOrReparsePoint(FileSystemInfo info)
+        {
+            if (info == null) throw new ArgumentNullException(nameof(info));
+            if (info.LinkTarget != null) return true;
+            // Attributes reads as every bit set for a missing entry, so ask only about an entry that exists.
+            return info.Exists && (info.Attributes & FileAttributes.ReparsePoint) != 0;
+        }
+
         /// <summary>The runtime's login file inside the account home, or null when the runtime has none.</summary>
         public static string? LoginFilePath(UsageAccountSettings account)
         {
@@ -232,7 +247,7 @@ namespace Armada.Core.Services
 
         #region Private-Methods
 
-        /// <summary>The Cursor key from the named variable or the key file, trimmed; null when absent or empty.</summary>
+        /// <summary>The Cursor key from the named variable or the key file, trimmed; null when absent, empty, or a link.</summary>
         private static string? ReadCursorKey(UsageAccountSettings account, Func<string, string?> read)
         {
             string? value = null;
@@ -242,6 +257,7 @@ namespace Armada.Core.Services
                 try
                 {
                     FileInfo file = new FileInfo(account.LaunchCredentialFile!);
+                    if (IsLinkOrReparsePoint(file)) return null;
                     if (!file.Exists || file.Length > _MaxCredentialFileBytes) return null;
                     value = File.ReadAllText(file.FullName);
                 }

@@ -387,6 +387,29 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
+            await RunTest("A memory is stamped in whole microseconds so its API-echoed CreatedUtc excludes it as a createdAfter bound", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    MemoryService service = new MemoryService(testDb.Driver);
+                    AuthContext caller = User("ten_us", "usr_us");
+                    Memory created = await service.CreateAsync(caller, new Memory { Content = "microsecond stamp" }).ConfigureAwait(false);
+
+                    AssertEqual(0L, created.CreatedUtc.Ticks % 10L, "CreatedUtc carries no sub-microsecond ticks");
+                    AssertEqual(created.CreatedUtc, created.LastUpdateUtc, "LastUpdateUtc matches CreatedUtc on create");
+                    AssertEqual(DateTimeKind.Utc, created.CreatedUtc.Kind, "CreatedUtc is on the UTC clock");
+
+                    // The REST API echoes timestamps to the microsecond; cut the stored value the same way.
+                    long ticks = created.CreatedUtc.Ticks;
+                    DateTime echoed = new DateTime(ticks - (ticks % 10L), DateTimeKind.Utc);
+                    EnumerationResult<Memory> after = await service.EnumerateAsync(caller, new MemoryEnumerateRequest { CreatedAfter = echoed }).ConfigureAwait(false);
+                    AssertEqual(0, (int)after.TotalRecords, "The echoed CreatedUtc excludes the memory as an exclusive createdAfter bound");
+
+                    Memory updated = await service.UpdateAsync(caller, created.Id, new MemoryUpdate { Content = "restamped" }).ConfigureAwait(false);
+                    AssertEqual(0L, updated.LastUpdateUtc.Ticks % 10L, "LastUpdateUtc carries no sub-microsecond ticks after an update");
+                }
+            });
+
             await RunTest("An unauthenticated caller reaches no record", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))

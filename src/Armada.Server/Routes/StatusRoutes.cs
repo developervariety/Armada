@@ -36,6 +36,7 @@ namespace Armada.Server.Routes
         private readonly Func<TypedCapacityEscalationAdapter?>? _getCapacityAdapter;
         private readonly TypedDecisionKeyStore? _typedDecisionKeys;
         private readonly SettingsReloadService _settingsReload;
+        private const int _DoctorDatabaseTimeoutSeconds = 5;
 
         /// <summary>
         /// Instantiate.
@@ -214,9 +215,19 @@ namespace Armada.Server.Routes
                     else
                     {
                         DatabaseSettings db = _settings.Database;
-                        results.Add(new { Name = "Database", Status = "Pass", Message = showHostDetails
-                            ? $"{db.Type} database configured at {db.Hostname}:{db.Port} / {db.DatabaseName}"
-                            : $"{db.Type} database configured" });
+                        string target = showHostDetails
+                            ? $"{db.Type} database at {db.Hostname}:{db.Port} / {db.DatabaseName}"
+                            : $"{db.Type} database";
+                        // Query through the Admiral's own driver so the check reflects the database it uses, and report
+                        // Pass only after it answered.
+                        string? failure = await DoctorDatabaseProbe.ProbeAsync(
+                            probeToken => _database.GetSchemaVersionAsync(probeToken),
+                            TimeSpan.FromSeconds(_DoctorDatabaseTimeoutSeconds)).ConfigureAwait(false);
+                        if (failure == null)
+                            results.Add(new { Name = "Database", Status = "Pass", Message = target + " answered a query" });
+                        else
+                            // A driver error can name the database host, so only a global administrator sees it.
+                            results.Add(new { Name = "Database", Status = "Fail", Message = target + " did not answer" + (showHostDetails ? ": " + failure : String.Empty) });
                     }
                 }
                 catch (Exception ex)
@@ -259,6 +270,35 @@ namespace Armada.Server.Routes
                 catch (Exception ex)
                 {
                     results.Add(new { Name = "Failed Missions", Status = "Fail", Message = "Error checking missions: " + ex.Message });
+                }
+
+                // 6b. Persona Routing: a Smart Routing persona entry that no captain matches is passed over silently at dispatch.
+                try
+                {
+                    UsageRoutingSettings routing = _settings.ModelTier.UsageRouting;
+                    if (!routing.Enabled)
+                    {
+                        results.Add(new { Name = "Persona Routing", Status = "Pass", Message = "Smart Routing is off; persona routes do not apply" });
+                    }
+                    else
+                    {
+                        List<Captain> routingCaptains = await _database.Captains.EnumerateAsync().ConfigureAwait(false);
+                        List<string> unmatched = PersonaRoutingAudit.FindUnmatched(_settings.ModelTier, routing, routingCaptains);
+                        if (unmatched.Count == 0)
+                            results.Add(new { Name = "Persona Routing", Status = "Pass", Message = "Every persona route and model-list entry matches at least one captain" });
+                        else
+                        {
+                            // Account and model names come from the Admiral's settings, so only a global administrator sees them.
+                            string summary = unmatched.Count + " persona routing entr" + (unmatched.Count == 1 ? "y matches no captain and is" : "ies match no captain and are") + " skipped at dispatch";
+                            results.Add(new { Name = "Persona Routing", Status = "Warn", Message = showHostDetails
+                                ? summary + ": " + String.Join("; ", unmatched.Take(20))
+                                : summary });
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    results.Add(new { Name = "Persona Routing", Status = "Fail", Message = "Error checking persona routing: " + ex.Message });
                 }
 
                 // 7. Agent Runtimes
@@ -307,7 +347,7 @@ namespace Armada.Server.Routes
             api => api
                 .WithTag("Status")
                 .WithSummary("Run system health diagnostics")
-                .WithDescription("Runs 7 system health checks and returns results as a JSON array.")
+                .WithDescription("Runs the system health checks (settings, git, database, admiral, stalled captains, failed missions, persona routing and agent runtimes) and returns results as a JSON array of Name, Status and Message.")
                 .WithSecurity("ApiKey"));
 
             app.Post("/api/v1/server/stop", async (ApiRequest req) =>

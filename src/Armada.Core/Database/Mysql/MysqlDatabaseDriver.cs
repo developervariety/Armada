@@ -772,7 +772,7 @@ namespace Armada.Core.Database.Mysql
 
         internal static DateTime FromIso8601(string value)
         {
-            return DateTime.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToUniversalTime();
+            return UtcClock.Parse(value);
         }
 
         internal static DateTime? FromIso8601Nullable(object value)

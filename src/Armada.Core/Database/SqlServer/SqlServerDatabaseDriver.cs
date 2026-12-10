@@ -365,7 +365,7 @@ namespace Armada.Core.Database.SqlServer
         /// <returns>DateTime value.</returns>
         internal static DateTime FromIso8601(string value)
         {
-            return DateTime.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToUniversalTime();
+            return UtcClock.Parse(value);
         }
 
         /// <summary>

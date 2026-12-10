@@ -163,8 +163,9 @@ namespace Armada.Core.Services
             memory.UserId = UserOf(auth);
             if (!IsAdministrator(auth)) memory.Scope = MemoryScopeEnum.UserSpecific;
             memory.Version = 1;
-            memory.CreatedUtc = DateTime.UtcNow;
-            memory.LastUpdateUtc = DateTime.UtcNow;
+            // Whole microseconds, so a CreatedUtc returned by the API excludes this memory as a createdAfter bound.
+            memory.CreatedUtc = UtcClock.NowToMicroseconds();
+            memory.LastUpdateUtc = memory.CreatedUtc;
 
             if (!String.IsNullOrEmpty(memory.Key))
             {
@@ -245,7 +246,7 @@ namespace Armada.Core.Services
             existing.Tags = memory.Tags;
             if (IsAdministrator(auth)) existing.Scope = memory.Scope;
             existing.Version = readVersion + 1;
-            existing.LastUpdateUtc = DateTime.UtcNow;
+            existing.LastUpdateUtc = UtcClock.NowToMicroseconds();
 
             if (!await _Database.Memories.UpdateAsync(existing, readVersion, token).ConfigureAwait(false))
                 throw new MemoryConflictException("version", "Memory " + existing.Id + " changed while it was being written. Read it again and retry.");
@@ -302,7 +303,7 @@ namespace Armada.Core.Services
             }
 
             existing.Version = readVersion + 1;
-            existing.LastUpdateUtc = DateTime.UtcNow;
+            existing.LastUpdateUtc = UtcClock.NowToMicroseconds();
 
             bool applied;
             try

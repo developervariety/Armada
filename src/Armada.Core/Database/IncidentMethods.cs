@@ -132,8 +132,8 @@ namespace Armada.Core.Database
             if (query == null) throw new ArgumentNullException(nameof(query));
 
             StoredFilter filter = Scoped(scope);
-            if (query.FromUtc.HasValue) filter.Time("detected_utc", ">=", "@from_utc", query.FromUtc.Value.ToUniversalTime());
-            if (query.ToUtc.HasValue) filter.Time("detected_utc", "<=", "@to_utc", query.ToUtc.Value.ToUniversalTime());
+            if (query.FromUtc.HasValue) filter.Time("detected_utc", ">=", "@from_utc", UtcClock.ToUtc(query.FromUtc.Value));
+            if (query.ToUtc.HasValue) filter.Time("detected_utc", "<=", "@to_utc", UtcClock.ToUtc(query.ToUtc.Value));
             IgnoreCase(filter, "vessel_id", query.VesselId);
             IgnoreCase(filter, "environment_id", query.EnvironmentId);
             IgnoreCase(filter, "check_run_id", query.CheckRunId);

@@ -394,6 +394,83 @@ namespace Armada.Test.Unit.Suites.Services
                     finally { Directory.Delete(scratch, true); Directory.Delete(home, true); }
                 });
 
+                await RunTest("A credential file that is a symbolic link is never read: Cursor key file, usage collector and login probe", async () =>
+                {
+                    string scratch = TempDirectory("credential-link");
+                    string home = TempDirectory("credential-link-home");
+                    try
+                    {
+                        string realKey = Path.Combine(scratch, "real-key");
+                        File.WriteAllText(realKey, "linked-key-not-a-real-credential\n");
+                        string linkedKey = Path.Combine(scratch, "linked-key");
+                        File.CreateSymbolicLink(linkedKey, realKey);
+                        string dangling = Path.Combine(scratch, "dangling-key");
+                        File.CreateSymbolicLink(dangling, Path.Combine(scratch, "absent-target"));
+
+                        AssertTrue(CaptainAccountLaunch.IsLinkOrReparsePoint(new FileInfo(linkedKey)), "a symbolic link is a link");
+                        AssertTrue(CaptainAccountLaunch.IsLinkOrReparsePoint(new FileInfo(dangling)), "a link whose target is missing is still a link");
+                        AssertFalse(CaptainAccountLaunch.IsLinkOrReparsePoint(new FileInfo(realKey)), "a regular file is not a link");
+                        AssertFalse(CaptainAccountLaunch.IsLinkOrReparsePoint(new FileInfo(Path.Combine(scratch, "missing"))), "a missing file is not a link");
+
+                        UsageAccountSettings direct = new UsageAccountSettings { Id = "cursor-direct", Runtime = AgentRuntimeEnum.Cursor, LaunchCredentialFile = realKey };
+                        AssertNull(CaptainAccountLaunch.CheckReadiness(direct), "the regular key file is read");
+                        UsageAccountSettings linked = new UsageAccountSettings { Id = "cursor-linked", Runtime = AgentRuntimeEnum.Cursor, LaunchCredentialFile = linkedKey };
+                        AssertEqual(CaptainAccountLaunch.ReasonCredentialUnavailable, CaptainAccountLaunch.CheckReadiness(linked), "a linked key file is refused, not read through");
+
+                        UsageAccountSettings usage = new UsageAccountSettings { Id = "usage-linked", Collector = "OpenCodeGo", CredentialFilePath = linkedKey };
+                        UsageCollectionException? refused = null;
+                        try { await SubscriptionUsageCollector.CollectAsync(usage).ConfigureAwait(false); }
+                        catch (UsageCollectionException ex) { refused = ex; }
+                        AssertNotNull(refused, "a usage read through a linked credential file is refused");
+                        AssertEqual(SubscriptionUsageCollector.CredentialLinkRefused, refused!.Code);
+                        AssertFalse(refused.Message.Contains("linked-key-not-a-real-credential"), "the refusal never carries the credential");
+
+                        File.CreateSymbolicLink(Path.Combine(home, ".credentials.json"), realKey);
+                        UsageAccountSettings claude = new UsageAccountSettings { Id = "claude-linked", Runtime = AgentRuntimeEnum.ClaudeCode, HomeDirectory = home };
+                        string loggedIn = WriteScript(scratch, "claude-in", "touch \"$CLAUDE_CONFIG_DIR/probe-ran\"\necho '{\"loggedIn\":true}'\nexit 0\n");
+                        AssertEqual(AccountLoginProbe.ReasonCredentialLink, await AccountLoginProbe.RunAsync(claude, loggedIn, TimeSpan.FromSeconds(10)).ConfigureAwait(false), "a linked login file is not probed");
+                        AssertFalse(File.Exists(Path.Combine(home, "probe-ran")), "the runtime never ran against the linked login");
+                        AssertNull(AccountLoginProbe.ReadSignInEnd(claude), "the sign-in end is not read through a link");
+                    }
+                    finally { Directory.Delete(scratch, true); Directory.Delete(home, true); }
+                });
+
+                await RunTest("Claude login probe reads refreshTokenExpiresAt read-only: a past sign-in end reads expired without running the CLI", async () =>
+                {
+                    string scratch = TempDirectory("sign-in-end");
+                    string home = TempDirectory("sign-in-end-home");
+                    try
+                    {
+                        string loginFile = Path.Combine(home, ".credentials.json");
+                        UsageAccountSettings account = new UsageAccountSettings { Id = "claude-sign-in", Runtime = AgentRuntimeEnum.ClaudeCode, HomeDirectory = home };
+                        string loggedIn = WriteScript(scratch, "claude-in", "touch \"$CLAUDE_CONFIG_DIR/probe-ran\"\necho '{\"loggedIn\":true}'\nexit 0\n");
+
+                        DateTime future = new DateTime(2099, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+                        long futureMs = new DateTimeOffset(future).ToUnixTimeMilliseconds();
+                        string futureText = "{\"claudeAiOauth\":{\"accessToken\":\"probe-access-placeholder\",\"expiresAt\":1,\"refreshTokenExpiresAt\":" + futureMs + "}}";
+                        File.WriteAllText(loginFile, futureText);
+                        DateTime writtenAt = File.GetLastWriteTimeUtc(loginFile);
+                        AssertEqual(future, AccountLoginProbe.ReadSignInEnd(account)!.Value, "the end of the refresh chain is read, not the access token expiry");
+                        AssertNull(await AccountLoginProbe.RunAsync(account, loggedIn, TimeSpan.FromSeconds(10)).ConfigureAwait(false), "a future sign-in end leaves the CLI to decide");
+                        AssertTrue(File.Exists(Path.Combine(home, "probe-ran")), "the CLI ran");
+                        AssertEqual(futureText, File.ReadAllText(loginFile), "the login file is only read");
+                        AssertEqual(writtenAt, File.GetLastWriteTimeUtc(loginFile), "the login file is never rewritten");
+
+                        File.Delete(Path.Combine(home, "probe-ran"));
+                        long pastMs = DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeMilliseconds();
+                        File.WriteAllText(loginFile, "{\"claudeAiOauth\":{\"expiresAt\":1,\"refreshTokenExpiresAt\":" + pastMs + "}}");
+                        AssertEqual(AccountLoginProbe.ReasonLoginExpired, await AccountLoginProbe.RunAsync(account, loggedIn, TimeSpan.FromSeconds(10)).ConfigureAwait(false), "a sign-in past the end of its refresh chain needs a new login");
+                        AssertFalse(File.Exists(Path.Combine(home, "probe-ran")), "the CLI is not run for an ended sign-in");
+
+                        File.WriteAllText(loginFile, "{\"claudeAiOauth\":{\"expiresAt\":1}}");
+                        AssertNull(AccountLoginProbe.ReadSignInEnd(account), "a login without the field has no known sign-in end");
+                        File.WriteAllText(loginFile, "not json");
+                        AssertNull(AccountLoginProbe.ReadSignInEnd(account), "a file that is not a login document has no known sign-in end");
+                        AssertNull(AccountLoginProbe.ReadSignInEnd(new UsageAccountSettings { Id = "codex", Runtime = AgentRuntimeEnum.Codex, HomeDirectory = home }), "only a Claude Code login records a sign-in end");
+                    }
+                    finally { Directory.Delete(scratch, true); Directory.Delete(home, true); }
+                });
+
                 await RunTest("Routing status never waits for a hanging login probe and caches each result for the interval", async () =>
                 {
                     string scratch = TempDirectory("probe-cache");

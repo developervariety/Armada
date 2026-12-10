@@ -44,11 +44,18 @@ namespace Armada.Core.Services
         /// <summary>The status command gave a result this probe cannot interpret.</summary>
         public const string ReasonProbeFailed = "account_login_probe_failed";
 
+        /// <summary>
+        /// The account home's login file is a symbolic link or reparse point. The runtime would read another file's
+        /// login through it (and could renew that login's refresh token), so the home is not probed.
+        /// </summary>
+        public const string ReasonCredentialLink = "account_login_credential_link";
+
         #endregion
 
         #region Private-Members
 
         private const int _MaxOutputChars = 65536;
+        private const int _MaxLoginFileBytes = 65536;
         private static readonly JsonSerializerOptions _Json = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
 
         #endregion
@@ -86,6 +93,15 @@ namespace Armada.Core.Services
             if (String.IsNullOrWhiteSpace(executable)) throw new ArgumentNullException(nameof(executable));
             if (!CaptainAccountLaunch.HasLaunchIdentity(account) || !HasStatusCommand(account.Runtime!.Value) || String.IsNullOrWhiteSpace(account.HomeDirectory)) return null;
             AgentRuntimeEnum runtime = account.Runtime.Value;
+
+            string? loginFile = CaptainAccountLaunch.LoginFilePath(account);
+            if (loginFile != null && CaptainAccountLaunch.IsLinkOrReparsePoint(new FileInfo(loginFile))) return ReasonCredentialLink;
+            if (runtime == AgentRuntimeEnum.ClaudeCode)
+            {
+                // The end of the refresh chain: past it, only a new login clears the account, whatever the CLI says now.
+                DateTime? signInEnd = ReadSignInEnd(account);
+                if (signInEnd.HasValue && signInEnd.Value <= DateTime.UtcNow) return ReasonLoginExpired;
+            }
 
             ProcessStartInfo info = new ProcessStartInfo(executable)
             {
@@ -137,6 +153,37 @@ namespace Armada.Core.Services
                 : InterpretCodex(exitCode, result.StandardOutput + "\n" + result.StandardError);
         }
 
+        /// <summary>
+        /// When a Claude Code account's sign-in ends for good: the <c>refreshTokenExpiresAt</c> of the account home's
+        /// login file, which renewing the access token does not move. Reads the file only; never writes or renews it, and
+        /// reads no token. Null when the account is not a Claude Code login home, the file is missing, larger than 64 KB,
+        /// a symbolic link or reparse point, not a login document, or records no such date.
+        /// </summary>
+        /// <param name="account">Account whose login home is read.</param>
+        /// <returns>The end of the sign-in in UTC, or null.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="account"/> is null.</exception>
+        public static DateTime? ReadSignInEnd(UsageAccountSettings account)
+        {
+            if (account == null) throw new ArgumentNullException(nameof(account));
+            if (account.Runtime != AgentRuntimeEnum.ClaudeCode) return null;
+            string? path = CaptainAccountLaunch.LoginFilePath(account);
+            if (path == null) return null;
+            try
+            {
+                FileInfo file = new FileInfo(path);
+                if (CaptainAccountLaunch.IsLinkOrReparsePoint(file)) return null;
+                if (!file.Exists || file.Length > _MaxLoginFileBytes) return null;
+                ClaudeLoginFile? login = JsonSerializer.Deserialize<ClaudeLoginFile>(File.ReadAllText(file.FullName), _Json);
+                long? end = login?.ClaudeAiOauth?.RefreshTokenExpiresAt;
+                if (!end.HasValue || end.Value <= 0) return null;
+                return DateTimeOffset.FromUnixTimeMilliseconds(end.Value).UtcDateTime;
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (JsonException) { return null; }
+            catch (ArgumentOutOfRangeException) { return null; }
+        }
+
         #endregion
 
         #region Private-Methods
@@ -160,6 +207,17 @@ namespace Armada.Core.Services
         private sealed class ClaudeStatus
         {
             public bool? LoggedIn { get; set; }
+        }
+
+        /// <summary>The only part of a Claude Code login file this probe reads; tokens are never deserialized.</summary>
+        private sealed class ClaudeLoginFile
+        {
+            public ClaudeLoginOAuth? ClaudeAiOauth { get; set; }
+        }
+
+        private sealed class ClaudeLoginOAuth
+        {
+            public long? RefreshTokenExpiresAt { get; set; }
         }
 
         #endregion

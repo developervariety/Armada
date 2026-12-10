@@ -1,6 +1,9 @@
 namespace Armada.Test.Unit.Suites.Routes
 {
     using System;
+    using System.Collections.Generic;
+    using System.Diagnostics;
+    using System.Linq;
     using System.Net;
     using System.Net.Http;
     using System.Net.Sockets;
@@ -15,6 +18,7 @@ namespace Armada.Test.Unit.Suites.Routes
     using Armada.Core.Models;
     using Armada.Core.Services;
     using Armada.Core.Settings;
+    using Armada.Helm.Commands;
     using Armada.Server.Routes;
     using Armada.Test.Common;
     using Armada.Test.Unit.TestHelpers;
@@ -24,7 +28,9 @@ namespace Armada.Test.Unit.Suites.Routes
     /// <see cref="StatusRoutes"/>, and its shutdown sibling. Covers: the auth guard honours
     /// RequireAuthForShutdown, the route returns "restarting", and it triggers the stop callback.
     /// Production runs under a container restart policy, so the graceful stop the callback performs is
-    /// the restart; there is no separate relaunch to assert here.
+    /// the restart; there is no separate relaunch to assert here. Also covers the doctor checks the same routes serve
+    /// (GET /api/v1/doctor): a server database is queried before it reports Pass, and Smart Routing persona entries
+    /// that match no captain warn; and the CLI doctor's database probe and summary line.
     /// </summary>
     public class ServerRestartRouteTests : TestSuite
     {
@@ -101,6 +107,151 @@ namespace Armada.Test.Unit.Suites.Routes
                     }
                 }
             });
+
+            await RunTest("Doctor_ServerDatabaseAndPersonaRouting_ReportWhatWasChecked_InTheNameStatusMessageShape", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Captain worker = new Captain("doctor-worker") { Model = "example/standard", Tier = CaptainTierEnum.Standard, State = CaptainStateEnum.Idle };
+                    await testDb.Driver.Captains.CreateAsync(worker).ConfigureAwait(false);
+
+                    ArmadaSettings settings = new ArmadaSettings();
+                    settings.ApiKey = "doctor-key";
+                    settings.Database.Type = DatabaseTypeEnum.Postgresql;
+                    settings.Database.Hostname = "db.example.invalid";
+                    settings.Database.DatabaseName = "armada";
+                    UsageRoutingSettings routing = settings.ModelTier.UsageRouting;
+                    routing.Enabled = true;
+                    routing.Accounts = new List<UsageAccountSettings> { new UsageAccountSettings { Id = "live-account", CaptainIds = new List<string> { worker.Id } } };
+                    routing.PersonaRoutes["Worker"] = new List<UsageRouteSettings>
+                    {
+                        new UsageRouteSettings { AccountId = "live-account" },
+                        new UsageRouteSettings { AccountId = "missing-account" }
+                    };
+
+                    using (StatusRouteHost host = StatusRouteHost.Start(testDb, settings, () => { }))
+                    {
+                        HttpRequestMessage request = new HttpRequestMessage(System.Net.Http.HttpMethod.Get, "/api/v1/doctor");
+                        request.Headers.Add("X-Api-Key", "doctor-key");
+                        HttpResponseMessage response = await host.Client.SendAsync(request).ConfigureAwait(false);
+                        AssertEqual(HttpStatusCode.OK, response.StatusCode);
+                        string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        List<Dictionary<string, object?>> rows = JsonSerializer.Deserialize<List<Dictionary<string, object?>>>(body)!;
+                        AssertTrue(rows.Count > 0, "the doctor returns its checks");
+                        foreach (Dictionary<string, object?> row in rows)
+                            AssertEqual("message,name,status", String.Join(",", row.Keys.Select(k => k.ToLowerInvariant()).OrderBy(k => k, StringComparer.Ordinal)), "every doctor row keeps the Name, Status, Message shape");
+
+                        List<DoctorRow> checks = JsonSerializer.Deserialize<List<DoctorRow>>(body, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+                        DoctorRow database = checks.Single(c => c.Name == "Database");
+                        AssertEqual("Pass", database.Status, "the configured server database answered through the Admiral's driver: " + database.Message);
+                        AssertContains("answered a query", database.Message, "Pass names the query, not mere configuration");
+
+                        DoctorRow routingRow = checks.Single(c => c.Name == "Persona Routing");
+                        AssertEqual("Warn", routingRow.Status, routingRow.Message);
+                        AssertContains("Worker route 2 (Account missing-account is not configured)", routingRow.Message, "the dead route is named");
+                        AssertFalse(routingRow.Message.Contains("Worker route 1", StringComparison.Ordinal), "a route that admits a captain is not reported: " + routingRow.Message);
+                    }
+                }
+            });
+
+            await RunTest("PersonaRoutingAudit_NamesRoutesAndModelListEntriesNoEligibleCaptainMatches", () =>
+            {
+                Captain standard = new Captain("audit-standard") { Model = "example/standard", Tier = CaptainTierEnum.Standard };
+                Captain locked = new Captain("audit-judge-only") { Model = "example/judge", Tier = CaptainTierEnum.Standard, AllowedPersonas = "[\"Judge\"]" };
+                UsageRoutingSettings policy = new UsageRoutingSettings
+                {
+                    Enabled = true,
+                    Accounts = new List<UsageAccountSettings>
+                    {
+                        new UsageAccountSettings { Id = "shared", CaptainIds = new List<string> { standard.Id, locked.Id } },
+                        new UsageAccountSettings { Id = "judges", CaptainIds = new List<string> { locked.Id } }
+                    }
+                };
+                policy.PersonaRoutes["Worker"] = new List<UsageRouteSettings>
+                {
+                    new UsageRouteSettings { AccountId = "shared", Models = new List<string> { "example/standard" } },
+                    new UsageRouteSettings { AccountId = "shared", Models = new List<string> { "example/typo" } },
+                    new UsageRouteSettings { AccountId = "judges" }
+                };
+                policy.PersonaRoutes["*"] = new List<UsageRouteSettings> { new UsageRouteSettings { AccountId = "judges" } };
+                policy.PersonaModels["Worker"] = new PersonaModelSettings { Default = new List<string> { "example/standard", "example/retired" } };
+                List<Captain> captains = new List<Captain> { standard, locked };
+
+                List<string> unmatched = PersonaRoutingAudit.FindUnmatched(new ModelTierSettings(), policy, captains);
+                AssertEqual(3, unmatched.Count, String.Join(" | ", unmatched));
+                AssertEqual("Worker route 2 (Account shared, Models example/typo)", unmatched[0], "a model no captain on the account runs");
+                AssertEqual("Worker route 3 (Account judges)", unmatched[1], "an account whose only captain may not serve the persona");
+                AssertEqual("Worker default model list (Model example/retired)", unmatched[2], "a dead model-list entry is reported through the model-list health rule");
+
+                AssertEqual(0, PersonaRoutingAudit.FindUnmatched(null, new UsageRoutingSettings(), captains).Count, "no routes and no lists report nothing");
+                AssertThrows<ArgumentNullException>(() => PersonaRoutingAudit.FindUnmatched(null, null!, captains));
+                return Task.CompletedTask;
+            });
+
+            await RunTest("DoctorDatabaseProbe_ReportsAnAnswer_AFailure_AndATimeoutEvenWhenTheDriverIgnoresTheToken", async () =>
+            {
+                AssertNull(await DoctorDatabaseProbe.ProbeAsync(token => Task.CompletedTask, TimeSpan.FromSeconds(5)).ConfigureAwait(false), "a query that answered reports no failure");
+                AssertEqual("connection refused", await DoctorDatabaseProbe.ProbeAsync(
+                    token => Task.FromException(new InvalidOperationException("connection refused")), TimeSpan.FromSeconds(5)).ConfigureAwait(false), "a failed query reports why");
+                AssertEqual("thrown before start", await DoctorDatabaseProbe.ProbeAsync(
+                    token => throw new InvalidOperationException("thrown before start"), TimeSpan.FromSeconds(5)).ConfigureAwait(false), "a query that throws synchronously reports why");
+
+                AssertContains("no response within 0.2 seconds", await DoctorDatabaseProbe.ProbeAsync(
+                    token => Task.Delay(Timeout.Infinite, token), TimeSpan.FromMilliseconds(200)).ConfigureAwait(false) ?? String.Empty, "a query that honours the token times out");
+
+                TaskCompletionSource<bool> neverAnswers = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Stopwatch watch = Stopwatch.StartNew();
+                string? ignored = await DoctorDatabaseProbe.ProbeAsync(token => neverAnswers.Task, TimeSpan.FromMilliseconds(200)).ConfigureAwait(false);
+                AssertContains("no response within", ignored ?? String.Empty, "a driver that ignores the token cannot hold the doctor open");
+                AssertTrue(watch.Elapsed < TimeSpan.FromSeconds(5), "the probe returned at its timeout, took " + watch.Elapsed);
+                neverAnswers.TrySetResult(true);
+            });
+
+            await RunTest("HelmDoctor_ServerDatabaseProbe_FailsForADatabaseThatDoesNotAnswer", async () =>
+            {
+                DatabaseSettings database = new DatabaseSettings();
+                database.Type = DatabaseTypeEnum.Postgresql;
+                database.Hostname = "127.0.0.1";
+                database.Port = ReserveClosedPort();
+                database.DatabaseName = "armada";
+                database.Username = "armada";
+                database.Password = "probe";
+                Stopwatch watch = Stopwatch.StartNew();
+                string? failure = await DoctorCommand.ProbeServerDatabaseAsync(database, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                AssertNotNull(failure, "a PostgreSQL port nothing listens on must not read as a healthy database");
+                AssertTrue(watch.Elapsed < TimeSpan.FromSeconds(10), "the probe is bounded, took " + watch.Elapsed);
+            });
+
+            await RunTest("HelmDoctor_Summary_WarningsNeverReadAsAllChecksPassed", () =>
+            {
+                AssertEqual("All checks passed.", DoctorCommand.SummaryText(0, 0));
+                AssertEqual("green", DoctorCommand.SummaryColor(0, 0));
+                AssertEqual("No failures, 2 warning(s).", DoctorCommand.SummaryText(0, 2), "warnings with no failure are counted, not hidden");
+                AssertEqual("gold1", DoctorCommand.SummaryColor(0, 2));
+                AssertEqual("1 issue(s) found. See suggestions above.", DoctorCommand.SummaryText(1, 0));
+                AssertEqual("3 issue(s) found and 1 warning(s). See suggestions above.", DoctorCommand.SummaryText(3, 1));
+                AssertThrows<ArgumentOutOfRangeException>(() => DoctorCommand.SummaryText(-1, 0));
+                AssertThrows<ArgumentOutOfRangeException>(() => DoctorCommand.SummaryText(0, -1));
+                return Task.CompletedTask;
+            });
+        }
+
+        private static int ReserveClosedPort()
+        {
+            using (TcpListener listener = new TcpListener(IPAddress.Loopback, 0))
+            {
+                listener.Start();
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                listener.Stop();
+                return port;
+            }
+        }
+
+        private sealed class DoctorRow
+        {
+            public string Name { get; set; } = String.Empty;
+            public string Status { get; set; } = String.Empty;
+            public string Message { get; set; } = String.Empty;
         }
 
         /// <summary>

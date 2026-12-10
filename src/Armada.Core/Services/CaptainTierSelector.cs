@@ -20,12 +20,14 @@ namespace Armada.Core.Services
         #region Private-Members
 
         // Anchored model-family patterns -> tier. Routine version bumps auto-register without config edits.
-        private static readonly (Regex Pattern, CaptainTierEnum Tier)[] _ModelFamilies = new (Regex, CaptainTierEnum)[]
+        // Premium accepts GPT 5 and every later major version, matches o3 and o4 only as a model name (at the start or
+        // after a provider separator), and needs a Gemini "-pro".
+        private static readonly KeyValuePair<Regex, CaptainTierEnum>[] _ModelFamilies = new KeyValuePair<Regex, CaptainTierEnum>[]
         {
-            (new Regex(@"opus|gpt-?5(\.\d+)?($|[^-])|o3|o4|gemini-\d*.*pro", RegexOptions.IgnoreCase | RegexOptions.Compiled), CaptainTierEnum.Premium),
+            new KeyValuePair<Regex, CaptainTierEnum>(new Regex(@"opus|gpt-?(?:[5-9]|[1-9]\d)(\.\d+)?($|[^-])|(^|[/:_\s])o[34]([-.:_]|$)|gemini-[\d.]+-pro", RegexOptions.IgnoreCase | RegexOptions.Compiled), CaptainTierEnum.Premium),
             // \bmini avoids matching "geMINI"; the others are distinctive enough to leave unanchored.
-            (new Regex(@"haiku|\bmini|nano|flash|gpt-?oss|small|-lite", RegexOptions.IgnoreCase | RegexOptions.Compiled), CaptainTierEnum.Economy),
-            (new Regex(@"sonnet|gpt-?4|gemini-\d*.*(?!pro)", RegexOptions.IgnoreCase | RegexOptions.Compiled), CaptainTierEnum.Standard),
+            new KeyValuePair<Regex, CaptainTierEnum>(new Regex(@"haiku|\bmini|nano|flash|gpt-?oss|small|-lite", RegexOptions.IgnoreCase | RegexOptions.Compiled), CaptainTierEnum.Economy),
+            new KeyValuePair<Regex, CaptainTierEnum>(new Regex(@"sonnet|gpt-?4|gemini", RegexOptions.IgnoreCase | RegexOptions.Compiled), CaptainTierEnum.Standard),
         };
 
         #endregion
@@ -52,9 +54,10 @@ namespace Armada.Core.Services
         public static CaptainTierEnum ClassifyModel(string? model)
         {
             if (String.IsNullOrWhiteSpace(model)) return CaptainTierEnum.Standard;
-            // Economy and Premium patterns are checked before the broad Standard fallback.
-            if (_ModelFamilies[1].Pattern.IsMatch(model)) return CaptainTierEnum.Economy;
-            if (_ModelFamilies[0].Pattern.IsMatch(model)) return CaptainTierEnum.Premium;
+            // Economy is checked first, so a mini, nano, flash, or small variant of a premium family stays Economy; then
+            // Premium, before the broad Standard fallback.
+            if (_ModelFamilies[1].Key.IsMatch(model)) return CaptainTierEnum.Economy;
+            if (_ModelFamilies[0].Key.IsMatch(model)) return CaptainTierEnum.Premium;
             return CaptainTierEnum.Standard;
         }
 
@@ -67,9 +70,9 @@ namespace Armada.Core.Services
         public static CaptainTierEnum? ClassifyKnownFamily(string? model)
         {
             if (String.IsNullOrWhiteSpace(model)) return null;
-            if (_ModelFamilies[1].Pattern.IsMatch(model)) return CaptainTierEnum.Economy;
-            if (_ModelFamilies[0].Pattern.IsMatch(model)) return CaptainTierEnum.Premium;
-            if (_ModelFamilies[2].Pattern.IsMatch(model)) return CaptainTierEnum.Standard;
+            if (_ModelFamilies[1].Key.IsMatch(model)) return CaptainTierEnum.Economy;
+            if (_ModelFamilies[0].Key.IsMatch(model)) return CaptainTierEnum.Premium;
+            if (_ModelFamilies[2].Key.IsMatch(model)) return CaptainTierEnum.Standard;
             return null;
         }
 

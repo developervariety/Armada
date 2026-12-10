@@ -17,6 +17,13 @@ namespace Armada.Core.Services
     /// <summary>Read subscription endpoints identified in CodexBar. Credentials remain in environment variables or runtime files.</summary>
     public static class SubscriptionUsageCollector
     {
+        #region Public-Members
+
+        /// <summary>The credential file is a symbolic link or reparse point, so it is not read.</summary>
+        public const string CredentialLinkRefused = "usage_credentials_link_refused";
+
+        #endregion
+
         #region Private-Members
 
         private static readonly JsonSerializerOptions _Json = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
@@ -271,6 +278,8 @@ namespace Armada.Core.Services
             if (String.IsNullOrWhiteSpace(path) && account.Collector == "Claude")
                 path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", ".credentials.json");
             if (String.IsNullOrWhiteSpace(path)) throw new UsageCollectionException("usage_credentials_not_configured");
+            // A link could hand this account another account's login, so a credential is never read through one.
+            if (CaptainAccountLaunch.IsLinkOrReparsePoint(new FileInfo(path))) throw new UsageCollectionException(CredentialLinkRefused);
             string text;
             using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 text = await ReadBoundedAsync(stream, token).ConfigureAwait(false);

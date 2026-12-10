@@ -9,6 +9,7 @@ namespace Armada.Test.Unit.Suites.Database
     using Armada.Core.Models;
     using Armada.Test.Common;
     using Armada.Test.Unit.TestHelpers;
+    using SqlServerMissionMethods = Armada.Core.Database.SqlServer.Implementations.MissionMethods;
 
     /// <summary>
     /// Comprehensive CRUD and enumeration tests for Mission database operations.
@@ -40,6 +41,49 @@ namespace Armada.Test.Unit.Suites.Database
             await Mission_CountByStatus_IgnoresPayloadHydration();
             await Mission_EnumerateSummaries_OmitsHeavyColumnsOnEveryScope();
             await Mission_CountByVoyageStatus_CountsOnlyThatVoyage();
+
+            await RunTest("SqlServerMissionWrite_TransientErrorNumbers_AreDeadlockVictimAndLockTimeoutOnly", () =>
+            {
+                AssertTrue(SqlServerMissionMethods.IsTransientSqlServerErrorNumber(1205), "a deadlock victim is retried");
+                AssertTrue(SqlServerMissionMethods.IsTransientSqlServerErrorNumber(1222), "a lock request timeout is retried");
+                AssertFalse(SqlServerMissionMethods.IsTransientSqlServerErrorNumber(547), "a constraint violation is not retried");
+                AssertFalse(SqlServerMissionMethods.IsTransientSqlServerErrorNumber(2627), "a duplicate key is not retried");
+                AssertFalse(SqlServerMissionMethods.IsTransientSqlServerErrorNumber(0), "an unnumbered error is not retried");
+                return Task.CompletedTask;
+            });
+
+            await RunTest("SqlServerMissionWrite_RetriesATransientFailureThenReturnsTheWriteResult", async () =>
+            {
+                int calls = 0;
+                int affected = await SqlServerMissionMethods.RetryTransientAsync(() =>
+                {
+                    calls++;
+                    if (calls < 3) throw new TransientWriteException();
+                    return Task.FromResult(1);
+                }, ex => ex is TransientWriteException, 3, retry => TimeSpan.Zero).ConfigureAwait(false);
+
+                AssertEqual(1, affected, "the launch write's row count comes back after the retries");
+                AssertEqual(3, calls, "two transient failures, then the write that landed");
+            });
+
+            await RunTest("SqlServerMissionWrite_SurfacesTheLastTransientFailureAndEveryOtherFailureUnchanged", async () =>
+            {
+                int transientCalls = 0;
+                await AssertThrowsAsync<TransientWriteException>(() => SqlServerMissionMethods.RetryTransientAsync(() =>
+                {
+                    transientCalls++;
+                    throw new TransientWriteException();
+                }, ex => ex is TransientWriteException, 3, retry => TimeSpan.Zero)).ConfigureAwait(false);
+                AssertEqual(3, transientCalls, "a write that keeps failing stops after the attempt limit");
+
+                int otherCalls = 0;
+                await AssertThrowsAsync<InvalidOperationException>(() => SqlServerMissionMethods.RetryTransientAsync(() =>
+                {
+                    otherCalls++;
+                    throw new InvalidOperationException("not transient");
+                }, ex => ex is TransientWriteException, 3, retry => TimeSpan.Zero)).ConfigureAwait(false);
+                AssertEqual(1, otherCalls, "a failure that is not transient is never repeated");
+            });
         }
 
         #endregion
@@ -223,6 +267,10 @@ namespace Armada.Test.Unit.Suites.Database
                     AssertFalse(counts.ContainsKey(MissionStatusEnum.Pending), "Pending should not appear when there are no pending rows");
                 }
             });
+        }
+
+        private sealed class TransientWriteException : Exception
+        {
         }
 
         #endregion
