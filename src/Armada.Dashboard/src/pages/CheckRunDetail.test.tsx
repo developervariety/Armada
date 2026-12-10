@@ -134,3 +134,25 @@ test('a route change to another run shows loading, then the failure, never the p
   expect(await screen.findByText('Check run chk_2 was deleted.')).toBeInTheDocument();
   expect(screen.queryAllByText('Unit Tests')).toHaveLength(0);
 });
+
+test('a reused pass names its source Check, tree and sibling commits', async () => {
+  const reuse = {
+    kind: 'check_run_reuse', missionId: '', label: 'Unit Tests', commitHash: 'abc', passedUtc: '2026-01-01T00:00:00Z',
+    sourceCheckRunId: 'chk_source', treeHash: 'tree123', workflowProfileId: null, siblingShas: ['../Sib@def'],
+  };
+  vi.mocked(getCheckRun).mockResolvedValue({ ...run('Passed'), exitCode: 0, satisfiedBy: reuse } as never);
+  renderPage();
+  const source = await screen.findByRole('link', { name: 'chk_source' });
+  expect(source).toHaveAttribute('href', '/checks/chk_source');
+  expect(screen.getByText('tree123')).toBeInTheDocument();
+  expect(screen.getByText('../Sib@def')).toBeInTheDocument();
+  expect(screen.queryByText(/Definition-of-done gate of mission/)).not.toBeInTheDocument();
+});
+
+test('a gate pass names the gate mission', async () => {
+  const gate = { kind: 'definition_of_done_gate', missionId: 'msn_gate', label: 'unit-test', commitHash: 'abc', passedUtc: '2026-01-01T00:00:00Z' };
+  vi.mocked(getCheckRun).mockResolvedValue({ ...run('Passed'), exitCode: 0, satisfiedBy: gate } as never);
+  renderPage();
+  expect(await screen.findByRole('link', { name: 'msn_gate' })).toHaveAttribute('href', '/missions/msn_gate');
+  expect(screen.queryByText(/Full pass of Check/)).not.toBeInTheDocument();
+});

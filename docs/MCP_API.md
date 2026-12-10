@@ -725,8 +725,12 @@ Pending check of a cancelled or failed voyage, and the discard writes its
 reason (`voyage_cancelled` or `voyage_failed`) into the check's `summary` and
 `output` and records a `check.discarded` event. A check that passed because a
 definition-of-done gate already ran the same command on the same commit carries
-`satisfiedBy` (gate mission, command label, commit, pass time) and a null
-`durationMs`; it ran no command of its own.
+`satisfiedBy` (`kind` `definition_of_done_gate`, gate mission, command label,
+commit, pass time) and a null `durationMs`; it ran no command of its own. A
+check that reused an earlier full native pass with the same tree, workflow
+profile and sibling commits carries `satisfiedBy` with `kind`
+`check_run_reuse`, `sourceCheckRunId`, `treeHash`, `workflowProfileId` and
+`siblingShas`, and also a null `durationMs`.
 
 What a caller may use:
 

@@ -283,7 +283,11 @@ of running the suite again. Such a Check ran no command: its record carries
 command `label`, the `commitHash` the gate ran on and `passedUtc`), its
 `durationMs` is null, and its summary says it did not run the command. The
 dashboard shows its duration as "Not run" with the gate's mission, and the
-operator watcher prints `NOT RUN: satisfied by ...` in place of a run time. A
+operator watcher prints `NOT RUN: satisfied by ...` in place of a run time. An
+automatic Check can also pass by reusing an earlier full native Check pass with
+the same reuse key (the commit's git tree, workflow profile, pinned sibling
+commits, command, environment, budget and platform): its `satisfiedBy` has
+`kind` `check_run_reuse` and names the source Check. A
 Check without `satisfiedBy` ran its own command. A failed, cancelled or
 timed-out gate records nothing. The automatic Check runner also holds those Checks back while the gate
 runs.

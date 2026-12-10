@@ -1156,11 +1156,20 @@ export interface CheckRunTestSummary {
 }
 
 export interface CheckRunSatisfiedBy {
+  /** `definition_of_done_gate` or `check_run_reuse`. */
   kind: string;
   missionId: string;
   label: string;
   commitHash: string;
   passedUtc: string;
+  /** Reused Check, for a `check_run_reuse` source. */
+  sourceCheckRunId?: string | null;
+  /** Git tree both runs checked, for a `check_run_reuse` source. */
+  treeHash?: string | null;
+  /** Workflow profile both runs ran under, for a `check_run_reuse` source. */
+  workflowProfileId?: string | null;
+  /** Pinned sibling commits as `relative-path@commit`, for a `check_run_reuse` source. */
+  siblingShas?: string[] | null;
 }
 
 export interface CheckRunCoverageMetric {

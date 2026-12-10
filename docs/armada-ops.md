@@ -155,6 +155,18 @@ Gates publish this evidence before they release their host command slot. Checks
 read it before and after waiting for a slot.
 The Check records the source gate in `SatisfiedBy` and has no execution duration.
 
+An automatic Build or UnitTest Check of a voyage or mission also reuses an
+earlier full native Check pass with the same reuse key. The key covers the git
+tree of the commit (not the commit itself), the workflow profile id and full
+content, the pinned sibling commits, the command, the environment, the
+execution budget and the host platform. Only a pass that ran its own command
+records a key (event `check.reuse_key`), and only a pass from the last 24 hours
+is reused. A vessel that declares a sibling without a resolved pin has no key,
+so its Checks always run. A reused Check records `SatisfiedBy` with kind
+`check_run_reuse`, the source Check, the tree, the workflow profile and the
+sibling commits, has no execution duration, and is never itself a reuse source.
+Any changed input gives a different key, and the suite runs.
+
 ## Consumer verification inputs
 
 Consumer verification applies workflow environment variables to its provisioned

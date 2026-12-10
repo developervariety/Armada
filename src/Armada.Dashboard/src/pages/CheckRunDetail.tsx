@@ -276,10 +276,19 @@ export default function CheckRunDetail() {
         {run.satisfiedBy && (
           <div className="detail-field">
             <span className="detail-label">{t('Satisfied By')}</span>
-            <span>
-              {t('Definition-of-done gate of mission')} <Link to={`/missions/${run.satisfiedBy.missionId}`}>{run.satisfiedBy.missionId}</Link>
-              {' '}({run.satisfiedBy.label}, <span className="mono">{run.satisfiedBy.commitHash}</span>, {formatDateTime(run.satisfiedBy.passedUtc)})
-            </span>
+            {run.satisfiedBy.kind === 'check_run_reuse' ? (
+              <span>
+                {t('Full pass of Check')} <Link to={`/checks/${run.satisfiedBy.sourceCheckRunId}`}>{run.satisfiedBy.sourceCheckRunId}</Link>
+                {' '}({t('commit')} <span className="mono">{run.satisfiedBy.commitHash}</span>, {t('same tree')} <span className="mono">{run.satisfiedBy.treeHash}</span>
+                {run.satisfiedBy.siblingShas && run.satisfiedBy.siblingShas.length > 0 ? <>, {t('siblings')} <span className="mono">{run.satisfiedBy.siblingShas.join(', ')}</span></> : null}
+                , {formatDateTime(run.satisfiedBy.passedUtc)})
+              </span>
+            ) : (
+              <span>
+                {t('Definition-of-done gate of mission')} <Link to={`/missions/${run.satisfiedBy.missionId}`}>{run.satisfiedBy.missionId}</Link>
+                {' '}({run.satisfiedBy.label}, <span className="mono">{run.satisfiedBy.commitHash}</span>, {formatDateTime(run.satisfiedBy.passedUtc)})
+              </span>
+            )}
           </div>
         )}
         <div className="detail-field"><span className="detail-label">{t('Mission ID')}</span><span>{run.missionId ? <Link to={`/missions/${run.missionId}`}>{run.missionId}</Link> : '-'}</span></div>
