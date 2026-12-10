@@ -35,6 +35,29 @@ namespace Armada.Core.Services
         /// </summary>
         public const string InterruptedReason = "The Admiral stopped while the run was running.";
 
+        /// <summary>
+        /// Error recorded on a run an operator cancelled. The run ends Interrupted.
+        /// </summary>
+        public const string CancelledReason = "An operator cancelled the run.";
+
+        /// <summary>
+        /// Title prefix of every voyage a battery task dispatches. Battery voyages are evaluation work.
+        /// </summary>
+        public const string VoyageTitlePrefix = "Battery: ";
+
+        /// <summary>
+        /// Longest time a cancel waits for the run to stop before it returns the run as stored.
+        /// </summary>
+        public static readonly TimeSpan CancelWait = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// Cancels a battery voyage through the operator voyage cancellation, which recalls its captain and cancels its
+        /// missions. A task's voyage is released this way after grading, the voyage of a task in flight is cancelled
+        /// with its run, and the open battery voyages a stopped Admiral left are cancelled at startup. Without it those
+        /// voyages stay open and each case is logged as a warning.
+        /// </summary>
+        public Func<Voyage, CancellationToken, Task>? CancelVoyage { get; set; } = null;
+
         #endregion
 
         #region Private-Members
@@ -47,6 +70,7 @@ namespace Armada.Core.Services
         private readonly IBatteryTaskDispatcher _Dispatcher;
         private readonly ConcurrentDictionary<string, Task> _Running = new ConcurrentDictionary<string, Task>(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, string> _RunByCaptain = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, CancellationTokenSource> _Cancellations = new ConcurrentDictionary<string, CancellationTokenSource>(StringComparer.Ordinal);
 
         #endregion
 
@@ -133,8 +157,49 @@ namespace Armada.Core.Services
                 throw;
             }
 
-            _Running[run.Id] = Task.Run(() => ExecuteAsync(run, pack, vessel, captain));
+            CancellationTokenSource cancellation = new CancellationTokenSource();
+            _Cancellations[run.Id] = cancellation;
+            _Running[run.Id] = Task.Run(() => ExecuteAsync(run, pack, vessel, captain, cancellation.Token));
             return run;
+        }
+
+        /// <summary>
+        /// Cancel a running battery run. The task in flight stops waiting for its mission, its voyage is cancelled, no
+        /// later task starts, and the run ends Interrupted with <see cref="CancelledReason"/>. A run marked Running that
+        /// no longer runs in this Admiral is marked Interrupted at once.
+        /// </summary>
+        /// <param name="runId">Run identifier.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>The run as stored after the cancel, or null when no run has this identifier.</returns>
+        /// <exception cref="InvalidOperationException">Thrown when the run is not running.</exception>
+        public async Task<BatteryRun?> CancelAsync(string runId, CancellationToken token = default)
+        {
+            if (String.IsNullOrWhiteSpace(runId)) return null;
+            BatteryRun? run = await _Database.BatteryRuns.ReadAsync(runId, token).ConfigureAwait(false);
+            if (run == null) return null;
+            if (run.Status != BatteryRunStatusEnum.Running)
+                throw new InvalidOperationException("Battery run " + run.Id + " is " + run.Status + ", not Running, so it cannot be cancelled.");
+
+            if (_Cancellations.TryGetValue(run.Id, out CancellationTokenSource? cancellation) && _Running.TryGetValue(run.Id, out Task? running))
+            {
+                _Logging.Info(_Header + "cancelling run " + run.Id);
+                try
+                {
+                    cancellation.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The run ended between the read and the cancel; the stored run is returned below.
+                }
+                await Task.WhenAny(running, Task.Delay(CancelWait, token)).ConfigureAwait(false);
+                return await _Database.BatteryRuns.ReadAsync(run.Id, token).ConfigureAwait(false) ?? run;
+            }
+
+            // No task of this Admiral runs it, so nothing else will end it.
+            run.Status = BatteryRunStatusEnum.Interrupted;
+            run.Error = CancelledReason;
+            run.CompletedUtc = DateTime.UtcNow;
+            return await _Database.BatteryRuns.UpdateAsync(run, token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -152,28 +217,66 @@ namespace Armada.Core.Services
         /// </summary>
         /// <param name="token">Cancellation token.</param>
         /// <returns>The number of runs changed.</returns>
-        public Task<int> RecoverInterruptedAsync(CancellationToken token = default)
+        public async Task<int> RecoverInterruptedAsync(CancellationToken token = default)
         {
-            return _Database.BatteryRuns.InterruptRunningAsync(InterruptedReason, DateTime.UtcNow, token);
+            int interrupted = await _Database.BatteryRuns.InterruptRunningAsync(InterruptedReason, DateTime.UtcNow, token).ConfigureAwait(false);
+
+            // A battery voyage still open at startup belongs to a run the stopped Admiral was running. No run waits for
+            // it any more, so its mission would hold the captain and the fixture until an operator found it.
+            List<Voyage> orphaned = new List<Voyage>();
+            foreach (VoyageStatusEnum status in new[] { VoyageStatusEnum.Open, VoyageStatusEnum.InProgress })
+            {
+                List<Voyage> voyages = await _Database.Voyages.EnumerateByStatusAsync(status, token).ConfigureAwait(false);
+                orphaned.AddRange(voyages.Where(IsBatteryVoyage));
+            }
+            foreach (Voyage voyage in orphaned)
+                await TryCancelVoyageAsync(voyage, "left open by a stopped Admiral", token).ConfigureAwait(false);
+            return interrupted;
         }
 
         #endregion
 
         #region Private-Methods
 
-        private async Task ExecuteAsync(BatteryRun run, BatteryPack pack, Vessel vessel, Captain captain)
+        private async Task ExecuteAsync(BatteryRun run, BatteryPack pack, Vessel vessel, Captain captain, CancellationToken token)
         {
+            BatteryTaskDefinition? current = null;
+            DateTime currentStartedUtc = DateTime.UtcNow;
             try
             {
                 HashSet<string> missingTools = new HashSet<string>(StringComparer.Ordinal);
                 foreach (BatteryTaskDefinition task in pack.Manifest!.Tasks)
                 {
-                    BatteryTaskResult result = await RunTaskAsync(run, pack, task, vessel, captain, missingTools).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                    current = task;
+                    currentStartedUtc = DateTime.UtcNow;
+                    BatteryTaskResult result = await RunTaskAsync(run, pack, task, vessel, captain, missingTools, token).ConfigureAwait(false);
                     run.Results.Add(result);
+                    current = null;
                     await _Database.BatteryRuns.UpdateAsync(run).ConfigureAwait(false);
                 }
 
                 run.Status = BatteryRunStatusEnum.Completed;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                _Logging.Info(_Header + "run " + run.Id + " cancelled by an operator");
+                run.Status = BatteryRunStatusEnum.Interrupted;
+                run.Error = CancelledReason;
+                if (current != null)
+                {
+                    run.Results.Add(new BatteryTaskResult
+                    {
+                        TaskId = current.Id!,
+                        Title = current.Title,
+                        StartedUtc = currentStartedUtc,
+                        CompletedUtc = DateTime.UtcNow,
+                        Grade = BatteryTaskGradeEnum.CouldNotRun,
+                        Summary = "Could not run.",
+                        Reason = CancelledReason
+                    });
+                    await CancelTaskVoyagesAsync(vessel, current, currentStartedUtc).ConfigureAwait(false);
+                }
             }
             catch (Exception ex)
             {
@@ -195,10 +298,80 @@ namespace Armada.Core.Services
 
                 _RunByCaptain.TryRemove(captain.Id, out _);
                 _Running.TryRemove(run.Id, out _);
+                if (_Cancellations.TryRemove(run.Id, out CancellationTokenSource? cancellation)) cancellation.Dispose();
             }
         }
 
-        private async Task<BatteryTaskResult> RunTaskAsync(BatteryRun run, BatteryPack pack, BatteryTaskDefinition task, Vessel vessel, Captain captain, HashSet<string> missingTools)
+        private static bool IsBatteryVoyage(Voyage voyage)
+        {
+            return voyage != null && voyage.IsEvaluation
+                && (voyage.Title ?? String.Empty).StartsWith(VoyageTitlePrefix, StringComparison.Ordinal);
+        }
+
+        // The dispatcher reports the voyage only when it returns, so the voyage of a task stopped in flight is found by
+        // what the dispatcher wrote: an open evaluation voyage with the task's title, created after the task started,
+        // whose missions are on the fixture vessel. The fixture lock runs one task of a pack at a time.
+        private async Task CancelTaskVoyagesAsync(Vessel vessel, BatteryTaskDefinition task, DateTime startedUtc)
+        {
+            try
+            {
+                string title = VoyageTitlePrefix + task.Title;
+                foreach (VoyageStatusEnum status in new[] { VoyageStatusEnum.Open, VoyageStatusEnum.InProgress })
+                {
+                    List<Voyage> voyages = await _Database.Voyages.EnumerateByStatusAsync(status).ConfigureAwait(false);
+                    foreach (Voyage voyage in voyages.Where(v => IsBatteryVoyage(v)
+                        && String.Equals(v.Title, title, StringComparison.Ordinal)
+                        && v.CreatedUtc >= startedUtc.AddSeconds(-1)))
+                    {
+                        List<Mission> missions = await _Database.Missions.EnumerateByVoyageAsync(voyage.Id).ConfigureAwait(false);
+                        if (missions.Count > 0 && missions.All(m => String.Equals(m.VesselId, vessel.Id, StringComparison.Ordinal)))
+                            await TryCancelVoyageAsync(voyage, "its run was cancelled", CancellationToken.None).ConfigureAwait(false);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _Logging.Warn(_Header + "could not find the voyage of cancelled task " + task.Id + ": " + ex.Message);
+            }
+        }
+
+        // Release a graded task's voyage: its mission ended WorkProduced or Review and never lands (landing mode None),
+        // so an open voyage would keep its dock and captain bound after the grade is recorded.
+        private async Task ReleaseGradedVoyageAsync(string? voyageId)
+        {
+            if (String.IsNullOrWhiteSpace(voyageId)) return;
+            try
+            {
+                Voyage? voyage = await _Database.Voyages.ReadAsync(voyageId!).ConfigureAwait(false);
+                if (voyage == null || TerminalVoyageMissionRule.IsTerminalVoyage(voyage.Status)) return;
+                await TryCancelVoyageAsync(voyage, "its task was graded", CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _Logging.Warn(_Header + "could not release graded voyage " + voyageId + ": " + ex.Message);
+            }
+        }
+
+        private async Task TryCancelVoyageAsync(Voyage voyage, string why, CancellationToken token)
+        {
+            if (CancelVoyage == null)
+            {
+                _Logging.Warn(_Header + "battery voyage " + voyage.Id + " stays open although " + why
+                    + ": no voyage cancellation is configured");
+                return;
+            }
+            try
+            {
+                await CancelVoyage(voyage, token).ConfigureAwait(false);
+                _Logging.Info(_Header + "cancelled battery voyage " + voyage.Id + " because " + why);
+            }
+            catch (Exception ex)
+            {
+                _Logging.Warn(_Header + "could not cancel battery voyage " + voyage.Id + " (" + why + "): " + ex.Message);
+            }
+        }
+
+        private async Task<BatteryTaskResult> RunTaskAsync(BatteryRun run, BatteryPack pack, BatteryTaskDefinition task, Vessel vessel, Captain captain, HashSet<string> missingTools, CancellationToken token)
         {
             BatteryTaskResult result = new BatteryTaskResult { TaskId = task.Id!, Title = task.Title, StartedUtc = DateTime.UtcNow };
             Stopwatch clock = Stopwatch.StartNew();
@@ -228,7 +401,7 @@ namespace Armada.Core.Services
 
                     int timeoutMinutes = task.TimeoutMinutes ?? DefaultTaskTimeoutMinutes;
                     Stopwatch missionClock = Stopwatch.StartNew();
-                    dispatch = await _Dispatcher.RunAsync(new BatteryDispatchRequest(vessel, captain, task.Title!, task.Prompt!, timeoutMinutes * 60000)).ConfigureAwait(false);
+                    dispatch = await _Dispatcher.RunAsync(new BatteryDispatchRequest(vessel, captain, task.Title!, task.Prompt!, timeoutMinutes * 60000), token).ConfigureAwait(false);
                     result.MissionDurationMs = dispatch.VoyageId == null ? null : missionClock.ElapsedMilliseconds;
                 }
 
@@ -236,6 +409,7 @@ namespace Armada.Core.Services
                 result.MissionId = dispatch.Mission?.Id;
                 using (dispatch.Workspace as IDisposable)
                     Apply(result, await GradeAsync(pack, task, captain, dispatch, needed, missingTools).ConfigureAwait(false));
+                await ReleaseGradedVoyageAsync(dispatch.VoyageId).ConfigureAwait(false);
             }
             catch (Exception ex) when (!(ex is OperationCanceledException))
             {

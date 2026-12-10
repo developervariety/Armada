@@ -12,8 +12,8 @@ namespace Armada.Server.Routes
     using Armada.Core.Services.Interfaces;
 
     /// <summary>
-    /// Global-administrator routes of the fixture battery: list packs, start a run and read runs. Starting a run
-    /// dispatches real captain work, so it exists only here and not as an MCP tool.
+    /// Global-administrator routes of the fixture battery: list packs, start, read and cancel runs. Starting and
+    /// cancelling a run change real captain work, so they exist only here and not as MCP tools.
     /// </summary>
     public sealed class BatteryRoutes
     {
@@ -157,6 +157,35 @@ namespace Armada.Server.Routes
                 .WithResponse(202, OpenApiJson.For<BatteryRun>("Queued battery run"))
                 .WithResponse(400, OpenApiJson.For<ApiErrorResponse>("Invalid request"))
                 .WithResponse(409, OpenApiJson.For<ApiErrorResponse>("The captain already has a run in progress"))
+                .WithSecurity("ApiKey"));
+
+            app.Post("/api/v1/battery/runs/{id}/cancel", async (ApiRequest req) =>
+            {
+                AuthContext ctx = await authenticate(req.Http).ConfigureAwait(false);
+                if (!authz.IsAuthorized(ctx, "POST", "/api/v1/battery/runs/cancel")) return (object)RouteAuthRefusal.Refuse(req, ctx);
+                try
+                {
+                    BatteryRun? run = await _Service.CancelAsync(req.Parameters["id"] ?? String.Empty, req.Http.Token).ConfigureAwait(false);
+                    if (run == null)
+                    {
+                        req.Http.Response.StatusCode = 404;
+                        return (object)new ApiErrorResponse { Error = ApiResultEnum.NotFound, Message = "Battery run not found" };
+                    }
+                    return (object)run;
+                }
+                catch (InvalidOperationException ex)
+                {
+                    req.Http.Response.StatusCode = 409;
+                    return (object)new ApiErrorResponse { Error = ApiResultEnum.Conflict, Message = ex.Message };
+                }
+            },
+            api => api
+                .WithTag("Battery")
+                .WithSummary("Cancel a battery run")
+                .WithDescription("Cancels a running battery run. The task in flight stops, its voyage is cancelled, no later task starts, and the run ends Interrupted with the error \"" + BatteryRunService.CancelledReason + "\". Returns the run as stored. Cancelling is a REST operation only; there is no MCP tool for it.")
+                .WithResponse(200, OpenApiJson.For<BatteryRun>("The cancelled run"))
+                .WithResponse(404, OpenApiJson.For<ApiErrorResponse>("Run not found"))
+                .WithResponse(409, OpenApiJson.For<ApiErrorResponse>("The run is not running"))
                 .WithSecurity("ApiKey"));
         }
 

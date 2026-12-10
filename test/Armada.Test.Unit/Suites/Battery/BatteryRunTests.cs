@@ -72,6 +72,68 @@ namespace Armada.Test.Unit.Suites.Battery
             }
         }
 
+        private const string SingleTaskManifest = @"{
+  ""schemaVersion"": 1, ""id"": ""solo"", ""name"": ""Solo"", ""version"": 1,
+  ""fixture"": { ""path"": ""fixture"" },
+  ""buildCommand"": ""git --version"", ""unitTestCommand"": ""git --version"",
+  ""toolchain"": [ { ""name"": ""git"", ""executable"": ""git"", ""arguments"": [ ""--version"" ] } ],
+  ""tasks"": [
+    { ""id"": ""passes"", ""title"": ""Passes"", ""prompt"": ""p1"", ""toolchain"": [ ""git"" ], ""grader"": { ""type"": ""command"", ""commands"": [ { ""executable"": ""git"", ""arguments"": [ ""grep"", ""--no-index"", ""-q"", ""done"", ""--"", ""result.txt"" ] } ] } },
+    { ""id"": ""second"", ""title"": ""Second"", ""prompt"": ""p2"", ""toolchain"": [ ""git"" ], ""grader"": { ""type"": ""command"", ""commands"": [ { ""executable"": ""git"", ""arguments"": [ ""--version"" ] } ] } }
+  ]
+}";
+
+        /// <summary>
+        /// Dispatches each task as a stored evaluation voyage on the fixture vessel, the way real dispatch does. When
+        /// <see cref="Block"/> is set it then waits until the run is cancelled; otherwise it returns a mission held
+        /// for review with a worktree that passes the grader.
+        /// </summary>
+        private sealed class VoyageDispatcher : IBatteryTaskDispatcher
+        {
+            private readonly Armada.Core.Database.DatabaseDriver _Database;
+
+            public VoyageDispatcher(Armada.Core.Database.DatabaseDriver database)
+            {
+                _Database = database;
+            }
+
+            public bool Block { get; set; } = false;
+
+            public TaskCompletionSource<bool> Started { get; } = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public List<string> Titles { get; } = new List<string>();
+
+            public List<string> VoyageIds { get; } = new List<string>();
+
+            public List<string> Directories { get; } = new List<string>();
+
+            public async Task<BatteryDispatchResult> RunAsync(BatteryDispatchRequest request, CancellationToken token = default)
+            {
+                Titles.Add(request.Title);
+                Voyage voyage = await _Database.Voyages.CreateAsync(new Voyage(BatteryRunService.VoyageTitlePrefix + request.Title, request.Description)
+                {
+                    IsEvaluation = true,
+                    Status = VoyageStatusEnum.InProgress
+                }).ConfigureAwait(false);
+                VoyageIds.Add(voyage.Id);
+                Mission mission = await _Database.Missions.CreateAsync(new Mission(request.Title, request.Description)
+                {
+                    VoyageId = voyage.Id,
+                    VesselId = request.Vessel.Id,
+                    IsEvaluation = true,
+                    CaptainId = request.Captain.Id,
+                    Status = Block ? MissionStatusEnum.InProgress : MissionStatusEnum.Review
+                }).ConfigureAwait(false);
+                Started.TrySetResult(true);
+                if (Block) await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false);
+
+                string directory = BatteryPackFixtures.NewDirectory("dock");
+                Directories.Add(directory);
+                File.WriteAllText(Path.Combine(directory, "result.txt"), "all done\n");
+                return new BatteryDispatchResult { VoyageId = voyage.Id, Mission = mission, Workspace = new LocalBatteryWorkspace(directory) };
+            }
+        }
+
         /// <summary>Returns the persisted voyage at the native dispatch boundary.</summary>
         public class BatteryAdmiral : DispatchProxy
         {
@@ -308,6 +370,146 @@ namespace Armada.Test.Unit.Suites.Battery
                 }
             }).ConfigureAwait(false);
 
+            await RunTest("Run_CancelledWhileATaskIsInFlight_EndsInterruptedAndCancelsTheTaskVoyage", async () =>
+            {
+                string battery = BatteryPackFixtures.NewDirectory("battery");
+                string root = BatteryPackFixtures.NewDirectory("fixtures");
+                try
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        BatteryPackFixtures.WritePack(battery, "solo", SingleTaskManifest, new BatteryPackFixtures.PackFile("fixture/readme.txt", "fixture"));
+                        Captain captain = await testDb.Driver.Captains.CreateAsync(new Captain("battery-cancel-captain")).ConfigureAwait(false);
+                        VoyageDispatcher dispatcher = new VoyageDispatcher(testDb.Driver) { Block = true };
+                        BatteryRunService service = NewService(testDb, battery, root, dispatcher);
+                        List<string> cancelled = new List<string>();
+                        service.CancelVoyage = RecordCancellation(testDb, cancelled);
+
+                        BatteryRun queued = await service.StartAsync(new BatteryRunRequest { CaptainId = captain.Id, PackId = "solo", CreateFixtureVessel = true }, null).ConfigureAwait(false);
+                        await dispatcher.Started.Task.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+
+                        BatteryRun? stopped = await service.CancelAsync(queued.Id).ConfigureAwait(false);
+
+                        AssertNotNull(stopped, "the cancelled run is returned");
+                        AssertEqual(BatteryRunStatusEnum.Interrupted, stopped!.Status, "a cancelled run ends Interrupted");
+                        AssertEqual(BatteryRunService.CancelledReason, stopped.Error, "the run names the operator cancel");
+                        AssertNotNull(stopped.CompletedUtc, "the run has an end time");
+                        AssertEqual(1, stopped.Results.Count, "the task in flight is recorded and no later task starts");
+                        AssertEqual(BatteryTaskGradeEnum.CouldNotRun, stopped.Results[0].Grade, "the task in flight is not graded");
+                        AssertEqual("Passes", String.Join(",", dispatcher.Titles), "no later task is dispatched");
+                        AssertEqual(dispatcher.VoyageIds[0], String.Join(",", cancelled), "the voyage of the task in flight is cancelled");
+
+                        await AssertThrowsAsync<InvalidOperationException>(() => service.CancelAsync(queued.Id), "a run that is not running cannot be cancelled").ConfigureAwait(false);
+                        AssertNull(await service.CancelAsync("bat_missing").ConfigureAwait(false), "an unknown run is not found");
+                    }
+                }
+                finally
+                {
+                    Directory.Delete(battery, true);
+                    Directory.Delete(root, true);
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("Run_TaskHeldForReview_IsGradedAndItsVoyageIsReleased", async () =>
+            {
+                string battery = BatteryPackFixtures.NewDirectory("battery");
+                string root = BatteryPackFixtures.NewDirectory("fixtures");
+                VoyageDispatcher? dispatcher = null;
+                try
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        BatteryPackFixtures.WritePack(battery, "solo", SingleTaskManifest, new BatteryPackFixtures.PackFile("fixture/readme.txt", "fixture"));
+                        Captain captain = await testDb.Driver.Captains.CreateAsync(new Captain("battery-review-captain")).ConfigureAwait(false);
+                        dispatcher = new VoyageDispatcher(testDb.Driver);
+                        BatteryRunService service = NewService(testDb, battery, root, dispatcher);
+                        List<string> cancelled = new List<string>();
+                        service.CancelVoyage = RecordCancellation(testDb, cancelled);
+
+                        BatteryRun queued = await service.StartAsync(new BatteryRunRequest { CaptainId = captain.Id, PackId = "solo", CreateFixtureVessel = true }, null).ConfigureAwait(false);
+                        await service.WaitAsync(queued.Id).ConfigureAwait(false);
+
+                        BatteryRun stored = (await testDb.Driver.BatteryRuns.ReadAsync(queued.Id).ConfigureAwait(false))!;
+                        AssertEqual(BatteryRunStatusEnum.Completed, stored.Status, stored.Error);
+                        AssertEqual(BatteryTaskGradeEnum.Passed, stored.Results[0].Grade, "a mission held for review is graded: " + stored.Results[0].Reason);
+                        AssertEqual(String.Join(",", dispatcher.VoyageIds), String.Join(",", cancelled), "each graded task's open voyage is released");
+                    }
+                }
+                finally
+                {
+                    if (dispatcher != null) foreach (string directory in dispatcher.Directories) Directory.Delete(directory, true);
+                    Directory.Delete(battery, true);
+                    Directory.Delete(root, true);
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("Startup_CancelsOnlyTheOpenBatteryVoyagesAStoppedAdmiralLeft", async () =>
+            {
+                string battery = BatteryPackFixtures.NewDirectory("battery");
+                string root = BatteryPackFixtures.NewDirectory("fixtures");
+                try
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        Voyage open = await testDb.Driver.Voyages.CreateAsync(new Voyage("Battery: Open task") { IsEvaluation = true, Status = VoyageStatusEnum.InProgress }).ConfigureAwait(false);
+                        Voyage queuedOpen = await testDb.Driver.Voyages.CreateAsync(new Voyage("Battery: Queued task") { IsEvaluation = true, Status = VoyageStatusEnum.Open }).ConfigureAwait(false);
+                        await testDb.Driver.Voyages.CreateAsync(new Voyage("Battery: Finished task") { IsEvaluation = true, Status = VoyageStatusEnum.Complete }).ConfigureAwait(false);
+                        await testDb.Driver.Voyages.CreateAsync(new Voyage("Battery: Production lookalike") { IsEvaluation = false, Status = VoyageStatusEnum.InProgress }).ConfigureAwait(false);
+                        await testDb.Driver.Voyages.CreateAsync(new Voyage("Evaluation comparison") { IsEvaluation = true, Status = VoyageStatusEnum.InProgress }).ConfigureAwait(false);
+
+                        BatteryRunService service = NewService(testDb, battery, root, new FakeDispatcher());
+                        List<string> cancelled = new List<string>();
+                        service.CancelVoyage = RecordCancellation(testDb, cancelled);
+                        await service.RecoverInterruptedAsync().ConfigureAwait(false);
+
+                        cancelled.Sort(StringComparer.Ordinal);
+                        List<string> expected = new List<string> { open.Id, queuedOpen.Id };
+                        expected.Sort(StringComparer.Ordinal);
+                        AssertEqual(String.Join(",", expected), String.Join(",", cancelled),
+                            "only open evaluation voyages titled as battery work are cancelled");
+                    }
+                }
+                finally
+                {
+                    Directory.Delete(battery, true);
+                    Directory.Delete(root, true);
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("CancelRoute_MapsNotFoundConflictAndCancel_AndRefusesANonAdministrator", async () =>
+            {
+                string battery = BatteryPackFixtures.NewDirectory("battery");
+                string root = BatteryPackFixtures.NewDirectory("fixtures");
+                try
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        BatteryRunService service = NewService(testDb, battery, root, new FakeDispatcher());
+                        BatteryRun finished = await testDb.Driver.BatteryRuns.CreateAsync(new BatteryRun { CaptainId = "captain-a", PackId = "solo", Status = BatteryRunStatusEnum.Completed }).ConfigureAwait(false);
+                        BatteryRun stranded = await testDb.Driver.BatteryRuns.CreateAsync(new BatteryRun { CaptainId = "captain-b", PackId = "solo" }).ConfigureAwait(false);
+
+                        using (BatteryRouteHost host = BatteryRouteHost.Start(testDb, service))
+                        {
+                            AssertEqual(System.Net.HttpStatusCode.NotFound, (await host.PostAsync("/api/v1/battery/runs/bat_missing/cancel", true).ConfigureAwait(false)).StatusCode, "an unknown run is 404");
+                            AssertEqual(System.Net.HttpStatusCode.Conflict, (await host.PostAsync("/api/v1/battery/runs/" + finished.Id + "/cancel", true).ConfigureAwait(false)).StatusCode, "a finished run is 409");
+                            AssertEqual(System.Net.HttpStatusCode.Forbidden, (await host.PostAsync("/api/v1/battery/runs/" + stranded.Id + "/cancel", false).ConfigureAwait(false)).StatusCode, "a non-administrator is refused");
+                            AssertEqual(BatteryRunStatusEnum.Running, (await testDb.Driver.BatteryRuns.ReadAsync(stranded.Id).ConfigureAwait(false))!.Status, "a refused cancel changes nothing");
+
+                            System.Net.Http.HttpResponseMessage ok = await host.PostAsync("/api/v1/battery/runs/" + stranded.Id + "/cancel", true).ConfigureAwait(false);
+                            AssertEqual(System.Net.HttpStatusCode.OK, ok.StatusCode, await ok.Content.ReadAsStringAsync().ConfigureAwait(false));
+                            BatteryRun after = (await testDb.Driver.BatteryRuns.ReadAsync(stranded.Id).ConfigureAwait(false))!;
+                            AssertEqual(BatteryRunStatusEnum.Interrupted, after.Status, "a run no task runs is marked Interrupted at once");
+                            AssertEqual(BatteryRunService.CancelledReason, after.Error);
+                        }
+                    }
+                }
+                finally
+                {
+                    Directory.Delete(battery, true);
+                    Directory.Delete(root, true);
+                }
+            }).ConfigureAwait(false);
+
             await RunTest("McpTools_AnswerGlobalAdministratorsOnly_AndNoToolStartsARun", async () =>
             {
                 string battery = BatteryPackFixtures.NewDirectory("battery");
@@ -427,6 +629,83 @@ namespace Armada.Test.Unit.Suites.Battery
             using (McpCallerContext.Begin(caller))
             {
                 return await handlers[tool](JsonSerializer.SerializeToElement(arguments)).ConfigureAwait(false);
+            }
+        }
+
+        private static Func<Voyage, CancellationToken, Task> RecordCancellation(TestDatabase testDb, List<string> cancelled)
+        {
+            return async (voyage, token) =>
+            {
+                lock (cancelled) cancelled.Add(voyage.Id);
+                voyage.Status = VoyageStatusEnum.Cancelled;
+                await testDb.Driver.Voyages.UpdateAsync(voyage, token).ConfigureAwait(false);
+            };
+        }
+
+        /// <summary>
+        /// A loopback webserver with only the battery routes. A request with the administrator header is a global
+        /// administrator; any other request is an ordinary user.
+        /// </summary>
+        private sealed class BatteryRouteHost : IDisposable
+        {
+            private readonly WatsonWebserver.Webserver _Server;
+            private readonly CancellationTokenSource _Cancellation;
+            private readonly System.Net.Http.HttpClient _Client;
+
+            private BatteryRouteHost(WatsonWebserver.Webserver server, CancellationTokenSource cancellation, System.Net.Http.HttpClient client)
+            {
+                _Server = server;
+                _Cancellation = cancellation;
+                _Client = client;
+            }
+
+            public static BatteryRouteHost Start(TestDatabase testDb, BatteryRunService service)
+            {
+                int port;
+                using (System.Net.Sockets.TcpListener listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
+                {
+                    listener.Start();
+                    port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+                    listener.Stop();
+                }
+                WatsonWebserver.Core.WebserverSettings settings = new WatsonWebserver.Core.WebserverSettings();
+                settings.Hostname = "127.0.0.1";
+                settings.Port = port;
+                WatsonWebserver.Webserver server = new WatsonWebserver.Webserver(settings, async (WatsonWebserver.Core.HttpContextBase ctx) =>
+                {
+                    ctx.Response.StatusCode = 404;
+                    await ctx.Response.Send().ConfigureAwait(false);
+                });
+                Func<WatsonWebserver.Core.HttpContextBase, Task<AuthContext>> authenticate = ctx =>
+                {
+                    bool admin = String.Equals(ctx.Request.Headers.Get("X-Test-Admin"), "true", StringComparison.Ordinal);
+                    return Task.FromResult(AuthContext.Authenticated(Constants.DefaultTenantId, Constants.DefaultUserId, admin, admin, "Test"));
+                };
+                new Armada.Server.Routes.BatteryRoutes(service, testDb.Driver, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+                    .Register(server, authenticate, new AuthorizationService());
+                CancellationTokenSource cancellation = new CancellationTokenSource();
+                server.Start(cancellation.Token);
+                System.Net.Http.HttpClient client = new System.Net.Http.HttpClient { BaseAddress = new Uri("http://127.0.0.1:" + port + "/"), Timeout = TimeSpan.FromSeconds(30) };
+                return new BatteryRouteHost(server, cancellation, client);
+            }
+
+            public async Task<System.Net.Http.HttpResponseMessage> PostAsync(string path, bool admin)
+            {
+                using (System.Net.Http.HttpRequestMessage request = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, path.TrimStart('/')))
+                {
+                    if (admin) request.Headers.Add("X-Test-Admin", "true");
+                    return await _Client.SendAsync(request).ConfigureAwait(false);
+                }
+            }
+
+            public void Dispose()
+            {
+                _Client.Dispose();
+                _Cancellation.Cancel();
+                try { _Server.Stop(); }
+                catch (Exception exception) { Console.WriteLine("Battery route test server stop failed: " + exception.Message); }
+                _Server.Dispose();
+                _Cancellation.Dispose();
             }
         }
 
