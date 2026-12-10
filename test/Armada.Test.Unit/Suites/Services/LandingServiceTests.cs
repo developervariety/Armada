@@ -130,6 +130,135 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             }).ConfigureAwait(false);
 
+            await RunTest("InterruptedLandingResumer_SkipsParkedGeneratedCandidateReviewWaitsAndCancelledVoyages", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    DateTime oldUtc = DateTime.UtcNow.AddMinutes(-10);
+
+                    async Task<Mission> SeedLandingCandidateAsync(string suffix, string? failureReason, VoyageStatusEnum voyageStatus = VoyageStatusEnum.InProgress, bool withPendingJudge = false, bool judgeHeld = false)
+                    {
+                        Vessel vessel = new Vessel("wait-vessel-" + suffix, "https://github.com/test/resume.git");
+                        vessel.TenantId = Armada.Core.Constants.DefaultTenantId;
+                        vessel.UserId = Armada.Core.Constants.DefaultUserId;
+                        vessel.DefaultBranch = "main";
+                        vessel = await testDb.Driver.Vessels.CreateAsync(vessel).ConfigureAwait(false);
+
+                        Voyage voyage = new Voyage("wait-voyage-" + suffix);
+                        voyage.TenantId = Armada.Core.Constants.DefaultTenantId;
+                        voyage.UserId = Armada.Core.Constants.DefaultUserId;
+                        voyage.Status = voyageStatus;
+                        voyage = await testDb.Driver.Voyages.CreateAsync(voyage).ConfigureAwait(false);
+
+                        string? dependsOnId = null;
+                        if (withPendingJudge)
+                        {
+                            Mission judge = new Mission("judge-" + suffix, "review generated candidate");
+                            judge.TenantId = Armada.Core.Constants.DefaultTenantId;
+                            judge.UserId = Armada.Core.Constants.DefaultUserId;
+                            judge.VesselId = vessel.Id;
+                            judge.VoyageId = voyage.Id;
+                            judge.Persona = "Judge";
+                            judge.BranchName = "armada/judge/" + suffix;
+                            judge.CommitHash = new string('3', 40);
+                            judge.Status = MissionStatusEnum.WorkProduced;
+                            judge.HeldForOperatorReview = judgeHeld;
+                            judge.GeneratedArtifactReview = new GeneratedArtifactReviewBinding
+                            {
+                                TargetBaseCommit = new string('1', 40),
+                                SourceCommit = new string('2', 40),
+                                CandidateCommit = new string('3', 40),
+                                PreparationAttempt = 1,
+                                RequestedUtc = oldUtc,
+                                ApprovedUtc = null
+                            };
+                            judge = await testDb.Driver.Missions.CreateAsync(judge).ConfigureAwait(false);
+                            dependsOnId = judge.Id;
+                        }
+
+                        Mission terminal = new Mission("landing-" + suffix, "land");
+                        terminal.TenantId = Armada.Core.Constants.DefaultTenantId;
+                        terminal.UserId = Armada.Core.Constants.DefaultUserId;
+                        terminal.VesselId = vessel.Id;
+                        terminal.VoyageId = voyage.Id;
+                        terminal.Persona = "Worker";
+                        terminal.DependsOnMissionId = dependsOnId;
+                        terminal.BranchName = "armada/wait/" + suffix;
+                        terminal.CommitHash = new string('4', 40);
+                        terminal.Status = MissionStatusEnum.WorkProduced;
+                        terminal.HeldForOperatorReview = false;
+                        terminal.FailureReason = failureReason;
+                        terminal = await testDb.Driver.Missions.CreateAsync(terminal).ConfigureAwait(false);
+                        await StartThenCrashAsync(testDb, terminal).ConfigureAwait(false);
+                        return terminal;
+                    }
+
+                    Mission pendingReview = await SeedLandingCandidateAsync("pending", "generated_candidate_review_pending", withPendingJudge: true, judgeHeld: false).ConfigureAwait(false);
+                    Mission heldJudge = await SeedLandingCandidateAsync("held", "generated_candidate_operator_hold", withPendingJudge: true, judgeHeld: true).ConfigureAwait(false);
+                    Mission branchInUse = await SeedLandingCandidateAsync("branchuse", "generated_candidate_branch_in_use").ConfigureAwait(false);
+                    Mission targetDrift = await SeedLandingCandidateAsync("drift", "generated_candidate_target_drift").ConfigureAwait(false);
+                    Mission sourceChanged = await SeedLandingCandidateAsync("source", "generated_candidate_source_changed").ConfigureAwait(false);
+                    Mission cancelledVoyage = await SeedLandingCandidateAsync("cancelled", null, voyageStatus: VoyageStatusEnum.Cancelled).ConfigureAwait(false);
+
+                    // Pre-seed exhausted prior resume counts on a pending review and cancelled voyage so MarkExhaustedAsync
+                    // would trigger if HandleCandidateAsync didn't already guard them.
+                    foreach (Mission parked in new[] { pendingReview, cancelledVoyage })
+                    {
+                        ArmadaEvent priorResume = new ArmadaEvent(InterruptedLandingResumer.LandingResumedEventType, "prior resume");
+                        priorResume.EntityType = "mission";
+                        priorResume.EntityId = parked.Id;
+                        priorResume.MissionId = parked.Id;
+                        priorResume.VesselId = parked.VesselId;
+                        priorResume.VoyageId = parked.VoyageId;
+                        priorResume.TenantId = parked.TenantId;
+                        priorResume.UserId = parked.UserId;
+                        await testDb.Driver.Events.CreateAsync(priorResume).ConfigureAwait(false);
+                    }
+
+                    List<string> resumed = new List<string>();
+                    InterruptedLandingResumer resumer = CreateResumer(testDb, resumed);
+                    resumer.MaxResumes = 1;
+
+                    InterruptedLandingSweepResult first = await resumer.SweepAsync().ConfigureAwait(false);
+                    InterruptedLandingSweepResult second = await resumer.SweepAsync().ConfigureAwait(false);
+                    AssertEqual(0, first.Resumed + first.Exhausted);
+                    AssertEqual(0, second.Resumed + second.Exhausted);
+                    AssertEqual(0, resumed.Count, "parked candidate review waits and cancelled voyages must never be resumed");
+
+                    foreach (Mission candidate in new[] { pendingReview, heldJudge, branchInUse, targetDrift, sourceChanged, cancelledVoyage })
+                    {
+                        Mission stored = (await testDb.Driver.Missions.ReadAsync(candidate.Id).ConfigureAwait(false))!;
+                        AssertEqual(MissionStatusEnum.WorkProduced, stored.Status, "parked wait " + candidate.Id + " stays WorkProduced");
+                        AssertEqual(candidate.FailureReason, stored.FailureReason, "parked wait " + candidate.Id + " keeps its FailureReason");
+                    }
+
+                    AssertEqual(1, await CountMissionEventsAsync(testDb, pendingReview.Id, InterruptedLandingResumer.LandingResumedEventType));
+                    AssertEqual(0, await CountMissionEventsAsync(testDb, heldJudge.Id, InterruptedLandingResumer.LandingResumedEventType));
+                    AssertEqual(0, await CountMissionEventsAsync(testDb, branchInUse.Id, InterruptedLandingResumer.LandingResumedEventType));
+                    AssertEqual(0, await CountMissionEventsAsync(testDb, targetDrift.Id, InterruptedLandingResumer.LandingResumedEventType));
+                    AssertEqual(0, await CountMissionEventsAsync(testDb, sourceChanged.Id, InterruptedLandingResumer.LandingResumedEventType));
+                    AssertEqual(1, await CountMissionEventsAsync(testDb, cancelledVoyage.Id, InterruptedLandingResumer.LandingResumedEventType));
+
+                    // Positive control: once the candidate review binding on heldJudge is approved and held is cleared,
+                    // even with a stale generated_candidate_review_pending FailureReason, the landing resumes.
+                    Mission judgeRow = (await testDb.Driver.Missions.ReadAsync(heldJudge.DependsOnMissionId!).ConfigureAwait(false))!;
+                    judgeRow.HeldForOperatorReview = false;
+                    await testDb.Driver.Missions.UpdateAsync(judgeRow).ConfigureAwait(false);
+                    Mission refreshedJudge = (await testDb.Driver.Missions.ReadAsync(judgeRow.Id).ConfigureAwait(false))!;
+                    GeneratedArtifactReviewBinding approval = JsonSerializer.Deserialize<GeneratedArtifactReviewBinding>(JsonSerializer.Serialize(refreshedJudge.GeneratedArtifactReview!))!;
+                    approval.ApprovedUtc = DateTime.UtcNow;
+                    AssertTrue(await testDb.Driver.Missions.TryWriteGeneratedArtifactReviewAsync(refreshedJudge, approval, false).ConfigureAwait(false));
+
+                    Mission refreshedTerminal = (await testDb.Driver.Missions.ReadAsync(heldJudge.Id).ConfigureAwait(false))!;
+                    refreshedTerminal.FailureReason = "generated_candidate_review_pending";
+                    await testDb.Driver.Missions.UpdateAsync(refreshedTerminal).ConfigureAwait(false);
+
+                    InterruptedLandingSweepResult resolved = await resumer.SweepAsync().ConfigureAwait(false);
+                    AssertEqual(1, resolved.Resumed, "approved and unheld candidate resumes normally");
+                    AssertEqual(heldJudge.Id, resumed.Single());
+                }
+            }).ConfigureAwait(false);
+
             // The retry event belongs to the mission owner. Scoped operator reads filter by tenant and user,
             // so an event written without them is invisible to every non-admin reader of the mission.
             await RunTest("RetryLandingAsync_RecordsRetryEventInTheMissionOwnersScope", async () =>

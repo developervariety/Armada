@@ -120,7 +120,9 @@ namespace Armada.Core.Services
         {
             if (String.IsNullOrEmpty(clonePath)) throw new ArgumentNullException(nameof(clonePath));
             string resolvedHost = String.IsNullOrWhiteSpace(host) ? "admiral" : host!.Trim();
-            string clone = String.Equals(resolvedHost, "admiral", StringComparison.Ordinal) ? NormalizeKey(clonePath) : clonePath;
+            string clone = String.Equals(resolvedHost, "admiral", StringComparison.Ordinal)
+                ? ((OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()) ? NormalizeKey(clonePath).ToLowerInvariant() : NormalizeKey(clonePath))
+                : clonePath;
             return resolvedHost + "\n" + clone + "\n" + (targetBranch ?? String.Empty).Trim();
         }
 

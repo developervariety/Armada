@@ -31,10 +31,15 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertTrue(GitRefWriteClassifier.WritesSharedRefs(new[] { "push", "origin", "main" }), "push writes remote-tracking refs");
                 AssertTrue(GitRefWriteClassifier.WritesSharedRefs(new[] { "-c", "core.quotepath=false", "update-ref", "refs/heads/x", "abc" }), "global options are skipped");
                 AssertTrue(GitRefWriteClassifier.WritesSharedRefs(new[] { "worktree", "add", "/tmp/x" }), "worktree add registers a worktree");
+                AssertTrue(GitRefWriteClassifier.WritesSharedRefs(new[] { "worktree", "lock", "/tmp/x" }), "worktree lock mutates worktree metadata");
+                AssertTrue(GitRefWriteClassifier.WritesSharedRefs(new[] { "worktree", "unlock", "/tmp/x" }), "worktree unlock mutates worktree metadata");
                 AssertTrue(GitRefWriteClassifier.WritesSharedRefs(new[] { "branch", "-D", "feature" }), "branch deletion writes a shared ref");
                 AssertTrue(GitRefWriteClassifier.WritesSharedRefs(new[] { "checkout", "-b", "feature" }), "checkout -b creates a shared ref");
+                AssertTrue(GitRefWriteClassifier.WritesSharedRefs(new[] { "symbolic-ref", "HEAD", "refs/heads/main" }), "symbolic-ref with two positionals writes a ref");
+                AssertTrue(GitRefWriteClassifier.WritesSharedRefs(new[] { "symbolic-ref", "-d", "refs/heads/foo" }), "symbolic-ref -d deletes a ref");
                 AssertFalse(GitRefWriteClassifier.WritesSharedRefs(new[] { "branch", "--list" }), "branch --list only reads");
                 AssertFalse(GitRefWriteClassifier.WritesSharedRefs(new[] { "rev-parse", "HEAD" }), "rev-parse only reads");
+                AssertFalse(GitRefWriteClassifier.WritesSharedRefs(new[] { "symbolic-ref", "--short", "HEAD" }), "symbolic-ref read is unlocked");
                 AssertFalse(GitRefWriteClassifier.WritesSharedRefs(new[] { "commit", "-m", "x" }), "a commit moves only the dock's own branch");
                 AssertFalse(GitRefWriteClassifier.WritesSharedRefs(new[] { "worktree", "list" }), "worktree list only reads");
                 AssertFalse(GitRefWriteClassifier.WritesSharedRefs(Array.Empty<string>()), "no arguments run nothing");

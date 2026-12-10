@@ -287,6 +287,8 @@ namespace Armada.Core.Services
             // new work still has to pass its own completion handling, so it is not landed from here.
             if (!String.Equals(record.CommitHash, mission.CommitHash?.Trim(), StringComparison.OrdinalIgnoreCase)) return false;
             if (!String.Equals(record.BranchName, mission.BranchName?.Trim(), StringComparison.Ordinal)) return false;
+            if (await DirectLandingAdmission.IsCancelledAsync(_Database, mission, token).ConfigureAwait(false)) return false;
+            if (await IsWaitingOnGeneratedCandidateAsync(mission, token).ConfigureAwait(false)) return false;
 
             int resumes = await CountEventsAsync(mission.Id, LandingResumedEventType, token).ConfigureAwait(false);
             if (resumes >= _MaxResumes)
@@ -334,6 +336,8 @@ namespace Armada.Core.Services
                 if (current == null || current.Status != MissionStatusEnum.WorkProduced) return false;
                 if (IsLandingInProcess(current.Id) || LandingRetryRuns.IsRunning(current.Id)) return false;
                 if (await DirectLandingAdmission.IsCancelledAsync(_Database, current, token).ConfigureAwait(false)) return false;
+                if (current.HeldForOperatorReview) return false;
+                if (await IsWaitingOnGeneratedCandidateAsync(current, token).ConfigureAwait(false)) return false;
 
                 current.Status = MissionStatusEnum.LandingFailed;
                 current.FailureReason = reason;
@@ -367,6 +371,24 @@ namespace Armada.Core.Services
                 PageSize = 1
             }, token).ConfigureAwait(false);
             return (int)Math.Min(Int32.MaxValue, page.TotalRecords);
+        }
+
+        private async Task<bool> IsWaitingOnGeneratedCandidateAsync(Mission mission, CancellationToken token)
+        {
+            if (GeneratedArtifactReviewRule.IsTemporaryPreparationWait(mission.FailureReason)) return true;
+            if (String.Equals(mission.FailureReason, "generated_candidate_target_drift", StringComparison.Ordinal)) return true;
+            if (String.Equals(mission.FailureReason, "generated_candidate_source_changed", StringComparison.Ordinal)) return true;
+
+            Mission? candidateJudge = await GeneratedArtifactReviewResolver.ResolveJudgeAsync(_Database, mission, token).ConfigureAwait(false);
+            if (GeneratedArtifactReviewRule.IsAwaitingApproval(candidateJudge) || candidateJudge?.HeldForOperatorReview == true) return true;
+            if (candidateJudge == null
+                && (String.Equals(mission.FailureReason, "generated_candidate_review_pending", StringComparison.Ordinal)
+                    || String.Equals(mission.FailureReason, "generated_candidate_operator_hold", StringComparison.Ordinal)))
+            {
+                return true;
+            }
+
+            return false;
         }
 
         private async Task WriteEventAsync(Mission mission, string eventType, string message, CancellationToken token)

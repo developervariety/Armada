@@ -73,6 +73,12 @@ namespace Armada.Runtimes.Tools
                 return new UTF32Encoding(false, true, true);
             }
 
+            if (bytes.Length >= 4 && bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0xFE && bytes[3] == 0xFF)
+            {
+                preambleLength = 4;
+                return new UTF32Encoding(true, true, true);
+            }
+
             if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
             {
                 preambleLength = 2;

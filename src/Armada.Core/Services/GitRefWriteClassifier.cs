@@ -20,7 +20,7 @@ namespace Armada.Core.Services
 
         private static readonly HashSet<string> _WorktreeWrites = new HashSet<string>(StringComparer.Ordinal)
         {
-            "add", "remove", "prune", "move", "repair"
+            "add", "remove", "prune", "move", "repair", "lock", "unlock"
         };
 
         private static readonly HashSet<string> _RemoteWrites = new HashSet<string>(StringComparer.Ordinal)
@@ -72,6 +72,8 @@ namespace Armada.Core.Services
                 case "checkout":
                 case "switch":
                     return AnyOf(args, index + 1, _CheckoutCreateFlags);
+                case "symbolic-ref":
+                    return SymbolicRefWrites(args, index + 1);
                 default:
                     return false;
             }
@@ -119,6 +121,29 @@ namespace Armada.Core.Services
             }
 
             return positional;
+        }
+
+        private static bool SymbolicRefWrites(IReadOnlyList<string> args, int start)
+        {
+            int positional = 0;
+            for (int i = start; i < args.Count; i++)
+            {
+                string arg = args[i];
+                if (arg == "-d" || arg == "--delete") return true;
+                if (arg == "-m")
+                {
+                    i += 1;
+                    continue;
+                }
+                if (arg == "--")
+                {
+                    positional += Math.Max(0, args.Count - i - 1);
+                    break;
+                }
+                if (!arg.StartsWith("-", StringComparison.Ordinal)) positional += 1;
+            }
+
+            return positional >= 2;
         }
 
         private static bool AnyOf(IReadOnlyList<string> args, int start, HashSet<string> flags)
