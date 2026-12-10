@@ -425,19 +425,23 @@ if [ "$max_load_percent" -gt 0 ] && [ -r /proc/loadavg ]; then
   if ! [[ "$cores" =~ ^[1-9][0-9]*$ ]]; then cores=1; fi
   limit_hundredths=$(( max_load_percent * cores ))
   waited=0
+  load_admitted=0
   while :; do
-    load_hundredths=$(awk '{ printf "%d", $1 * 100 }' /proc/loadavg 2>/dev/null)
+    load_hundredths=$(LC_ALL=C awk 'NF >= 1 && $1 ~ /^[0-9]+(\.[0-9]+)?$/ { printf "%.0f", $1 * 100 }' /proc/loadavg 2>/dev/null)
     if ! [[ "$load_hundredths" =~ ^[0-9]+$ ]]; then
       echo "Load: cannot read /proc/loadavg; admission skipped"; break
     fi
-    if [ "$load_hundredths" -le "$limit_hundredths" ]; then break; fi
+    load_hundredths=$(( 10#$load_hundredths ))
+    if [ "$load_hundredths" -le "$limit_hundredths" ]; then load_admitted=1; break; fi
     if [ $(( waited % 300 )) -eq 0 ]; then
       echo "Load: $(( load_hundredths / 100 )).$(printf '%02d' $(( load_hundredths % 100 ))) on ${cores} cores, waiting for at most ${max_load_percent}% (${waited}s)"
     fi
     sleep 15
     waited=$(( waited + 15 ))
   done
-  echo "Load: $(( load_hundredths / 100 )).$(printf '%02d' $(( load_hundredths % 100 ))) on ${cores} cores (maximum ${max_load_percent}%)"
+  if [ "$load_admitted" = "1" ]; then
+    echo "Load: $(( load_hundredths / 100 )).$(printf '%02d' $(( load_hundredths % 100 ))) on ${cores} cores (maximum ${max_load_percent}%)"
+  fi
 fi
 
 if command -v flock >/dev/null 2>&1; then

@@ -120,6 +120,7 @@ namespace Armada.Core.Services
             string packId = request.PackId.Trim();
             BatteryPackInfo? pack = _Battery.ListPacks().FirstOrDefault(item => String.Equals(item.Id, packId, StringComparison.Ordinal));
             if (pack == null) throw new ArgumentException("Unknown battery pack '" + packId + "'.", nameof(request));
+            if (!pack.Valid) throw new ArgumentException("Battery pack '" + packId + "' is invalid: " + String.Join(" ", pack.Errors), nameof(request));
 
             FullEvaluation evaluation = new FullEvaluation
             {
@@ -261,6 +262,8 @@ namespace Armada.Core.Services
 
         private async Task ExecuteAsync(FullEvaluation evaluation, AuthContext auth, FullEvaluationRequest request)
         {
+            FullEvaluationStatusEnum finalStatus = evaluation.Status;
+            string? finalError = evaluation.Error;
             try
             {
                 for (int i = 0; i < evaluation.ProbesRequested; i++)
@@ -272,27 +275,33 @@ namespace Armada.Core.Services
 
                 if (evaluation.Probes.All(probe => !probe.Success))
                 {
-                    evaluation.BatterySkippedReason = "every probe failed, so the battery run was skipped";
+                    lock (_Lock) evaluation.BatterySkippedReason = "every probe failed, so the battery run was skipped";
                 }
                 else
                 {
                     await RunBatteryAsync(evaluation, auth, request).ConfigureAwait(false);
                 }
 
-                evaluation.Status = FullEvaluationStatusEnum.Completed;
+                finalStatus = FullEvaluationStatusEnum.Completed;
             }
             catch (Exception ex)
             {
                 _Logging.Warn(_Header + "evaluation " + evaluation.Id + " stopped: " + ex.Message);
-                evaluation.Status = FullEvaluationStatusEnum.Failed;
-                evaluation.Error = ex.Message;
+                finalStatus = FullEvaluationStatusEnum.Failed;
+                finalError = ex.Message;
             }
             finally
             {
-                evaluation.CompletedUtc = _Clock();
-                FullEvaluationVerdictEnum verdict = Decide(evaluation);
-                evaluation.Verdict = verdict;
-                evaluation.Narrative = BuildNarrative(evaluation, verdict);
+                DateTime completedUtc = _Clock();
+                lock (_Lock)
+                {
+                    evaluation.Status = finalStatus;
+                    evaluation.Error = finalError;
+                    evaluation.CompletedUtc = completedUtc;
+                    FullEvaluationVerdictEnum verdict = Decide(evaluation);
+                    evaluation.Verdict = verdict;
+                    evaluation.Narrative = BuildNarrative(evaluation, verdict);
+                }
                 try
                 {
                     await RecordAsync(evaluation, CancellationToken.None).ConfigureAwait(false);

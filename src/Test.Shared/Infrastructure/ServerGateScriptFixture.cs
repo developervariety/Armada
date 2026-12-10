@@ -59,6 +59,82 @@ namespace Test.Shared.Infrastructure
                 }
                 finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
             }
+
+            await VerifyRemoteLoadAdmissionAsync(repositoryRoot).ConfigureAwait(false);
+        }
+
+        private static async Task VerifyRemoteLoadAdmissionAsync(string repositoryRoot)
+        {
+            string gateText = File.ReadAllText(Path.Combine(repositoryRoot, "scripts", "linux", "server-gate.sh"));
+            int start = gateText.IndexOf("max_load_percent=$(( 10#$max_load_percent ))", StringComparison.Ordinal);
+            int end = gateText.IndexOf("\nif command -v flock", start, StringComparison.Ordinal);
+            AssertTrue(start >= 0 && end > start, "server-gate.sh must contain the load admission block");
+            string loadBlock = gateText.Substring(start, end - start);
+            AssertTrue(loadBlock.Contains("LC_ALL=C awk", StringComparison.Ordinal), "load parser must force LC_ALL=C");
+            AssertTrue(loadBlock.Contains("%.0f", StringComparison.Ordinal), "load parser must round rather than truncate");
+
+            string root = Path.Combine(Path.GetTempPath(), "gate-load-block-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                string bin = Path.Combine(root, "bin");
+                Directory.CreateDirectory(bin);
+                WriteExecutable(bin, "nproc", "#!/bin/bash\necho 4");
+                string harnessPath = Path.Combine(root, "run-load-block.sh");
+                string fakeLoadavg = Path.Combine(root, "fake_loadavg");
+                string rewrittenBlock = loadBlock
+                    .Replace("-r /proc/loadavg", "-r \"$FAKE_LOADAVG\"", StringComparison.Ordinal)
+                    .Replace("/proc/loadavg", "\"$FAKE_LOADAVG\"", StringComparison.Ordinal);
+                File.WriteAllText(harnessPath, "#!/bin/bash\nset -euo pipefail\nmax_load_percent=\"$1\"\n" + rewrittenBlock + "\n");
+
+                // Scenario 1: 1.15 on 4 cores vs 50% (limit 2.00) must round to 1.15 (not truncate to 1.14) and admit.
+                File.WriteAllText(fakeLoadavg, "1.15 0.50 0.25 1/100 1\n");
+                ScriptResult rounded = await RunBashScriptAsync(harnessPath, bin, fakeLoadavg, "50").ConfigureAwait(false);
+                AssertEqual(0, rounded.ExitCode, "rounded load must exit 0:\n" + rounded.Text);
+                AssertTrue(rounded.Text.Contains("Load: 1.15 on 4 cores (maximum 50%)", StringComparison.Ordinal), "1.15 must round to 1.15:\n" + rounded.Text);
+
+                // Scenario 2: 2.30 on 4 cores vs 100% must round to 2.30 (not truncate to 2.29).
+                File.WriteAllText(fakeLoadavg, "2.30 0.50 0.25 1/100 1\n");
+                ScriptResult roundedTwo = await RunBashScriptAsync(harnessPath, bin, fakeLoadavg, "100").ConfigureAwait(false);
+                AssertEqual(0, roundedTwo.ExitCode, "2.30 load must exit 0:\n" + roundedTwo.Text);
+                AssertTrue(roundedTwo.Text.Contains("Load: 2.30 on 4 cores (maximum 100%)", StringComparison.Ordinal), "2.30 must round to 2.30:\n" + roundedTwo.Text);
+
+                // Scenario 3: unreadable/invalid loadavg skips admission cleanly under set -euo pipefail without printing 0.00.
+                foreach (string badContent in new[] { "invalid data\n", "" })
+                {
+                    File.WriteAllText(fakeLoadavg, badContent);
+                    ScriptResult skipped = await RunBashScriptAsync(harnessPath, bin, fakeLoadavg, "50").ConfigureAwait(false);
+                    AssertEqual(0, skipped.ExitCode, "invalid loadavg must skip without failing under pipefail:\n" + skipped.Text);
+                    AssertTrue(skipped.Text.Contains("admission skipped", StringComparison.Ordinal), "skip notice must print:\n" + skipped.Text);
+                    AssertFalse(skipped.Text.Contains("Load: 0.00", StringComparison.Ordinal), "skip must not print bogus Load: 0.00:\n" + skipped.Text);
+                }
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        }
+
+        private static async Task<ScriptResult> RunBashScriptAsync(string scriptPath, string binDir, string fakeLoadavg, string maxLoadPercent)
+        {
+            ProcessStartInfo start = new ProcessStartInfo("/bin/bash")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            start.ArgumentList.Add(scriptPath);
+            start.ArgumentList.Add(maxLoadPercent);
+            start.Environment["PATH"] = binDir + ":/usr/bin:/bin";
+            start.Environment["FAKE_LOADAVG"] = fakeLoadavg;
+            using (Process process = Process.Start(start) ?? throw new InvalidOperationException("load script did not start"))
+            {
+                Task<string> output = process.StandardOutput.ReadToEndAsync();
+                Task<string> errors = process.StandardError.ReadToEndAsync();
+                await process.WaitForExitAsync().ConfigureAwait(false);
+                return new ScriptResult
+                {
+                    ExitCode = process.ExitCode,
+                    Text = await output.ConfigureAwait(false) + await errors.ConfigureAwait(false)
+                };
+            }
         }
 
         private static async Task<ScriptResult> RunStubbedGateAsync(string repositoryRoot, string root, string[] arguments)

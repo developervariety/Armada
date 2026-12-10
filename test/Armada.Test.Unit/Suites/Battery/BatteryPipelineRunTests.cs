@@ -5,6 +5,7 @@ namespace Armada.Test.Unit.Suites.Battery
     using System.IO;
     using System.Linq;
     using System.Reflection;
+    using System.Text.Json;
     using System.Threading;
     using System.Threading.Tasks;
     using SyslogLogging;
@@ -294,6 +295,108 @@ namespace Armada.Test.Unit.Suites.Battery
                 AssertTrue(BatteryRunService.StaffedCaptainId(null, "Worker") == null, "no staffing, no captain");
                 return Task.CompletedTask;
             }).ConfigureAwait(false);
+
+            await RunTest("Dispatcher_PipelineRun_CompletesPromptlyWithSkippedNonWorkerStages", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    DateTime startUtc = DateTime.UtcNow.AddSeconds(-30);
+                    Voyage voyage = await testDb.Driver.Voyages.CreateAsync(new Voyage("battery", "test")).ConfigureAwait(false);
+                    Captain architect = await testDb.Driver.Captains.CreateAsync(new Captain("pipeline-architect")).ConfigureAwait(false);
+                    Captain worker = await testDb.Driver.Captains.CreateAsync(new Captain("pipeline-worker")).ConfigureAwait(false);
+                    Captain judge = await testDb.Driver.Captains.CreateAsync(new Captain("pipeline-judge")).ConfigureAwait(false);
+
+                    Mission architectStage = await testDb.Driver.Missions.CreateAsync(new Mission("battery", "test")
+                    {
+                        VoyageId = voyage.Id, CaptainId = architect.Id, Persona = "Architect", StageOrder = 1, IsEvaluation = true,
+                        Status = MissionStatusEnum.Complete, CreatedUtc = startUtc, StartedUtc = startUtc
+                    }).ConfigureAwait(false);
+                    Mission workerStage = await testDb.Driver.Missions.CreateAsync(new Mission("battery", "test")
+                    {
+                        VoyageId = voyage.Id, CaptainId = worker.Id, Persona = "Worker", StageOrder = 2, IsEvaluation = true,
+                        Status = MissionStatusEnum.Complete, CommitHash = new string('c', 40), CreatedUtc = startUtc.AddSeconds(1), StartedUtc = startUtc.AddSeconds(1)
+                    }).ConfigureAwait(false);
+                    Mission judgeStage = await testDb.Driver.Missions.CreateAsync(new Mission("battery", "test")
+                    {
+                        VoyageId = voyage.Id, CaptainId = judge.Id, Persona = "Judge", StageOrder = 3, IsEvaluation = true,
+                        Status = MissionStatusEnum.Complete, CreatedUtc = startUtc.AddSeconds(2), StartedUtc = startUtc.AddSeconds(2)
+                    }).ConfigureAwait(false);
+
+                    await RecordStageCompletionEventsAsync(testDb, architectStage, DefinitionOfDoneEvaluationOutcomeEnum.Skipped, startUtc).ConfigureAwait(false);
+                    await RecordStageCompletionEventsAsync(testDb, workerStage, DefinitionOfDoneEvaluationOutcomeEnum.Passed, startUtc.AddSeconds(1)).ConfigureAwait(false);
+                    await RecordStageCompletionEventsAsync(testDb, judgeStage, DefinitionOfDoneEvaluationOutcomeEnum.NotVerifiable, startUtc.AddSeconds(2)).ConfigureAwait(false);
+
+                    IAdmiralService admiral = DispatchProxy.Create<IAdmiralService, RecordingAdmiral>();
+                    ((RecordingAdmiral)(object)admiral).Voyage = voyage;
+                    BatteryTaskDispatcher dispatcher = new BatteryTaskDispatcher(admiral, testDb.Driver, new LoggingModule(),
+                        (_, _) => Task.CompletedTask, TimeSpan.FromMilliseconds(5));
+                    BatteryDispatchRequest request = new BatteryDispatchRequest(new Vessel("battery", "/tmp/fixture"), worker, "task", "prompt", 5000)
+                    {
+                        Pipeline = "ArchWorkerJudge",
+                        CaptainOverrides = new List<CaptainAssignmentOverride>
+                        {
+                            new CaptainAssignmentOverride("Architect", architect.Id, null),
+                            new CaptainAssignmentOverride("Worker", worker.Id, null),
+                            new CaptainAssignmentOverride("Judge", judge.Id, null)
+                        }
+                    };
+
+                    BatteryDispatchResult result = await dispatcher.RunAsync(request).ConfigureAwait(false);
+
+                    AssertFalse(result.TimedOut, "passing multi-stage pipeline with Skipped/NotVerifiable non-Worker stages must not time out");
+                    AssertTrue(result.FailureReason == null, "unexpected failure reason: " + result.FailureReason);
+                    AssertEqual(workerStage.Id, result.Mission!.Id, "latest stage with a commit is graded");
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("Dispatcher_PipelineRun_StopsPromptlyWhenFailedStageFollowsCompletedNonWorkerStage", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    DateTime startUtc = DateTime.UtcNow.AddSeconds(-30);
+                    Voyage voyage = await testDb.Driver.Voyages.CreateAsync(new Voyage("battery", "test")).ConfigureAwait(false);
+                    Captain architect = await testDb.Driver.Captains.CreateAsync(new Captain("pipeline-architect-stop")).ConfigureAwait(false);
+                    Captain worker = await testDb.Driver.Captains.CreateAsync(new Captain("pipeline-worker-stop")).ConfigureAwait(false);
+                    Captain judge = await testDb.Driver.Captains.CreateAsync(new Captain("pipeline-judge-stop")).ConfigureAwait(false);
+
+                    Mission architectStage = await testDb.Driver.Missions.CreateAsync(new Mission("battery", "test")
+                    {
+                        VoyageId = voyage.Id, CaptainId = architect.Id, Persona = "Architect", StageOrder = 1, IsEvaluation = true,
+                        Status = MissionStatusEnum.Complete, CreatedUtc = startUtc, StartedUtc = startUtc
+                    }).ConfigureAwait(false);
+                    Mission workerStage = await testDb.Driver.Missions.CreateAsync(new Mission("battery", "test")
+                    {
+                        VoyageId = voyage.Id, CaptainId = worker.Id, Persona = "Worker", StageOrder = 2, IsEvaluation = true,
+                        Status = MissionStatusEnum.Failed, FailureReason = "compile failed", CreatedUtc = startUtc.AddSeconds(1), StartedUtc = startUtc.AddSeconds(1)
+                    }).ConfigureAwait(false);
+                    await testDb.Driver.Missions.CreateAsync(new Mission("battery", "test")
+                    {
+                        VoyageId = voyage.Id, Persona = "Judge", StageOrder = 3, IsEvaluation = true, Status = MissionStatusEnum.Pending
+                    }).ConfigureAwait(false);
+
+                    await RecordStageCompletionEventsAsync(testDb, architectStage, DefinitionOfDoneEvaluationOutcomeEnum.Skipped, startUtc).ConfigureAwait(false);
+
+                    IAdmiralService admiral = DispatchProxy.Create<IAdmiralService, RecordingAdmiral>();
+                    ((RecordingAdmiral)(object)admiral).Voyage = voyage;
+                    BatteryTaskDispatcher dispatcher = new BatteryTaskDispatcher(admiral, testDb.Driver, new LoggingModule(),
+                        (_, _) => Task.CompletedTask, TimeSpan.FromMilliseconds(5));
+                    BatteryDispatchRequest request = new BatteryDispatchRequest(new Vessel("battery", "/tmp/fixture"), worker, "task", "prompt", 5000)
+                    {
+                        Pipeline = "ArchWorkerJudge",
+                        CaptainOverrides = new List<CaptainAssignmentOverride>
+                        {
+                            new CaptainAssignmentOverride("Architect", architect.Id, null),
+                            new CaptainAssignmentOverride("Worker", worker.Id, null),
+                            new CaptainAssignmentOverride("Judge", judge.Id, null)
+                        }
+                    };
+
+                    BatteryDispatchResult result = await dispatcher.RunAsync(request).ConfigureAwait(false);
+
+                    AssertFalse(result.TimedOut, "StoppedByFailedStage with earlier Skipped non-Worker stage must not time out");
+                    AssertEqual(workerStage.Id, result.Mission!.Id, "failed stage is graded");
+                }
+            }).ConfigureAwait(false);
         }
 
         #endregion
@@ -323,6 +426,38 @@ namespace Armada.Test.Unit.Suites.Battery
             foreach (string directory in dispatcher.Directories) Directory.Delete(directory, true);
             Directory.Delete(battery, true);
             Directory.Delete(root, true);
+        }
+
+        private static async Task RecordStageCompletionEventsAsync(
+            TestDatabase testDb,
+            Mission mission,
+            DefinitionOfDoneEvaluationOutcomeEnum outcome,
+            DateTime gateStartUtc)
+        {
+            DefinitionOfDoneEvaluationRecord gate = new DefinitionOfDoneEvaluationRecord
+            {
+                Outcome = outcome,
+                CaptainId = mission.CaptainId,
+                DockId = mission.DockId,
+                CommitHash = mission.CommitHash,
+                RecoveryAttempts = mission.RecoveryAttempts,
+                StartedUtc = gateStartUtc.AddSeconds(1),
+                CompletedUtc = gateStartUtc.AddSeconds(2)
+            };
+            await testDb.Driver.Events.CreateAsync(new ArmadaEvent(DefinitionOfDoneEvaluationRecord.EventType, "Gate finished")
+            {
+                MissionId = mission.Id,
+                TenantId = mission.TenantId,
+                UserId = mission.UserId,
+                Payload = JsonSerializer.Serialize(gate)
+            }).ConfigureAwait(false);
+            await testDb.Driver.Events.CreateAsync(new ArmadaEvent("mission.work_produced", "Work produced")
+            {
+                MissionId = mission.Id,
+                TenantId = mission.TenantId,
+                UserId = mission.UserId,
+                CreatedUtc = gate.CompletedUtc.AddSeconds(1)
+            }).ConfigureAwait(false);
         }
 
         #endregion

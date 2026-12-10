@@ -27,11 +27,14 @@ namespace Armada.Server
 
         private async Task MarkReportedTargetAsync(FleetActionRun run, string targetId, FleetActionTargetStatusEnum status, string reason, Voyage voyage, CancellationToken token)
         {
-            string? report = await ReadReportAsync(voyage, token).ConfigureAwait(false);
-            int? findings = FleetActionBuiltInCatalog.ParseFindings(report);
-            string detail = report == null
-                ? reason + " The report-only target left no report."
-                : findings == null ? reason + " The report states no findings count." : reason + " The report counts " + findings.Value + " finding(s).";
+            bool succeeded = status is FleetActionTargetStatusEnum.Completed or FleetActionTargetStatusEnum.WorkProduced or FleetActionTargetStatusEnum.Delivered;
+            string? report = succeeded ? await ReadReportAsync(voyage, token).ConfigureAwait(false) : null;
+            int? findings = report == null ? null : FleetActionBuiltInCatalog.ParseFindings(report);
+            string detail = !succeeded
+                ? reason
+                : report == null
+                    ? reason + " The report-only target left no report."
+                    : findings == null ? reason + " The report states no findings count." : reason + " The report counts " + findings.Value + " finding(s).";
             FleetActionRun? current = await _Database.FleetActionRuns.ReadAsync(run.TenantId, run.UserId, run.Id, token).ConfigureAwait(false);
             while (current != null)
             {

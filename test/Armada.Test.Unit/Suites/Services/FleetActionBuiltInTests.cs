@@ -198,6 +198,90 @@ namespace Armada.Test.Unit.Suites.Services
                         new FleetActionRunRequest { RequestId = "plain", VesselIds = vessels, ReportOnly = true }), "a changed report mode under the same request ID conflicts").ConfigureAwait(false);
                 }
             }).ConfigureAwait(false);
+
+            await RunTest("FailedReportOnlyTarget_DoesNotMarkFindingsOrEnterFollowUp", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    Fixture fixture = await CreateFixtureAsync(testDb.Driver).ConfigureAwait(false);
+                    FleetAction audit = await fixture.Service.InstallBuiltInAsync(fixture.Owner, "dependency-audit").ConfigureAwait(false);
+                    FleetAction fix = await fixture.Service.InstallBuiltInAsync(fixture.Owner, "fix-findings").ConfigureAwait(false);
+                    Vessel first = await CreateVesselAsync(fixture, "FailedFirst").ConfigureAwait(false);
+                    Vessel second = await CreateVesselAsync(fixture, "PassedSecond").ConfigureAwait(false);
+
+                    FleetActionRun run = await fixture.Service.StartRunAsync(fixture.Owner, audit.Id, new FleetActionRunRequest
+                    {
+                        RequestId = "request-failed-audit",
+                        VesselIds = new List<string> { first.Id, second.Id }
+                    }).ConfigureAwait(false);
+
+                    FleetActionRun current = (await fixture.Service.GetRunAsync(fixture.Owner, run.Id).ConfigureAwait(false))!;
+                    FleetActionRunState claimed = new FleetActionRunState { Status = FleetActionRunStatusEnum.Running, StartedUtc = DateTime.UtcNow };
+                    foreach (FleetActionRunTargetState existing in current.State.TargetStates)
+                    {
+                        claimed.TargetStates.Add(new FleetActionRunTargetState
+                        {
+                            TargetId = existing.TargetId,
+                            Status = FleetActionTargetStatusEnum.Dispatching,
+                            DispatchStartedUtc = DateTime.UtcNow
+                        });
+                    }
+                    current = await fixture.Database.FleetActionRuns.TryCompareExchangeStateAsync(
+                        current.TenantId, current.UserId, current.Id, current.Revision, claimed).ConfigureAwait(false)
+                        ?? throw new InvalidOperationException("The test could not claim its targets.");
+
+                    FleetActionRunState state = new FleetActionRunState { Status = FleetActionRunStatusEnum.Running, StartedUtc = DateTime.UtcNow };
+                    foreach (FleetActionRunTarget target in run.Snapshot.Targets)
+                    {
+                        bool isFailedTarget = target.VesselId == first.Id;
+                        Voyage targetVoyage = await fixture.Database.Voyages.CreateAsync(new Voyage("Target " + target.VesselNameSnapshot)
+                        {
+                            TenantId = fixture.Owner.TenantId,
+                            UserId = fixture.User.Id,
+                            Status = isFailedTarget ? VoyageStatusEnum.Failed : VoyageStatusEnum.Complete
+                        }).ConfigureAwait(false);
+                        await fixture.Database.Missions.CreateAsync(new Mission
+                        {
+                            TenantId = fixture.Owner.TenantId,
+                            UserId = fixture.User.Id,
+                            VesselId = target.VesselId,
+                            VoyageId = targetVoyage.Id,
+                            Title = "Report",
+                            Status = isFailedTarget ? MissionStatusEnum.Failed : MissionStatusEnum.Complete,
+                            AgentOutput = isFailedTarget ? "Partial failure.\nFINDINGS: 2" : "Passed finding.\nFINDINGS: 1"
+                        }).ConfigureAwait(false);
+                        state.TargetStates.Add(new FleetActionRunTargetState
+                        {
+                            TargetId = target.TargetId,
+                            Status = FleetActionTargetStatusEnum.Running,
+                            VoyageId = targetVoyage.Id,
+                            DispatchStartedUtc = DateTime.UtcNow,
+                            StartedUtc = DateTime.UtcNow
+                        });
+                    }
+
+                    await fixture.Database.FleetActionRuns.TryCompareExchangeStateAsync(
+                        current.TenantId, current.UserId, current.Id, current.Revision, state).ConfigureAwait(false);
+                    await CreateRunner(fixture).TickAsync().ConfigureAwait(false);
+
+                    FleetActionRun reconciled = (await fixture.Service.GetRunAsync(fixture.Owner, run.Id).ConfigureAwait(false))!;
+                    FleetActionRunTargetState failedState = StateFor(reconciled, first.Id);
+                    FleetActionRunTargetState passedState = StateFor(reconciled, second.Id);
+                    AssertEqual(FleetActionTargetStatusEnum.Failed, failedState.Status);
+                    AssertNull(failedState.FindingsCount, "Failed target must not record findings.");
+                    AssertNull(failedState.HasFindings, "Failed target must not set HasFindings.");
+                    AssertEqual(1, passedState.FindingsCount);
+                    AssertTrue(passedState.HasFindings == true);
+
+                    FleetActionRun followUp = await fixture.Service.StartFollowUpAsync(fixture.Owner, run.Id, new FleetActionFollowUpRequest
+                    {
+                        RequestId = "request-followup-after-partial-fail",
+                        ActionId = fix.Id
+                    }).ConfigureAwait(false);
+                    AssertEqual(1, followUp.Snapshot.Targets.Count, "Follow-up includes only the succeeded target with findings.");
+                    AssertEqual(second.Id, followUp.Snapshot.Targets[0].VesselId);
+                }
+            }).ConfigureAwait(false);
         }
 
         #endregion

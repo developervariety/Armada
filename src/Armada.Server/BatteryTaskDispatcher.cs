@@ -250,11 +250,39 @@ namespace Armada.Server
                 _Logging.Warn(_Header + "cannot verify completion gate for " + mission.Id + ": " + ex.Message);
                 return false;
             }
-            if (gate == null || gate.Outcome != DefinitionOfDoneEvaluationOutcomeEnum.Passed
+            if (gate == null) return false;
+
+            bool isWorkerStage = String.IsNullOrWhiteSpace(mission.Persona)
+                || PersonaCatalog.Matches(mission.Persona, PersonaCatalog.Worker);
+            bool validOutcome = isWorkerStage
+                ? gate.Outcome == DefinitionOfDoneEvaluationOutcomeEnum.Passed
+                : gate.Outcome == DefinitionOfDoneEvaluationOutcomeEnum.Passed
+                    || gate.Outcome == DefinitionOfDoneEvaluationOutcomeEnum.Skipped
+                    || gate.Outcome == DefinitionOfDoneEvaluationOutcomeEnum.NotVerifiable;
+            if (!validOutcome
                 || gate.StartedUtc < (mission.StartedUtc ?? mission.CreatedUtc)
-                || gate.RecoveryAttempts != mission.RecoveryAttempts || gate.CaptainId != mission.CaptainId
-                || gate.DockId != mission.DockId || String.IsNullOrWhiteSpace(mission.CommitHash)
-                || !String.Equals(gate.CommitHash, mission.CommitHash, StringComparison.OrdinalIgnoreCase)) return false;
+                || gate.RecoveryAttempts != mission.RecoveryAttempts
+                || gate.CaptainId != mission.CaptainId
+                || gate.DockId != mission.DockId)
+            {
+                return false;
+            }
+
+            if (isWorkerStage)
+            {
+                if (String.IsNullOrWhiteSpace(mission.CommitHash)
+                    || !String.Equals(gate.CommitHash, mission.CommitHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+            else if (!String.IsNullOrWhiteSpace(mission.CommitHash)
+                && !String.IsNullOrWhiteSpace(gate.CommitHash)
+                && !String.Equals(gate.CommitHash, mission.CommitHash, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
             EnumerationResult<ArmadaEvent> outcomes = await _Database.Events.EnumerateAsync(new EnumerationQuery
             { MissionId = mission.Id, EventType = "mission.work_produced", PageSize = 1 }, token).ConfigureAwait(false);
             return outcomes.Objects.Any(item => SameOwner(item, mission) && item.CreatedUtc >= gate.CompletedUtc);

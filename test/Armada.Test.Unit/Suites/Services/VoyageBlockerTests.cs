@@ -161,6 +161,29 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertEqual(VoyageBlockerReasonEnum.WaitingForCapacity, report.Blockers[0].Reason);
                     AssertEqual(_Now, report.GeneratedUtc);
                     AssertTrue(await service.GetAsync(admin, "vyg_missing").ConfigureAwait(false) == null, "an unknown voyage has no report");
+
+                    // Cross-voyage completed dependency must not mask the real blocker (dispatch hold / waiting for capacity).
+                    Mission externalComplete = await testDb.Driver.Missions.CreateAsync(
+                        new Mission("external done", "d") { TenantId = Armada.Core.Constants.DefaultTenantId, Status = MissionStatusEnum.Complete }).ConfigureAwait(false);
+                    Voyage dependentVoyage = await testDb.Driver.Voyages.CreateAsync(new Voyage("v2", "d")
+                    {
+                        TenantId = Armada.Core.Constants.DefaultTenantId,
+                        Status = VoyageStatusEnum.Open
+                    }).ConfigureAwait(false);
+                    await testDb.Driver.Missions.CreateAsync(new Mission("pending child", "d")
+                    {
+                        TenantId = Armada.Core.Constants.DefaultTenantId,
+                        VoyageId = dependentVoyage.Id,
+                        DependsOnMissionId = externalComplete.Id,
+                        Status = MissionStatusEnum.Pending,
+                        AssignmentState = MissionAssignmentStateEnum.WaitingForIdleCaptain
+                    }).ConfigureAwait(false);
+
+                    VoyageBlockerReport? unmasked = await service.GetAsync(admin, dependentVoyage.Id).ConfigureAwait(false);
+                    AssertNotNull(unmasked);
+                    AssertEqual(1, unmasked!.Blockers.Count);
+                    AssertEqual(VoyageBlockerReasonEnum.WaitingForCapacity, unmasked.Blockers[0].Reason,
+                        "Completed cross-voyage dependency must not hide the real blocker.");
                 }
             }).ConfigureAwait(false);
         }

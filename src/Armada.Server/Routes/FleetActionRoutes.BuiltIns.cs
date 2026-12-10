@@ -2,11 +2,11 @@ namespace Armada.Server.Routes
 {
     using System;
     using System.Threading.Tasks;
-    using Armada.Core.Models;
-    using Armada.Core.Services.Interfaces;
     using WatsonWebserver;
     using WatsonWebserver.Core;
     using WatsonWebserver.Core.OpenApi;
+    using Armada.Core.Models;
+    using Armada.Core.Services.Interfaces;
 
     public sealed partial class FleetActionRoutes
     {

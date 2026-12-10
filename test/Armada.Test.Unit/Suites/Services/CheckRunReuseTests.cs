@@ -5,12 +5,12 @@ namespace Armada.Test.Unit.Suites.Services
     using System.IO;
     using System.Linq;
     using System.Threading.Tasks;
+    using SyslogLogging;
     using Armada.Core.Enums;
     using Armada.Core.Models;
     using Armada.Core.Services;
     using Armada.Test.Common;
     using Armada.Test.Unit.TestHelpers;
-    using SyslogLogging;
 
     /// <summary>
     /// Reuse of a full native Check pass under its reuse key: the key matches only on an identical tree, workflow

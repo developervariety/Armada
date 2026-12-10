@@ -57,10 +57,11 @@ namespace Armada.Core.Services
             if (voyage == null) return null;
 
             List<Mission> missions = await _Database.Missions.EnumerateByVoyageAsync(voyage.Id, token).ConfigureAwait(false);
+            Dictionary<string, Mission> externalDependencies = await ReadExternalDependenciesAsync(auth, missions, token).ConfigureAwait(false);
             DispatchHoldSnapshot? dispatchHold = await _Database.DispatchHolds.ReadAsync(token).ConfigureAwait(false);
             List<DispatchHoldSnapshot> vesselHolds = await _Database.DispatchHolds.ReadVesselsAsync(token).ConfigureAwait(false);
             List<CheckRun> checks = await ReadChecksAsync(voyage, missions, token).ConfigureAwait(false);
-            return Explain(voyage, missions, checks, dispatchHold, vesselHolds, auth.IsAdmin, _Clock());
+            return Explain(voyage, missions, checks, dispatchHold, vesselHolds, auth.IsAdmin, _Clock(), externalDependencies);
         }
 
         /// <summary>
@@ -82,6 +83,31 @@ namespace Armada.Core.Services
             List<DispatchHoldSnapshot> vesselHolds,
             bool showHoldReasons,
             DateTime generatedUtc)
+        {
+            return Explain(voyage, missions, checks, dispatchHold, vesselHolds, showHoldReasons, generatedUtc, null);
+        }
+
+        /// <summary>
+        /// Explain a voyage from records already read, including dependencies outside this voyage when known.
+        /// </summary>
+        /// <param name="voyage">Voyage.</param>
+        /// <param name="missions">The voyage's missions.</param>
+        /// <param name="checks">Checks of the voyage and its missions.</param>
+        /// <param name="dispatchHold">The engaged dispatch hold, or null.</param>
+        /// <param name="vesselHolds">Engaged vessel holds.</param>
+        /// <param name="showHoldReasons">True to quote operator hold reasons (global administrators only).</param>
+        /// <param name="generatedUtc">Build time.</param>
+        /// <param name="externalDependencies">Dependencies outside this voyage keyed by mission ID, or null.</param>
+        /// <returns>The report.</returns>
+        public static VoyageBlockerReport Explain(
+            Voyage voyage,
+            List<Mission> missions,
+            List<CheckRun> checks,
+            DispatchHoldSnapshot? dispatchHold,
+            List<DispatchHoldSnapshot> vesselHolds,
+            bool showHoldReasons,
+            DateTime generatedUtc,
+            Dictionary<string, Mission>? externalDependencies)
         {
             if (voyage == null) throw new ArgumentNullException(nameof(voyage));
             missions ??= new List<Mission>();
@@ -112,7 +138,7 @@ namespace Armada.Core.Services
                     StageOrder = mission.StageOrder,
                     MissionStatus = mission.Status
                 };
-                Classify(blocker, mission, byId, checks, dispatchHold, vesselHolds, showHoldReasons);
+                Classify(blocker, mission, byId, externalDependencies, checks, dispatchHold, vesselHolds, showHoldReasons);
                 report.Blockers.Add(blocker);
             }
 
@@ -122,6 +148,20 @@ namespace Armada.Core.Services
         #endregion
 
         #region Private-Methods
+
+        private async Task<Dictionary<string, Mission>> ReadExternalDependenciesAsync(AuthContext auth, List<Mission> missions, CancellationToken token)
+        {
+            Dictionary<string, Mission> external = new Dictionary<string, Mission>(StringComparer.Ordinal);
+            HashSet<string> inVoyage = missions.Select(mission => mission.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (string? depId in missions.Select(mission => mission.DependsOnMissionId).Distinct(StringComparer.Ordinal))
+            {
+                if (String.IsNullOrWhiteSpace(depId) || inVoyage.Contains(depId!)) continue;
+                Mission? dependency = await CallerScopedRead.ReadMissionAsync(_Database, auth, depId!, token).ConfigureAwait(false);
+                if (dependency != null) external[depId!] = dependency;
+            }
+
+            return external;
+        }
 
         private async Task<List<CheckRun>> ReadChecksAsync(Voyage voyage, List<Mission> missions, CancellationToken token)
         {
@@ -149,6 +189,7 @@ namespace Armada.Core.Services
             VoyageBlocker blocker,
             Mission mission,
             Dictionary<string, Mission> byId,
+            Dictionary<string, Mission>? externalDependencies,
             List<CheckRun> checks,
             DispatchHoldSnapshot? dispatchHold,
             List<DispatchHoldSnapshot> vesselHolds,
@@ -208,7 +249,7 @@ namespace Armada.Core.Services
                         mission.CaptainId, VoyageBlockerActionEnum.Wait, "Captain " + (mission.CaptainId ?? "(unknown)") + " is working the stage.");
                     return;
                 case MissionStatusEnum.Pending:
-                    ClassifyPending(blocker, mission, byId, dispatchHold, vesselHolds, showHoldReasons, since);
+                    ClassifyPending(blocker, mission, byId, externalDependencies, dispatchHold, vesselHolds, showHoldReasons, since);
                     return;
                 default:
                     Set(blocker, VoyageBlockerReasonEnum.Unknown, since, VoyageBlockerOwnerEnum.Operator, null, VoyageBlockerActionEnum.Wait,
@@ -243,18 +284,29 @@ namespace Armada.Core.Services
             VoyageBlocker blocker,
             Mission mission,
             Dictionary<string, Mission> byId,
+            Dictionary<string, Mission>? externalDependencies,
             DispatchHoldSnapshot? dispatchHold,
             List<DispatchHoldSnapshot> vesselHolds,
             bool showHoldReasons,
             DateTime since)
         {
-            if (!String.IsNullOrWhiteSpace(mission.DependsOnMissionId)
-                && (!byId.TryGetValue(mission.DependsOnMissionId!, out Mission? dependency) || dependency.Status != MissionStatusEnum.Complete))
+            if (!String.IsNullOrWhiteSpace(mission.DependsOnMissionId))
             {
-                string state = dependency == null ? "outside this voyage" : dependency.Status.ToString();
-                Set(blocker, VoyageBlockerReasonEnum.WaitingOnDependency, since, VoyageBlockerOwnerEnum.Dependency, mission.DependsOnMissionId,
-                    VoyageBlockerActionEnum.InspectDependency, "The stage waits for mission " + mission.DependsOnMissionId + " (" + state + ") to complete.");
-                return;
+                Mission? dependency = null;
+                bool known = byId.TryGetValue(mission.DependsOnMissionId!, out dependency)
+                    || (externalDependencies != null && externalDependencies.TryGetValue(mission.DependsOnMissionId!, out dependency));
+                if (known && dependency!.Status != MissionStatusEnum.Complete)
+                {
+                    Set(blocker, VoyageBlockerReasonEnum.WaitingOnDependency, since, VoyageBlockerOwnerEnum.Dependency, mission.DependsOnMissionId,
+                        VoyageBlockerActionEnum.InspectDependency, "The stage waits for mission " + mission.DependsOnMissionId + " (" + dependency.Status + ") to complete.");
+                    return;
+                }
+                if (!known && mission.AssignmentState == MissionAssignmentStateEnum.WaitingForDependency)
+                {
+                    Set(blocker, VoyageBlockerReasonEnum.WaitingOnDependency, since, VoyageBlockerOwnerEnum.Dependency, mission.DependsOnMissionId,
+                        VoyageBlockerActionEnum.InspectDependency, "The stage waits for mission " + mission.DependsOnMissionId + " (outside this voyage) to complete.");
+                    return;
+                }
             }
 
             if (dispatchHold != null && String.IsNullOrWhiteSpace(dispatchHold.VesselId))

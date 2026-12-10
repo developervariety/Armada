@@ -21,6 +21,7 @@ namespace Armada.Server
         /// <summary>Install one built-in as an action owned by the current operator.</summary>
         public async Task<FleetAction> InstallBuiltInAsync(AuthContext caller, string key, CancellationToken token = default)
         {
+            await ValidateOperatorAsync(caller, token).ConfigureAwait(false);
             FleetActionBuiltIn builtIn = FleetActionBuiltInCatalog.Find(key) ?? throw new KeyNotFoundException("Built-in fleet action was not found.");
             return await CreateAsync(caller, new FleetActionUpsertRequest
             {
@@ -55,7 +56,11 @@ namespace Armada.Server
             foreach (FleetActionRunTarget target in source.Snapshot.Targets)
             {
                 FleetActionRunTargetState? state = source.State.TargetStates.FirstOrDefault(item => item.TargetId == target.TargetId);
-                if (state?.HasFindings != true || reports.ContainsKey(target.VesselId)) continue;
+                if (state == null
+                    || !(state.Status is FleetActionTargetStatusEnum.Completed or FleetActionTargetStatusEnum.WorkProduced or FleetActionTargetStatusEnum.Delivered)
+                    || state.HasFindings != true
+                    || reports.ContainsKey(target.VesselId))
+                    continue;
                 vesselIds.Add(target.VesselId);
                 reports[target.VesselId] = state.Report ?? String.Empty;
             }
