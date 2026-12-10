@@ -1462,6 +1462,75 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
+            // Finding-format re-runs for NEEDS_REVISION and FAIL record the actual refused verdict rather than
+            // mislabeling them as Judge PASS, and the following reassignment names judge_finding_format as its cause.
+            await RunTest("Judge NEEDS_REVISION and FAIL finding-format re-runs record the refused verdict, never Judge PASS, and name judge_finding_format on reassignment", async () =>
+            {
+                foreach (string verdictName in new[] { "NEEDS_REVISION", "FAIL" })
+                {
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        string output = "## Completeness\nMissing work.\n[ARMADA:VERDICT] " + verdictName + "\n";
+                        Mission first = await CompleteJudgeAsync(testDb, FormatBrief, output, seedChain: async (TestDatabase db, Voyage voyage) =>
+                        {
+                            Mission judge = new Mission("[Judge] Review worker output", FormatBrief);
+                            judge.TenantId = global::Armada.Core.Constants.DefaultTenantId;
+                            judge.UserId = global::Armada.Core.Constants.DefaultUserId;
+                            judge.VoyageId = voyage.Id;
+                            judge.Persona = "Judge";
+                            return await db.Driver.Missions.CreateAsync(judge).ConfigureAwait(false);
+                        }).ConfigureAwait(false);
+                        AssertEqual(MissionStatusEnum.Pending, first.Status, verdictName + " finding-format miss re-runs the Judge in place");
+                        AssertEqual(0, first.RecoveryAttempts, verdictName + " finding-format re-run does not use the rescue budget");
+                        AssertTrue(JudgeFindingTriage.HasCorrection(first.Description), verdictName + " finding-format correction is recorded on the mission");
+                        Captain refused = (await testDb.Driver.Captains.EnumerateAsync().ConfigureAwait(false)).Single(item => item.Name.StartsWith("judge-format-captain-", StringComparison.Ordinal));
+
+                        List<ArmadaEvent> rerun = (await testDb.Driver.Events.EnumerateByMissionAsync(first.Id, 100).ConfigureAwait(false))
+                            .Where(item => item.EventType == MissionService.JudgeReRunRequestedEventType).ToList();
+                        AssertEqual(1, rerun.Count, "One event records the finding-format re-run for " + verdictName);
+                        AssertEqual(refused.Id, rerun[0].CaptainId ?? "(null)", "The event names the captain whose " + verdictName + " verdict was refused");
+                        AssertContains("Judge " + verdictName + " on mission " + first.Id, rerun[0].Message, "The event names the actual refused verdict for " + verdictName);
+                        AssertContains("judge_finding_format", rerun[0].Message, "The event names judge_finding_format for " + verdictName);
+                        AssertContains("does not use the recovery budget", rerun[0].Message, "The event states the budget is not used for " + verdictName);
+                        AssertFalse(rerun[0].Message.Contains("Judge PASS", StringComparison.Ordinal), "Non-PASS finding-format event must never claim Judge PASS for " + verdictName);
+                        AssertContains("\"ReasonCode\":\"judge_finding_format\"", rerun[0].Payload ?? String.Empty, "The payload names judge_finding_format");
+                        AssertContains("\"RefusedVerdict\":\"Judge " + verdictName + "\"", rerun[0].Payload ?? String.Empty, "The payload names RefusedVerdict for " + verdictName);
+                        AssertContains("\"UsesRecoveryBudget\":false", rerun[0].Payload ?? String.Empty, "The payload records no budget use for " + verdictName);
+                        AssertContains(refused.Id, rerun[0].Payload ?? String.Empty, "The payload names the refused captain for " + verdictName);
+
+                        LoggingModule logging = CreateLogging();
+                        ArmadaSettings settings = CreateSettings();
+                        DirCreatingGitStub git = new DirCreatingGitStub();
+                        IDockService dockService = new DockService(logging, testDb.Driver, settings, git);
+                        ICaptainService captainService = new CaptainService(logging, testDb.Driver, settings, git, dockService);
+                        captainService.OnLaunchAgent = (_, _, _) => Task.FromResult(12345);
+                        MissionService assigner = new MissionService(logging, testDb.Driver, settings, dockService, captainService, resourcePressureAdmission: TestResourcePressure.Unconstrained(settings));
+                        await MissionAttemptProvenanceRecorder.StartAsync(testDb.Driver, first, refused, 8814, null).ConfigureAwait(false);
+                        refused = (await testDb.Driver.Captains.ReadAsync(refused.Id).ConfigureAwait(false))!;
+                        refused.State = CaptainStateEnum.Stalled;
+                        await testDb.Driver.Captains.UpdateAsync(refused).ConfigureAwait(false);
+                        Captain replacement = await testDb.Driver.Captains.CreateAsync(new Captain("judge-finding-replacement")
+                        {
+                            State = CaptainStateEnum.Idle,
+                            TenantId = global::Armada.Core.Constants.DefaultTenantId,
+                            UserId = global::Armada.Core.Constants.DefaultUserId
+                        }).ConfigureAwait(false);
+                        Vessel vessel = (await testDb.Driver.Vessels.ReadAsync(first.VesselId!).ConfigureAwait(false))!;
+                        vessel.TenantId = global::Armada.Core.Constants.DefaultTenantId;
+                        vessel.UserId = global::Armada.Core.Constants.DefaultUserId;
+                        vessel = await testDb.Driver.Vessels.UpdateAsync(vessel).ConfigureAwait(false);
+
+                        AssertTrue(await assigner.TryAssignAsync(first, vessel).ConfigureAwait(false), "The re-run Judge is assignable to another captain");
+                        List<ArmadaEvent> reassigned = (await testDb.Driver.Events.EnumerateByMissionAsync(first.Id, 100).ConfigureAwait(false))
+                            .Where(item => item.EventType == "mission.reassigned").ToList();
+                        AssertEqual(1, reassigned.Count, "The move to another captain is recorded once");
+                        AssertContains("(cause: judge_finding_format)", reassigned[0].Message, "The reassignment message names judge_finding_format");
+                        AssertContains("\"Cause\":\"judge_finding_format\"", reassigned[0].Payload ?? String.Empty, "The reassignment payload names judge_finding_format");
+                        AssertContains("\"CauseKnown\":true", reassigned[0].Payload ?? String.Empty, "The cause is known");
+                    }
+                }
+            });
+
             await RunTest("Judge PASS that names a NOT MET criterion fails without a format re-run", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())

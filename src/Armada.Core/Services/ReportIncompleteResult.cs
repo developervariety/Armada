@@ -544,7 +544,7 @@ namespace Armada.Core.Services
                 if (!generic.Groups["count"].Success) return true;
                 int named = ReadReviewCount(generic.Groups["count"].Value);
                 if (named == obligations.ReviewCount) return true;
-                RecordDiagnosis(diagnosis, "the deferral names " + named + " later reviews but " + obligations.ReviewCount + " review role"
+                RecordDiagnosis(diagnosis, "the deferral names " + named + " later review" + (named == 1 ? String.Empty : "s") + " but " + obligations.ReviewCount + " review role"
                     + (obligations.ReviewCount == 1 ? " is" : "s are") + " pending (" + String.Join(", ", obligations.ReviewRoles) + ").");
                 return false;
             }

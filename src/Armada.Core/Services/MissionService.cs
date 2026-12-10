@@ -3793,6 +3793,7 @@ namespace Armada.Core.Services
             if (!failedForScopeViolation && !failedBeforeGates && !failedForDodGate && !dodGateCancelled && String.Equals(mission.Persona, "Judge", StringComparison.OrdinalIgnoreCase))
             {
                 JudgeVerdict verdict = ParseJudgeVerdict(mission.AgentOutput);
+                JudgeVerdict parsedVerdict = verdict;
                 string? verdictFailureReason = null;
                 bool judgeGateRejected = false;
                 bool heldRevisionForChecks = false;
@@ -3965,7 +3966,7 @@ namespace Armada.Core.Services
                     await AppendMissionActivityAsync(mission.Id, "Judge finding format refused; one correction requested: "
                         + verdictFailureReason, token).ConfigureAwait(false);
                     await ResetMissionForReRunAsync(mission, "judge_finding_format", token, countRecoveryBudget: false, completionWrites: completionWrites).ConfigureAwait(false);
-                    await RecordJudgeReRunRequestedAsync(mission, "judge_finding_format", refusedCaptainId, verdictFailureReason, token).ConfigureAwait(false);
+                    await RecordJudgeReRunRequestedAsync(mission, parsedVerdict, "judge_finding_format", refusedCaptainId, verdictFailureReason, token).ConfigureAwait(false);
                     retryingMissingVerdict = true;
                     retryingAcceptanceFormat = true;
                 }
@@ -3979,7 +3980,7 @@ namespace Armada.Core.Services
                         "Judge PASS acceptance criteria rejected on format (" + (verdictFailureReason ?? String.Empty) +
                         "); re-running the Judge once with the accepted line form", token).ConfigureAwait(false);
                     await ResetMissionForReRunAsync(mission, "judge_acceptance_format", token, countRecoveryBudget: false, completionWrites: completionWrites).ConfigureAwait(false);
-                    await RecordJudgeReRunRequestedAsync(mission, "judge_acceptance_format", refusedCaptainId, verdictFailureReason, token).ConfigureAwait(false);
+                    await RecordJudgeReRunRequestedAsync(mission, JudgeVerdict.Pass, "judge_acceptance_format", refusedCaptainId, verdictFailureReason, token).ConfigureAwait(false);
                     retryingMissingVerdict = true;
                     retryingAcceptanceFormat = true;
                     _Logging.Warn(_Header + "judge mission " + mission.Id +
@@ -13256,17 +13257,18 @@ namespace Armada.Core.Services
         }
 
         /// <summary>
-        /// Record that a Judge PASS was refused by a mechanical format check and the Judge re-runs in place: the
-        /// refused captain, the check's reason, and that the re-run does not use the recovery budget. The event
-        /// never fails the re-run.
+        /// Record that a Judge verdict was refused by a mechanical format check and the Judge re-runs in place:
+        /// the refused verdict, the refused captain, the check's reason, and that the re-run does not use the
+        /// recovery budget. The event never fails the re-run.
         /// </summary>
-        private async Task RecordJudgeReRunRequestedAsync(Mission mission, string reasonCode, string? refusedCaptainId, string? refusalReason, CancellationToken token)
+        private async Task RecordJudgeReRunRequestedAsync(Mission mission, JudgeVerdict refusedVerdict, string reasonCode, string? refusedCaptainId, string? refusalReason, CancellationToken token)
         {
             try
             {
+                string verdictLabel = FormatJudgeVerdictLabel(refusedVerdict);
                 string reason = String.IsNullOrWhiteSpace(refusalReason) ? "no reason text recorded" : refusalReason!.Trim();
                 ArmadaEvent evt = new ArmadaEvent(JudgeReRunRequestedEventType,
-                    "Judge PASS on mission " + mission.Id + (String.IsNullOrEmpty(refusedCaptainId) ? String.Empty : " from captain " + refusedCaptainId)
+                    verdictLabel + " on mission " + mission.Id + (String.IsNullOrEmpty(refusedCaptainId) ? String.Empty : " from captain " + refusedCaptainId)
                     + " was refused by the " + reasonCode + " check (" + reason + "); the Judge re-runs once and the re-run does not use the recovery budget.");
                 evt.TenantId = mission.TenantId;
                 evt.UserId = mission.UserId;
@@ -13279,6 +13281,7 @@ namespace Armada.Core.Services
                 evt.Payload = JsonSerializer.Serialize(new
                 {
                     ReasonCode = reasonCode,
+                    RefusedVerdict = verdictLabel,
                     RefusalReason = reason,
                     RefusedCaptainId = refusedCaptainId,
                     UsesRecoveryBudget = false
@@ -13292,6 +13295,21 @@ namespace Armada.Core.Services
             catch (Exception ex)
             {
                 _Logging.Warn(_Header + "could not record the Judge re-run event of mission " + mission.Id + " (" + reasonCode + "): " + ex.Message);
+            }
+        }
+
+        private static string FormatJudgeVerdictLabel(JudgeVerdict verdict)
+        {
+            switch (verdict)
+            {
+                case JudgeVerdict.Pass:
+                    return "Judge PASS";
+                case JudgeVerdict.NeedsRevision:
+                    return "Judge NEEDS_REVISION";
+                case JudgeVerdict.Fail:
+                    return "Judge FAIL";
+                default:
+                    return "Judge review";
             }
         }
 
@@ -14901,8 +14919,8 @@ namespace Armada.Core.Services
         public const string JudgeAssignedEventType = "mission.judge_assigned";
 
         /// <summary>
-        /// Event recorded when a Judge PASS is refused by a mechanical format check and the Judge re-runs in place. It names the
-        /// refused captain, the check's reason code and reason text, and that the re-run does not use the recovery budget.
+        /// Event recorded when a Judge verdict is refused by a mechanical format check and the Judge re-runs in place. It names the
+        /// refused verdict, the refused captain, the check's reason code and reason text, and that the re-run does not use the recovery budget.
         /// </summary>
         public const string JudgeReRunRequestedEventType = "mission.judge_rerun_requested";
 
