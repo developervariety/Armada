@@ -253,6 +253,11 @@ namespace Armada.Core
         public static readonly string MissionNoteIdPrefix = "mnt_";
 
         /// <summary>
+        /// Mission launch intent ID prefix.
+        /// </summary>
+        public static readonly string MissionLaunchIntentIdPrefix = "mli_";
+
+        /// <summary>
         /// Agent runtime ID prefix.
         /// </summary>
         public static readonly string AgentRuntimeIdPrefix = "art_";

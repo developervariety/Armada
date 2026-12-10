@@ -909,6 +909,10 @@ namespace Armada.Server
             runtime.OnProcessExited += processExitedHandler;
 
             int processId;
+            // A local launch stores its intent before the process exists, so a process the admiral cannot record
+            // because it stops in between is found and stopped by startup recovery.
+            MissionLaunchIntentService launchIntents = new MissionLaunchIntentService(_Database, _Logging);
+            MissionLaunchIntent? launchIntent = null;
             try
             {
                 if (harborRoute != null && harborAdapter != null)
@@ -924,9 +928,12 @@ namespace Armada.Server
                         mission,
                         dock).ConfigureAwait(false);
 
+                    string workingDirectory = dock.WorktreePath ?? throw new InvalidOperationException("Dock worktree path is null");
+                    launchIntent = await launchIntents.RecordAsync(mission, captain, workingDirectory).ConfigureAwait(false);
                     processId = await runtime.StartAsync(
-                        dock.WorktreePath ?? throw new InvalidOperationException("Dock worktree path is null"),
+                        workingDirectory,
                         prompt,
+                        environment: MissionLaunchIntentService.EnvironmentFor(launchIntent),
                         logFilePath: logFilePath,
                         finalMessageFilePath: finalMessageFilePath,
                         model: captain.Model,
@@ -934,17 +941,19 @@ namespace Armada.Server
                         isolationPlan: launchIsolation).ConfigureAwait(false);
                 }
             }
-            catch
+            catch (Exception launchException)
             {
                 CloseProviderErrorSource(stateOwner);
                 RemoveProviderErrorsForOwner(stateOwner);
                 _PendingLaunches.TryRemove(launchKey, out _);
                 _PendingLaunchOwners.TryRemove(launchKey, out _);
                 ReleaseMissionState(stateOwner, mission.Id);
+                await launchIntents.MarkFailedAsync(launchIntent, launchException.Message).ConfigureAwait(false);
                 throw;
             }
 
             await PersistStartedProcessIdAsync(processId, launchKey, stateOwner).ConfigureAwait(false);
+            await launchIntents.MarkStartedAsync(launchIntent, processId).ConfigureAwait(false);
 
             RegisterMissionProcess(processId, captain.Id, mission.Id, stateOwner);
             _PendingLaunches.TryRemove(launchKey, out _);

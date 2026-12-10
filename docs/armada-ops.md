@@ -393,6 +393,16 @@ chain is not a collision: it returns to Pending with the assignment hold
 bound. That dock is released when the earlier stage's completion handling
 hands off, so the stage is assigned on a later pass.
 
+A local agent launch stores a launch intent before the process starts and
+passes its id to the process in `ARMADA_LAUNCH_INTENT_ID`. The intent closes
+once the process ID is saved on the mission, or when the start fails. An
+intent still open at admiral startup names a process that no record knows.
+Startup recovery reads `/proc/<pid>/environ` (Linux) to find each process that
+carries the marker, checks it again, stops its process tree, and closes the
+intent as `Recovered` with `orphan_stopped: pids ...` or `no_process_found`.
+An intent whose process cannot be stopped stays open and is logged. Closed
+intents are deleted after 7 days.
+
 A restart resets an in-flight mission to Pending and keeps its branch and its
 active dock. When that mission is provisioned again on its own path, the new
 dock retires the older one once the new dock record exists, so only one active

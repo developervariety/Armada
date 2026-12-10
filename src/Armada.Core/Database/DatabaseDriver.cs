@@ -166,6 +166,12 @@ namespace Armada.Core.Database
         public IEscalationCooldownMethods? EscalationCooldowns { get; protected set; } = null;
 
         /// <summary>
+        /// Durable mission launch intents, written before an agent process is spawned. Null on a driver that does
+        /// not provide them; launches then run without an intent and startup recovery has nothing to read.
+        /// </summary>
+        public IMissionLaunchIntentMethods? MissionLaunchIntents { get; protected set; } = null;
+
+        /// <summary>
         /// Typed mission notes that a launch renders with the mission's brief. Null on a driver that does not provide
         /// them; callers then write the text into the mission description.
         /// </summary>

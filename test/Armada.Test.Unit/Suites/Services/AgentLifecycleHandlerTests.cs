@@ -2219,6 +2219,64 @@ namespace Armada.Test.Unit.Suites.Services
                 }
             });
 
+            await RunTest("A local launch passes its launch intent marker to the agent and closes the intent once the process is recorded", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    SyntheticLaunchRuntime runtime = new SyntheticLaunchRuntime { NextProcessId = 989821 };
+                    AgentLifecycleHandler handler = CreateHandler(testDb.Driver, out _, null, new StubAdmiralService(),
+                        new StopRecordingRuntimeFactory(CreateLogging(), runtime));
+                    string worktreePath = Path.Combine(Path.GetTempPath(), "armada_launch_intent_" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(worktreePath);
+                    try
+                    {
+                        Mission mission = new Mission("Launch intent mission") { Persona = "Worker", BranchName = "feature/launch-intent", Status = MissionStatusEnum.InProgress };
+                        Captain captain = new Captain("launch-intent-captain", AgentRuntimeEnum.Cursor)
+                        { Model = "launch-intent-model", State = CaptainStateEnum.Working, CurrentMissionId = mission.Id };
+                        mission.CaptainId = captain.Id;
+                        await testDb.Driver.Captains.CreateAsync(captain).ConfigureAwait(false);
+                        await testDb.Driver.Missions.CreateAsync(mission).ConfigureAwait(false);
+                        Dock dock = new Dock { BranchName = "feature/launch-intent", WorktreePath = worktreePath };
+
+                        int pid = await handler.HandleLaunchAgentAsync(captain, mission, dock).ConfigureAwait(false);
+
+                        AssertEqual(989821, pid);
+                        AssertNotNull(runtime.LastEnvironment, "the launch passes an environment");
+                        AssertTrue(runtime.LastEnvironment!.TryGetValue(MissionLaunchIntentService.EnvironmentVariable, out string? intentId), "the launch passes the intent marker");
+                        MissionLaunchIntent? intent = await testDb.Driver.MissionLaunchIntents!.ReadAsync(intentId!).ConfigureAwait(false);
+                        AssertNotNull(intent, "the intent is stored before the process starts");
+                        AssertEqual(mission.Id, intent!.MissionId);
+                        AssertEqual(captain.Id, intent.CaptainId);
+                        AssertEqual(worktreePath, intent.WorkingDirectory);
+                        AssertEqual(MissionLaunchIntentStateEnum.Started, intent.State, "the intent closes once the process is recorded");
+                        AssertEqual(989821, intent.ProcessId);
+                        AssertEqual(0, (await testDb.Driver.MissionLaunchIntents.EnumerateOpenAsync(DateTime.UtcNow.AddMinutes(1)).ConfigureAwait(false)).Count,
+                            "no intent stays open after a recorded launch");
+
+                        runtime.FailStartWith = "runtime refused to start";
+                        bool threw = false;
+                        try
+                        {
+                            await handler.HandleLaunchAgentAsync(captain, mission, dock).ConfigureAwait(false);
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            threw = true;
+                        }
+
+                        AssertTrue(threw, "the failed start is reported to the caller");
+                        MissionLaunchIntent? failed = await testDb.Driver.MissionLaunchIntents.ReadAsync(
+                            runtime.LastEnvironment![MissionLaunchIntentService.EnvironmentVariable]).ConfigureAwait(false);
+                        AssertEqual(MissionLaunchIntentStateEnum.Failed, failed!.State, "a failed start closes its intent as failed");
+                        AssertContains("runtime refused to start", failed.Outcome ?? "");
+                    }
+                    finally
+                    {
+                        try { Directory.Delete(worktreePath, true); } catch (IOException) { }
+                    }
+                }
+            });
+
             await RunTest("A relaunch made while the admiral handles the current process's exit keeps its output and terminal marker", async () =>
             {
                 using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
@@ -3327,6 +3385,10 @@ namespace Armada.Test.Unit.Suites.Services
         {
             public int NextProcessId { get; set; }
 
+            public Dictionary<string, string>? LastEnvironment { get; private set; }
+
+            public string? FailStartWith { get; set; }
+
             public string Name => "SyntheticLaunch";
 
             public bool SupportsResume => false;
@@ -3356,7 +3418,11 @@ namespace Armada.Test.Unit.Suites.Services
                 bool showThinking = false,
                 CancellationToken token = default,
                 CaptainLaunchIsolationPlan? isolationPlan = null)
-                => Task.FromResult(NextProcessId);
+            {
+                LastEnvironment = environment == null ? null : new Dictionary<string, string>(environment);
+                if (FailStartWith != null) throw new InvalidOperationException(FailStartWith);
+                return Task.FromResult(NextProcessId);
+            }
 
             public Task<AgentStopResult> StopAsync(int processId, CancellationToken token = default) => Task.FromResult(AgentStopResult.Stopped());
 

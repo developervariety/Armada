@@ -2,8 +2,8 @@ namespace Armada.Core.Database
 {
     /// <summary>
     /// Schema of the durable launch intent table for each supported database. An intent is written before an agent
-    /// process is spawned and closed when the launch fails or the process ends, so an intent still open after an
-    /// admiral restart names a process the admiral may have left running.
+    /// process is spawned and closed when the started process is recorded on the mission or the launch fails, so an
+    /// intent still open after an admiral restart names a process the admiral may have left running.
     /// </summary>
     internal static class MissionLaunchIntentSchema
     {

@@ -173,6 +173,7 @@ namespace Armada.Core.Database.SqlServer
             BatteryRuns = new BatteryRunMethods(() => new SqlConnection(_ConnectionString), DatabaseTypeEnum.SqlServer);
             DispatchHolds = new DispatchHoldMethods(() => new SqlConnection(_ConnectionString), DatabaseTypeEnum.SqlServer);
             EscalationCooldowns = new EscalationCooldownMethods(() => new SqlConnection(_ConnectionString), DatabaseTypeEnum.SqlServer);
+            MissionLaunchIntents = new MissionLaunchIntentMethods(() => new SqlConnection(_ConnectionString), DatabaseTypeEnum.SqlServer);
             MissionNotes = new MissionNoteMethods(() => new SqlConnection(_ConnectionString), DatabaseTypeEnum.SqlServer);
             ResearchReplays = new Armada.Core.Database.ResearchReplayMethods(_Stored);
             AdministrativeVoyageRecovery = new Armada.Core.Database.AdministrativeVoyageRecoveryMethods(_Stored);
