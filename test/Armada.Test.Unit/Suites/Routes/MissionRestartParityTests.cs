@@ -473,6 +473,92 @@ namespace Armada.Test.Unit.Suites.Routes
                     }
                 }
             }).ConfigureAwait(false);
+
+            // A verifier cannot change production code, so restarting a verifier that ended BLOCKED on a product defect
+            // would only block again. Its restart writes a Worker rework stage ahead of it instead.
+            await RunTest("RestartMission_BlockedVerifier_WritesAWorkerReworkStageAheadOfTheVerifierOnEverySurface", async () =>
+            {
+                using (SurfaceParityHarness harness = await SurfaceParityHarness.StartAsync().ConfigureAwait(false))
+                {
+                    foreach (string surface in Surfaces)
+                    {
+                        FailedStageChain chain = await SeedBlockedVerifierChainAsync(harness, surface, "Worker").ConfigureAwait(false);
+                        harness.ResetRecordings();
+
+                        SurfaceReply reply = await RestartAsync(harness, surface, chain.FailedStage.Id).ConfigureAwait(false);
+
+                        AssertFalse(reply.Refused, surface + ": the blocked verifier is restarted: " + reply);
+                        List<Mission> stages = await harness.Driver.Missions.EnumerateByVoyageAsync(chain.Voyage.Id).ConfigureAwait(false);
+                        List<Mission> reworks = stages.Where(stage => (stage.Title ?? "").StartsWith(MissionRestartService.BlockedVerifierReworkPrefix, StringComparison.Ordinal)).ToList();
+                        AssertEqual(1, reworks.Count, surface + ": one Worker rework stage is written");
+                        Mission rework = reworks[0];
+                        AssertTrue(PersonaCatalog.Matches(rework.Persona, PersonaCatalog.Worker), surface + ": the rework stage is a Worker");
+                        AssertEqual(MissionStatusEnum.Pending, rework.Status, surface + ": the rework stage is Pending");
+                        AssertEqual(chain.Producer.Id, rework.DependsOnMissionId, surface + ": the rework runs on the verifier's upstream stage");
+                        AssertContains("Implement the record parser.", rework.Description ?? "", surface + ": the rework carries the Worker brief");
+                        AssertContains(MissionRestartService.BlockedFindingHeading, rework.Description ?? "", surface + ": the rework names the blocked finding");
+                        AssertContains("The parser drops the last record.", rework.Description ?? "", surface + ": the rework carries the finding text");
+
+                        Mission verifier = (await harness.Driver.Missions.ReadAsync(chain.FailedStage.Id).ConfigureAwait(false))!;
+                        AssertEqual(MissionStatusEnum.Pending, verifier.Status, surface + ": the verifier runs again");
+                        AssertEqual(rework.Id, verifier.DependsOnMissionId, surface + ": the verifier runs after the rework");
+                        AssertNull(verifier.StartFromRef, surface + ": the verifier starts from the rework's handoff");
+                        AssertNull(verifier.AgentOutput, surface + ": the blocked output leaves the live output");
+                        AssertContains("BLOCKED", verifier.PreservedRunOutput ?? "", surface + ": the blocked run is preserved");
+                        foreach (Mission later in chain.Later)
+                        {
+                            Mission stored = (await harness.Driver.Missions.ReadAsync(later.Id).ConfigureAwait(false))!;
+                            AssertEqual(MissionStatusEnum.Pending, stored.Status, surface + ": later stage " + later.Persona + " runs again");
+                        }
+                        AssertEqual(VoyageStatusEnum.InProgress, (await harness.Driver.Voyages.ReadAsync(chain.Voyage.Id).ConfigureAwait(false))!.Status,
+                            surface + ": the voyage is reopened");
+                        AssertEqual(1, harness.EventTypes().Count(type => type == "mission.restarted:" + rework.Id),
+                            surface + ": the restart reports the rework stage: " + String.Join(",", harness.EventTypes()));
+                    }
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("RestartMission_BlockedVerifierWithoutAnUpstreamWorker_IsRefusedAndChangesNothingOnEverySurface", async () =>
+            {
+                using (SurfaceParityHarness harness = await SurfaceParityHarness.StartAsync().ConfigureAwait(false))
+                {
+                    foreach (string surface in Surfaces)
+                    {
+                        FailedStageChain chain = await SeedBlockedVerifierChainAsync(harness, surface, "Architect").ConfigureAwait(false);
+                        harness.ResetRecordings();
+
+                        SurfaceReply reply = await RestartAsync(harness, surface, chain.FailedStage.Id).ConfigureAwait(false);
+
+                        AssertTrue(reply.Refused, surface + ": a blocked verifier with no Worker before it is refused: " + reply);
+                        AssertContains(MissionRestartService.BlockedVerifierWithoutWorkerCode, reply.Body, surface + ": the refusal names the reason: " + reply);
+                        Mission verifier = (await harness.Driver.Missions.ReadAsync(chain.FailedStage.Id).ConfigureAwait(false))!;
+                        AssertEqual(MissionStatusEnum.Failed, verifier.Status, surface + ": the verifier keeps its status");
+                        AssertEqual(chain.FailedStage.FailureReason, verifier.FailureReason, surface + ": the verifier keeps its reason");
+                        AssertEqual(chain.FailedStage.AgentOutput, verifier.AgentOutput, surface + ": the verifier keeps its output");
+                        AssertEqual(VoyageStatusEnum.Failed, (await harness.Driver.Voyages.ReadAsync(chain.Voyage.Id).ConfigureAwait(false))!.Status,
+                            surface + ": the voyage stays Failed");
+                        List<Mission> stages = await harness.Driver.Missions.EnumerateByVoyageAsync(chain.Voyage.Id).ConfigureAwait(false);
+                        AssertEqual(4, stages.Count, surface + ": no rework stage is written");
+                    }
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("BlockedVerifierReworkBrief_RepeatedRoundsKeepOneFinding_AndBlankGuidanceAddsNoSection", () =>
+            {
+                Mission verifier = new Mission("verify") { Persona = "Linter" };
+                string first = MissionRestartService.BuildReworkBrief("Build the exporter.", verifier, "Lint fails on the exporter.", "   ");
+                AssertContains("Build the exporter.", first, "the Worker brief is kept");
+                AssertContains("Lint fails on the exporter.", first, "the finding is added");
+                AssertFalse(first.Contains("## Operator guidance"), "blank guidance adds no guidance section");
+
+                string second = MissionRestartService.BuildReworkBrief(first, verifier, "Lint still fails on the importer.", "Keep the public API.");
+                AssertEqual(1, Count(second, MissionRestartService.BlockedFindingHeading), "a later round replaces the earlier finding");
+                AssertFalse(second.Contains("Lint fails on the exporter."), "the earlier finding is dropped");
+                AssertContains("Lint still fails on the importer.", second, "the new finding is added");
+                AssertContains("## Operator guidance", second, "guidance adds a section");
+                AssertContains("Keep the public API.", second, "the guidance text is kept");
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
         }
 
         private async Task VerifyRestartAssignmentFromPreservedCommitAsync(SurfaceParityHarness harness, string surface, bool missingCommit = false, bool branchPresent = false)
@@ -764,6 +850,19 @@ namespace Armada.Test.Unit.Suites.Routes
             }).ConfigureAwait(false);
 
             return new FailedStageChain { Voyage = voyage, Producer = producer, FailedStage = failed, Later = new List<Mission> { revise, judge } };
+        }
+
+        // A failed voyage whose verifier stage ended BLOCKED. The producer persona decides whether a Worker can rework the code.
+        private static async Task<FailedStageChain> SeedBlockedVerifierChainAsync(SurfaceParityHarness harness, string surface, string producerPersona)
+        {
+            FailedStageChain chain = await SeedFailedStageChainAsync(harness, surface + "-blocked-" + producerPersona).ConfigureAwait(false);
+            chain.Producer.Persona = producerPersona;
+            chain.Producer.Description = "Implement the record parser.";
+            chain.Producer = await harness.Driver.Missions.UpdateAsync(chain.Producer).ConfigureAwait(false);
+            chain.FailedStage.AgentOutput = "Ran the parser tests.\n[ARMADA:RESULT] BLOCKED The parser drops the last record.";
+            chain.FailedStage.FailureReason = CaptainBlockedResult.BuildFailureReason("TestEngineer", "The parser drops the last record.");
+            chain.FailedStage = await harness.Driver.Missions.UpdateAsync(chain.FailedStage).ConfigureAwait(false);
+            return chain;
         }
 
         private static async Task<Voyage> AttachVoyageAsync(SurfaceParityHarness harness, Mission mission, VoyageStatusEnum status)

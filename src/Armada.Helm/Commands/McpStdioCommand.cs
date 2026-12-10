@@ -2,7 +2,12 @@ namespace Armada.Helm.Commands
 {
     using System.ComponentModel;
     using System.IO;
+    using System.Collections.Generic;
+    using System.Linq;
     using System.Net.Http;
+    using System.Text.Json;
+    using System.Text.Json.Nodes;
+    using System.Text.Json.Serialization;
     using System.Threading;
     using Spectre.Console.Cli;
     using SyslogLogging;
@@ -23,6 +28,8 @@ namespace Armada.Helm.Commands
     [Description("Run MCP server over stdio for direct MCP client integration")]
     public class McpStdioCommand : AsyncCommand<McpStdioSettings>
     {
+        #region Public-Methods
+
         /// <inheritdoc />
         protected override async Task<int> ExecuteAsync(CommandContext context, McpStdioSettings settings, CancellationToken cancellationToken)
         {
@@ -57,7 +64,7 @@ namespace Armada.Helm.Commands
             {
                 await openCodeServerLauncher.StartAsync(cancellationToken).ConfigureAwait(false);
                 ICodeIndexService codeIndexService = new CodeIndexService(logging, database, armadaSettings, git, embeddingClient, inferenceClient);
-                RegisterTools(mcpServer.RegisterTool, database, armadaSettings, logging, git, codeIndexService);
+                RegisterTools(WithRequiredArgumentGuard(mcpServer.RegisterTool), database, armadaSettings, logging, git, codeIndexService);
 
                 // Run until stdin closes or process is killed
                 using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -89,6 +96,41 @@ namespace Armada.Helm.Commands
             }
 
             return 0;
+        }
+
+        /// <summary>
+        /// Wrap a stdio tool registration so a call that omits an argument the tool's input schema lists as required,
+        /// or sends it as null, is answered with a tool error that names the missing arguments, and the handler is not
+        /// run. The stdio server answers that error with the request id, so the client reads a clear refusal for that
+        /// call and the session keeps serving later calls. Arguments are checked after the transport normalised them.
+        /// </summary>
+        /// <param name="register">The transport's registration delegate.</param>
+        /// <returns>A registration delegate that installs the guard on every tool.</returns>
+        public static RegisterToolDelegate WithRequiredArgumentGuard(RegisterToolDelegate register)
+        {
+            if (register == null) throw new ArgumentNullException(nameof(register));
+            return (name, description, inputSchema, handler) =>
+            {
+                List<string> required = ReadRequiredArgumentNames(inputSchema);
+                if (required.Count == 0 || handler == null)
+                {
+                    register(name, description, inputSchema, handler!);
+                    return;
+                }
+
+                register(name, description, inputSchema, async args =>
+                {
+                    List<string> missing = FindMissingArguments(required, args);
+                    if (missing.Count > 0)
+                    {
+                        return new RequiredArgumentError
+                        {
+                            Error = "missing required argument(s) for " + name + ": " + String.Join(", ", missing)
+                        };
+                    }
+                    return await handler(args).ConfigureAwait(false);
+                });
+            };
         }
 
         /// <summary>
@@ -247,5 +289,85 @@ namespace Armada.Helm.Commands
                 statusTransitions: statusTransitions,
                 missionService: missionService);
         }
+
+        #endregion
+
+        #region Private-Members
+
+        private static readonly JsonSerializerOptions _SchemaReadOptions = new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true
+        };
+
+        #endregion
+
+        #region Private-Methods
+
+        private static List<string> ReadRequiredArgumentNames(object? inputSchema)
+        {
+            List<string> names = new List<string>();
+            if (inputSchema == null) return names;
+            try
+            {
+                string json = JsonSerializer.Serialize(inputSchema, inputSchema.GetType());
+                RequiredArgumentSchema? schema = JsonSerializer.Deserialize<RequiredArgumentSchema>(json, _SchemaReadOptions);
+                if (schema?.Required == null) return names;
+                foreach (string? entry in schema.Required)
+                {
+                    if (!String.IsNullOrWhiteSpace(entry) && !names.Contains(entry!, StringComparer.Ordinal)) names.Add(entry!);
+                }
+            }
+            catch (JsonException)
+            {
+                // A schema whose required list is not a list of names declares no checkable requirement.
+                names.Clear();
+            }
+            catch (NotSupportedException)
+            {
+                names.Clear();
+            }
+            return names;
+        }
+
+        private static List<string> FindMissingArguments(List<string> required, JsonElement? args)
+        {
+            Dictionary<string, JsonNode?>? supplied = null;
+            if (args.HasValue)
+            {
+                try
+                {
+                    supplied = args.Value.Deserialize<Dictionary<string, JsonNode?>>();
+                }
+                catch (JsonException)
+                {
+                    supplied = null;
+                }
+            }
+
+            List<string> missing = new List<string>();
+            foreach (string name in required)
+            {
+                if (supplied == null || !supplied.TryGetValue(name, out JsonNode? value) || value == null)
+                    missing.Add(name);
+            }
+            return missing;
+        }
+
+        #endregion
+
+        #region Private-Classes
+
+        private sealed class RequiredArgumentSchema
+        {
+            [JsonPropertyName("required")]
+            public List<string?>? Required { get; set; } = null;
+        }
+
+        private sealed class RequiredArgumentError
+        {
+            public string Error { get; set; } = String.Empty;
+        }
+
+        #endregion
     }
 }

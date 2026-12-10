@@ -396,6 +396,72 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertContains("explicit refusal", error.GetProperty("message").GetString()!);
             }).ConfigureAwait(false);
 
+            await RunTest("RequiredArgumentGuard_MissingArgument_IsRefusedWithTheRequestIdAndTheSessionKeepsServing", async () =>
+            {
+                ArmadaMcpStdioServer server = CreateServer();
+                int handlerCalls = 0;
+                RegisterToolDelegate guarded = McpStdioCommand.WithRequiredArgumentGuard(server.RegisterTool);
+                guarded(
+                    "armada_needs_mission",
+                    "Tool with a required argument",
+                    new
+                    {
+                        type = "object",
+                        properties = new { missionId = new { type = "string" }, note = new { type = "string" } },
+                        required = new[] { "missionId" }
+                    },
+                    args =>
+                    {
+                        handlerCalls++;
+                        return Task.FromResult((object)new { Status = "ok" });
+                    });
+
+                string[] requests = new string[]
+                {
+                    CreateToolCallRequest(1, "armada_needs_mission", "{}"),
+                    CreateToolCallRequest(2, "armada_needs_mission", "{\"missionId\":null,\"note\":\"x\"}"),
+                    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"armada_needs_mission\"}}",
+                    CreateToolCallRequest(4, "armada_needs_mission", "{\"mission_id\":\"m-1\"}")
+                };
+                byte[] output = await RunServerAsync(server, CombineFrames(requests)).ConfigureAwait(false);
+                List<string> messages = ReadLineMessages(output);
+                AssertEqual(4, messages.Count, "the session answers every call");
+
+                for (int index = 0; index < 3; index++)
+                {
+                    JsonElement refused = JsonSerializer.Deserialize<JsonElement>(messages[index]);
+                    AssertEqual(index + 1, refused.GetProperty("id").GetInt32(), "the refusal carries the request id");
+                    JsonElement error = refused.GetProperty("error");
+                    AssertEqual(-32603, error.GetProperty("code").GetInt32(), "a missing required argument is a tool error");
+                    AssertContains("missing required argument(s) for armada_needs_mission: missionId", error.GetProperty("message").GetString()!);
+                }
+
+                JsonElement served = JsonSerializer.Deserialize<JsonElement>(messages[3]);
+                AssertFalse(served.TryGetProperty("error", out _), "a later call with the argument is served: " + messages[3]);
+                AssertEqual(1, handlerCalls, "the handler runs only for the call that supplied the argument");
+            }).ConfigureAwait(false);
+
+            await RunTest("RequiredArgumentGuard_ToolWithoutRequiredArguments_IsRegisteredUnchanged", async () =>
+            {
+                ArmadaMcpStdioServer server = CreateServer();
+                int handlerCalls = 0;
+                McpStdioCommand.WithRequiredArgumentGuard(server.RegisterTool)(
+                    "armada_optional",
+                    "Tool with no required argument",
+                    new { type = "object", properties = new { note = new { type = "string" } } },
+                    args =>
+                    {
+                        handlerCalls++;
+                        return Task.FromResult((object)new { Status = "ok" });
+                    });
+
+                byte[] output = await RunServerAsync(server, CreateFrame(CreateToolCallRequest(1, "armada_optional", "{}"))).ConfigureAwait(false);
+                List<string> messages = ReadLineMessages(output);
+                AssertEqual(1, messages.Count, "one response");
+                AssertFalse(JsonSerializer.Deserialize<JsonElement>(messages[0]).TryGetProperty("error", out _), "the call is served");
+                AssertEqual(1, handlerCalls, "the handler runs");
+            }).ConfigureAwait(false);
+
             await RunTest("McpConfigHelper_CodexUsesStdioAndClaudeRemainsHttp", () =>
             {
                 string helper = ReadRepositoryFile("src", "Armada.Helm", "Commands", "McpConfigHelper.cs");

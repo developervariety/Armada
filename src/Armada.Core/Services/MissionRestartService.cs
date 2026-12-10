@@ -1,5 +1,6 @@
 namespace Armada.Core.Services
 {
+    using System.Text;
     using Armada.Core.Database;
     using Armada.Core.Authorization;
     using Armada.Core.Enums;
@@ -46,6 +47,29 @@ namespace Armada.Core.Services
         /// Failure-reason prefix recorded on an upstream stage that a restart of a later stage superseded.
         /// </summary>
         public const string SupersededByRestartPrefix = "Superseded by an operator restart";
+
+        /// <summary>
+        /// Title prefix of the Worker rework stage a blocked verifier's restart writes.
+        /// </summary>
+        public const string BlockedVerifierReworkPrefix = "Rework: ";
+
+        /// <summary>
+        /// Refusal code prefix for a blocked verifier with no upstream Worker in its voyage to rework the code.
+        /// </summary>
+        public const string BlockedVerifierWithoutWorkerCode = "blocked_verifier_without_worker";
+
+        /// <summary>
+        /// Heading of the blocked finding section in a Worker rework brief. A later rework of the same chain replaces
+        /// everything from this heading on, so repeated rounds do not stack old findings.
+        /// </summary>
+        public const string BlockedFindingHeading = "## Blocked verifier finding";
+
+        /// <summary>
+        /// Reason code recorded on a blocked verifier run that a restart keeps beside the mission output.
+        /// </summary>
+        internal const string BlockedVerifierRestartReasonCode = "blocked_verifier_restart";
+
+        private const string _OperatorGuidanceHeading = "## Operator guidance";
 
         /// <summary>
         /// The one restart eligibility rule: only a Failed or Cancelled mission is restarted. A LandingFailed mission
@@ -235,12 +259,20 @@ namespace Armada.Core.Services
         /// (<see cref="PlanUpstreamFailureReopenAsync"/>). A mission refused by <see cref="FindIneligibility"/> or
         /// <see cref="FindVoyageIneligibilityAsync"/> throws
         /// <see cref="InvalidOperationException"/> with the refusal reason and is not changed.
+        /// A verifier stage (Test Engineer, Linter, Usability Engineer) that failed BLOCKED inside a voyage cannot change
+        /// production code, so running it again on the same commit blocks again. Its restart writes a Worker rework
+        /// stage in the same voyage instead (<see cref="BlockedVerifierReworkPrefix"/>): the Worker runs on the
+        /// verifier's upstream commit with the nearest upstream Worker's brief, the blocked finding and the operator's
+        /// description as guidance, and the verifier returns to Pending behind it. The Worker is returned. A blocked
+        /// verifier with no upstream Worker in its voyage is refused with <see cref="InvalidOperationException"/> and
+        /// nothing is changed; one outside a voyage restarts itself.
         /// </summary>
         /// <param name="mission">Mission to restart.</param>
         /// <param name="title">Optional new title; blank keeps the current one.</param>
-        /// <param name="description">Optional new description; blank keeps the current one.</param>
+        /// <param name="description">Optional new description; blank keeps the current one. For a blocked verifier it is
+        /// guidance for the Worker rework stage, and the verifier keeps its brief.</param>
         /// <param name="token">Cancellation token.</param>
-        /// <returns>The restarted mission.</returns>
+        /// <returns>The restarted mission, or the Worker rework stage for a blocked verifier.</returns>
         public async Task<Mission> RestartAsync(
             Mission mission,
             string? title = null,
@@ -270,11 +302,19 @@ namespace Armada.Core.Services
                 Vessel? vessel = await _Database.Vessels.ReadAsync(mission.VesselId, token).ConfigureAwait(false);
                 if (vessel == null) throw new InvalidOperationException("Vessel not found: " + mission.VesselId);
 
+                Mission? reworkSource = await FindBlockedVerifierReworkSourceAsync(mission, token).ConfigureAwait(false);
+
                 await using FleetCapacityReservation admission = await _Capacity
                     .AcquireAsync(vessel, mission.VoyageId, token).ConfigureAwait(false);
 
+                string? blockedFinding = reworkSource == null ? null : ReadBlockedFinding(mission);
                 if (!String.IsNullOrWhiteSpace(title)) mission.Title = title;
-                if (!String.IsNullOrWhiteSpace(description)) mission.Description = description;
+                if (reworkSource == null && !String.IsNullOrWhiteSpace(description)) mission.Description = description;
+                if (reworkSource != null && !String.IsNullOrEmpty(mission.AgentOutput))
+                {
+                    mission.PreservedRunOutput = MissionService.AppendPreservedRun(mission.PreservedRunOutput, mission.AgentOutput, BlockedVerifierRestartReasonCode);
+                    mission.AgentOutput = null;
+                }
                 CarryRejectedJudgeFindings(mission);
                 mission.Status = MissionStatusEnum.Pending;
                 mission.CreatedUtc = DateTime.UtcNow;
@@ -291,6 +331,13 @@ namespace Armada.Core.Services
                 mission.CompletedUtc = null;
                 mission.LastUpdateUtc = DateTime.UtcNow;
                 if (reopen != null && voyage != null) await ApplyReopenAsync(mission, voyage, vessel, reopen, token).ConfigureAwait(false);
+                Mission? rework = null;
+                if (reworkSource != null)
+                {
+                    rework = await CreateBlockedVerifierReworkAsync(mission, reworkSource, blockedFinding!, description, token).ConfigureAwait(false);
+                    mission.DependsOnMissionId = rework.Id;
+                    mission.StartFromRef = null;
+                }
                 mission = await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
                 try
                 {
@@ -298,15 +345,30 @@ namespace Armada.Core.Services
                 }
                 catch
                 {
+                    const string lostAdmission = "Mission restart cancelled because fleet-capacity admission was lost.";
                     mission.Status = MissionStatusEnum.Cancelled;
-                    mission.FailureReason = "Mission restart cancelled because fleet-capacity admission was lost.";
+                    mission.FailureReason = lostAdmission;
                     mission.CompletedUtc = DateTime.UtcNow;
                     mission.LastUpdateUtc = DateTime.UtcNow;
                     await _Database.Missions.UpdateAsync(mission, CancellationToken.None).ConfigureAwait(false);
+                    if (rework != null)
+                    {
+                        rework.Status = MissionStatusEnum.Cancelled;
+                        rework.FailureReason = lostAdmission;
+                        rework.CompletedUtc = DateTime.UtcNow;
+                        rework.LastUpdateUtc = DateTime.UtcNow;
+                        await _Database.Missions.UpdateAsync(rework, CancellationToken.None).ConfigureAwait(false);
+                    }
                     throw;
                 }
 
                 await MissionAttemptFactRecorder.RecordAsync(_Database, mission, MissionAttemptFactTypeEnum.Restarted, "restarted", _Logging, token).ConfigureAwait(false);
+                if (rework != null)
+                {
+                    _Logging?.Info("[MissionRestartService] restart of blocked " + mission.Persona + " stage " + mission.Id
+                        + " wrote Worker rework stage " + rework.Id + " from " + reworkSource!.Id + "; the verifier runs again after it");
+                    return rework;
+                }
                 return mission;
             }
         }
@@ -416,6 +478,134 @@ namespace Armada.Core.Services
                 }
             }
             return false;
+        }
+
+        /// <summary>
+        /// Whether a mission is a verifier stage (Test Engineer, Linter, Usability Engineer) of a voyage that failed
+        /// BLOCKED. Such a stage cannot change production code, so its restart routes to a Worker rework stage.
+        /// </summary>
+        /// <param name="mission">Mission.</param>
+        /// <returns>True for a blocked verifier stage of a voyage.</returns>
+        public static bool IsBlockedVerifierStage(Mission mission)
+        {
+            if (mission == null) throw new ArgumentNullException(nameof(mission));
+            if (mission.Status != MissionStatusEnum.Failed || String.IsNullOrWhiteSpace(mission.VoyageId)) return false;
+            bool verifier = PersonaCatalog.Matches(mission.Persona, PersonaCatalog.TestEngineer)
+                || PersonaCatalog.Matches(mission.Persona, PersonaCatalog.Linter)
+                || PersonaCatalog.Matches(mission.Persona, PersonaCatalog.UsabilityEngineer);
+            if (!verifier) return false;
+            return CaptainBlockedResult.IsBlockedFailure(mission.FailureReason) || CaptainBlockedResult.IsBlocked(mission.AgentOutput);
+        }
+
+        /// <summary>
+        /// Find the nearest upstream Worker of a blocked verifier stage, through its dependency chain in the same voyage.
+        /// Returns null for any other mission. A blocked verifier with no upstream Worker is refused, because no stage
+        /// could change the code it blocked on.
+        /// </summary>
+        private async Task<Mission?> FindBlockedVerifierReworkSourceAsync(Mission mission, CancellationToken token)
+        {
+            if (!IsBlockedVerifierStage(mission)) return null;
+            HashSet<string> visited = new HashSet<string>(StringComparer.Ordinal) { mission.Id };
+            string? nextId = mission.DependsOnMissionId;
+            while (!String.IsNullOrWhiteSpace(nextId) && visited.Add(nextId!))
+            {
+                Mission? upstream = await _Database.Missions.ReadAsync(nextId!, token).ConfigureAwait(false);
+                if (upstream == null || !String.Equals(upstream.VoyageId, mission.VoyageId, StringComparison.Ordinal)) break;
+                if (PersonaCatalog.Matches(upstream.Persona, PersonaCatalog.Worker)) return upstream;
+                nextId = upstream.DependsOnMissionId;
+            }
+            throw new InvalidOperationException(BlockedVerifierWithoutWorkerCode + ": the " + mission.Persona + " stage " + mission.Id
+                + " ended BLOCKED, and no Worker stage before it in voyage " + mission.VoyageId
+                + " can change the code it blocked on. Restarting the verifier alone would block again. "
+                + "Dispatch a Worker mission for the finding instead.");
+        }
+
+        private static string ReadBlockedFinding(Mission verifier)
+        {
+            if (CaptainBlockedResult.TryRead(verifier.AgentOutput, out string question) && !String.IsNullOrWhiteSpace(question))
+                return question;
+            string reason = verifier.FailureReason ?? String.Empty;
+            int heading = reason.IndexOf(CaptainBlockedResult.QuestionHeading, StringComparison.Ordinal);
+            if (heading >= 0)
+            {
+                string afterHeading = reason.Substring(heading + CaptainBlockedResult.QuestionHeading.Length).Trim();
+                if (afterHeading.Length > 0) return afterHeading;
+            }
+            return String.IsNullOrWhiteSpace(reason) ? "The verifier ended BLOCKED and stated no finding." : reason.Trim();
+        }
+
+        /// <summary>
+        /// Write the Worker rework stage of a blocked verifier's restart. It runs where the verifier would have run (the
+        /// verifier's upstream stage and start commit, after any voyage reopen), carries the source Worker's brief, the
+        /// blocked finding and the operator's guidance, and the source Worker's model, mode and playbooks.
+        /// </summary>
+        private async Task<Mission> CreateBlockedVerifierReworkAsync(
+            Mission verifier,
+            Mission source,
+            string finding,
+            string? guidance,
+            CancellationToken token)
+        {
+            string sourceTitle = source.Title ?? String.Empty;
+            if (sourceTitle.StartsWith(BlockedVerifierReworkPrefix, StringComparison.Ordinal))
+                sourceTitle = sourceTitle.Substring(BlockedVerifierReworkPrefix.Length);
+            Mission rework = new Mission
+            {
+                TenantId = verifier.TenantId,
+                UserId = verifier.UserId,
+                VesselId = verifier.VesselId,
+                VoyageId = verifier.VoyageId,
+                Persona = source.Persona,
+                Title = BlockedVerifierReworkPrefix + sourceTitle,
+                Description = BuildReworkBrief(source.Description, verifier, finding, guidance),
+                Status = MissionStatusEnum.Pending,
+                DependsOnMissionId = verifier.DependsOnMissionId,
+                StartFromRef = verifier.StartFromRef,
+                PreferredModel = source.PreferredModel,
+                Mode = source.Mode,
+                Priority = verifier.Priority,
+                StageOrder = source.StageOrder,
+                IsEvaluation = verifier.IsEvaluation,
+                SelectedPlaybooks = new List<SelectedPlaybook>(source.SelectedPlaybooks ?? new List<SelectedPlaybook>()),
+                CreatedUtc = DateTime.UtcNow,
+                LastUpdateUtc = DateTime.UtcNow
+            };
+            rework = await _Database.Missions.CreateAsync(rework, token).ConfigureAwait(false);
+            List<MissionPlaybookSnapshot> snapshots = await _Database.Playbooks.GetMissionSnapshotsAsync(source.Id, token).ConfigureAwait(false);
+            if (snapshots.Count > 0)
+                await _Database.Playbooks.SetMissionSnapshotsAsync(rework.Id, snapshots, token).ConfigureAwait(false);
+            return rework;
+        }
+
+        /// <summary>
+        /// Build a Worker rework brief: the source Worker's brief without an earlier round's finding, the blocked
+        /// finding, and the operator guidance when it is not blank.
+        /// </summary>
+        /// <param name="sourceBrief">The nearest upstream Worker's brief.</param>
+        /// <param name="verifier">The blocked verifier stage.</param>
+        /// <param name="finding">The blocked finding.</param>
+        /// <param name="guidance">Operator guidance, or null.</param>
+        /// <returns>The rework brief.</returns>
+        internal static string BuildReworkBrief(string? sourceBrief, Mission verifier, string finding, string? guidance)
+        {
+            string brief = sourceBrief ?? String.Empty;
+            int earlier = brief.IndexOf(BlockedFindingHeading, StringComparison.Ordinal);
+            if (earlier >= 0) brief = brief.Substring(0, earlier);
+            brief = brief.TrimEnd();
+
+            StringBuilder sb = new StringBuilder();
+            if (brief.Length > 0) sb.Append(brief).Append("\n\n");
+            sb.Append(BlockedFindingHeading).Append("\n\n");
+            sb.Append("The ").Append(verifier.Persona).Append(" stage ").Append(verifier.Id)
+                .Append(" ended BLOCKED on a defect it cannot fix, because a verifier does not change production code. ")
+                .Append("Change the code so the finding is resolved. The ").Append(verifier.Persona)
+                .Append(" stage runs again on your commit.\n\n");
+            sb.Append(finding.Trim());
+            if (!String.IsNullOrWhiteSpace(guidance))
+            {
+                sb.Append("\n\n").Append(_OperatorGuidanceHeading).Append("\n\n").Append(guidance!.Trim());
+            }
+            return sb.ToString();
         }
 
         /// <summary>
