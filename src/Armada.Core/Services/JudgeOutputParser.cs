@@ -26,9 +26,10 @@ namespace Armada.Core.Services
         public static FollowUpSection ParseSuggestedFollowUps(string? agentOutput)
         {
             FollowUpSection result = new FollowUpSection();
-            if (String.IsNullOrEmpty(agentOutput)) return result;
+            string activeOutput = OutputRepairService.StripArchivedOriginal(agentOutput);
+            if (String.IsNullOrEmpty(activeOutput)) return result;
 
-            string[] lines = agentOutput.Replace("\r\n", "\n").Split('\n');
+            string[] lines = activeOutput.Replace("\r\n", "\n").Split('\n');
             int startIndex = -1;
             string inlineBody = String.Empty;
             for (int i = 0; i < lines.Length; i++)
@@ -133,7 +134,7 @@ namespace Armada.Core.Services
         public static string ParseVerdictLabel(Mission mission)
         {
             if (mission == null) throw new ArgumentNullException(nameof(mission));
-            string[] lines = (mission.AgentOutput ?? String.Empty).Replace("\r\n", "\n").Split('\n');
+            string[] lines = OutputRepairService.StripArchivedOriginal(mission.AgentOutput).Replace("\r\n", "\n").Split('\n');
             for (int i = lines.Length - 1; i >= 0; i--)
             {
                 // A verdict marker counts only at the start of a line (ProgressParser); the rest of this loop reads

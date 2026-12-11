@@ -278,7 +278,7 @@ namespace Armada.Server.Routes
                 .WithSecurity("ApiKey"));
         }
 
-        private static bool TryDeserializeEndpoint(string json, out ModelEndpoint? endpoint, out string error)
+        internal static bool TryDeserializeEndpoint(string json, out ModelEndpoint? endpoint, out string error)
         {
             endpoint = null;
             error = "Request body must be a valid model endpoint object.";
@@ -295,6 +295,11 @@ namespace Armada.Server.Routes
             catch (JsonException)
             {
                 error = "Request body contains invalid model endpoint fields.";
+                return false;
+            }
+            catch (ArgumentException ex)
+            {
+                error = ex.Message;
                 return false;
             }
         }

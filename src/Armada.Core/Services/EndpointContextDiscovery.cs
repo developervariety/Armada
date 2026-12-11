@@ -3,6 +3,7 @@ namespace Armada.Core.Services
     using System;
     using System.Collections.Generic;
     using System.Globalization;
+    using System.IO;
     using System.Net.Http;
     using System.Text;
     using System.Text.Json;
@@ -256,13 +257,34 @@ namespace Armada.Core.Services
 
         private static async Task<string?> SendAsync(HttpClient client, HttpMethod method, string url, string? json, CancellationToken token)
         {
+            const int maximumBytes = 65536;
             using (HttpRequestMessage request = new HttpRequestMessage(method, url))
             {
                 if (json != null) request.Content = new StringContent(json, Encoding.UTF8, "application/json");
-                using (HttpResponseMessage response = await client.SendAsync(request, token).ConfigureAwait(false))
+                using (HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false))
                 {
                     if (!response.IsSuccessStatusCode) return null;
-                    return await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+                    using (Stream stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false))
+                    using (MemoryStream buffer = new MemoryStream())
+                    {
+                        byte[] chunk = new byte[8192];
+                        while (true)
+                        {
+                            int read = await stream.ReadAsync(chunk.AsMemory(0, chunk.Length), token).ConfigureAwait(false);
+                            if (read == 0) break;
+                            if (buffer.Length + read > maximumBytes) return null;
+                            buffer.Write(chunk, 0, read);
+                        }
+
+                        try
+                        {
+                            return new UTF8Encoding(false, true).GetString(buffer.ToArray());
+                        }
+                        catch (DecoderFallbackException)
+                        {
+                            return null;
+                        }
+                    }
                 }
             }
         }

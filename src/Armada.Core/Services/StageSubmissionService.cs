@@ -48,8 +48,11 @@ namespace Armada.Core.Services
         /// <summary>Refusal: the submitted text is larger than <see cref="MaximumTextLength"/>.</summary>
         public const string RefusalPayloadTooLarge = "payload_too_large";
 
-        /// <summary>Separator line written before a submission appended to a captain's output.</summary>
+        /// <summary>Separator line constant preserved for backwards compatibility.</summary>
         public const string OutputSeparator = "----- Armada typed stage submission -----";
+
+        /// <summary>Heading written between the authoritative submission and the quoted original output.</summary>
+        public const string OriginalOutputHeading = "## Original Captain Output (typed submission)";
 
         #endregion
 
@@ -118,11 +121,39 @@ namespace Armada.Core.Services
         /// <returns>The validation errors; empty when the payload is valid.</returns>
         public static List<string> Validate(Mission mission, StageSubmissionKindEnum kind, string? text, string? verdict)
         {
+            return Validate(mission, kind, text, verdict, null, 5);
+        }
+
+        /// <summary>
+        /// Validate a payload with the stage's own parser using optional live narrowed acceptance criteria and
+        /// the vessel's finding-triage threshold.
+        /// </summary>
+        /// <param name="mission">Mission the payload is for.</param>
+        /// <param name="kind">Submission kind.</param>
+        /// <param name="text">Submitted text.</param>
+        /// <param name="verdict">Declared verdict for a verdict submission.</param>
+        /// <param name="currentCriteria">Live narrowed objective or slice acceptance criteria, or null to read from <see cref="Mission.Description"/>.</param>
+        /// <param name="judgeFindingThreshold">Vessel finding triage threshold (1-100).</param>
+        /// <returns>The validation errors; empty when the payload is valid.</returns>
+        public static List<string> Validate(
+            Mission mission,
+            StageSubmissionKindEnum kind,
+            string? text,
+            string? verdict,
+            IReadOnlyList<string>? currentCriteria,
+            int judgeFindingThreshold = 5)
+        {
             if (mission == null) throw new ArgumentNullException(nameof(mission));
             List<string> errors = new List<string>();
             if (String.IsNullOrWhiteSpace(text))
             {
                 errors.Add("text is empty");
+                return errors;
+            }
+            if (text.Contains(OriginalOutputHeading, StringComparison.Ordinal)
+                || text.Contains(OutputRepairService.OriginalOutputHeading, StringComparison.Ordinal))
+            {
+                errors.Add("submitted text cannot contain an archived output heading");
                 return errors;
             }
 
@@ -132,7 +163,7 @@ namespace Armada.Core.Services
                     ValidatePlan(text, errors);
                     break;
                 case StageSubmissionKindEnum.Verdict:
-                    ValidateVerdict(mission, text, verdict, errors);
+                    ValidateVerdict(mission, text, verdict, currentCriteria, judgeFindingThreshold, errors);
                     break;
                 default:
                     List<string> missing = StageReportContract.MissingSections(mission.Persona, text, mission.Mode);
@@ -192,7 +223,21 @@ namespace Armada.Core.Services
                     + expected.ToString().ToLowerInvariant() + ", not a " + kind.ToString().ToLowerInvariant() + ".");
 
             string? normalizedVerdict = kind == StageSubmissionKindEnum.Verdict ? (NormalizeVerdict(verdict) ?? verdict) : null;
-            List<string> errors = Validate(mission, kind, text, verdict);
+            int judgeFindingThreshold = 5;
+            IReadOnlyList<string>? currentCriteria = null;
+            if (kind == StageSubmissionKindEnum.Verdict)
+            {
+                if (!String.IsNullOrWhiteSpace(mission.VesselId))
+                {
+                    Vessel? vessel = await _Database.Vessels.ReadAsync(mission.VesselId!, token).ConfigureAwait(false);
+                    if (vessel != null && vessel.JudgeFindingThreshold >= 1 && vessel.JudgeFindingThreshold <= 100)
+                        judgeFindingThreshold = vessel.JudgeFindingThreshold;
+                }
+
+                currentCriteria = await ReadCurrentAcceptanceCriteriaAsync(mission, token).ConfigureAwait(false);
+            }
+
+            List<string> errors = Validate(mission, kind, text, verdict, currentCriteria, judgeFindingThreshold);
             StageSubmissionPayload payload = new StageSubmissionPayload
             {
                 Text = text ?? String.Empty,
@@ -262,21 +307,21 @@ namespace Armada.Core.Services
         }
 
         /// <summary>
-        /// Combine a captain's output with a valid submission. The submission is appended after the original output,
-        /// so the stage parsers, which read the last plan fence and the last verdict, prefer it, while the original
-        /// marker text stays in place as the fallback and as the record of what the captain printed.
+        /// Combine a captain's output with a valid submission. The authoritative submission comes first so every
+        /// completion parser, section check, acceptance walk, finding reader and plan fence reader evaluates it alone,
+        /// while any original printed output stays preserved verbatim below it as a quoted block.
         /// </summary>
-        /// <param name="agentOutput">The captain's output.</param>
+        /// <param name="agentOutput">The captain's printed output.</param>
         /// <param name="submission">The submission to prefer, or null.</param>
-        /// <returns>The combined output, or the original output when there is nothing to append.</returns>
+        /// <returns>The combined output, or the original output when there is nothing to combine.</returns>
         public static string? CombineOutput(string? agentOutput, StageSubmission? submission)
         {
             if (submission == null || !submission.Valid) return agentOutput;
             string? block = CanonicalBlock(submission);
             if (block == null) return agentOutput;
             string original = agentOutput ?? String.Empty;
-            if (original.Length == 0) return block;
-            return original.TrimEnd() + "\n\n" + OutputSeparator + "\n" + block;
+            if (String.IsNullOrWhiteSpace(original)) return block;
+            return block.TrimEnd() + OutputRepairService.QuoteOriginalBlock(OriginalOutputHeading, original.TrimEnd());
         }
 
         /// <summary>
@@ -332,7 +377,13 @@ namespace Armada.Core.Services
             }
         }
 
-        private static void ValidateVerdict(Mission mission, string text, string? verdict, List<string> errors)
+        private static void ValidateVerdict(
+            Mission mission,
+            string text,
+            string? verdict,
+            IReadOnlyList<string>? currentCriteria,
+            int judgeFindingThreshold,
+            List<string> errors)
         {
             string? normalized = NormalizeVerdict(verdict);
             if (normalized == null)
@@ -341,27 +392,79 @@ namespace Armada.Core.Services
                 return;
             }
 
-            string? marked = LastVerdictMarker(text);
-            if (marked != null && !String.Equals(marked, normalized, StringComparison.Ordinal))
-                errors.Add("verdict " + normalized + " disagrees with the report's own [ARMADA:VERDICT] " + marked);
+            foreach (ProgressParser.ProgressSignal signal in ProgressParser.ParseAll(text))
+            {
+                if (!String.Equals(signal.Type, "verdict", StringComparison.Ordinal)) continue;
+                string? marked = NormalizeVerdict(signal.Value);
+                if (!String.Equals(marked, normalized, StringComparison.Ordinal))
+                {
+                    errors.Add("verdict " + normalized + " disagrees with the report's own [ARMADA:VERDICT] "
+                        + (marked ?? signal.Value.Trim()));
+                }
+            }
 
+            bool hasCriterionConflicts = JudgeCriterionConflicts.Extract(text).Count > 0;
             if (normalized == "PASS")
             {
-                string? walkFailure = JudgeAcceptanceWalk.ValidatePass(text, mission.Description);
+                List<string> missingSections = JudgeReviewSections.Missing(text, mission.IsReadOnlyMode, null);
+                if (missingSections.Count > 0)
+                    errors.Add("PASS verdict report is missing required review sections: " + String.Join(", ", missingSections));
+
+                if (MissionService.ExtractJudgeNarrative(text).Length < 120)
+                    errors.Add("PASS verdict review narrative is too short (minimum 120 characters)");
+
+                string? walkFailure = JudgeAcceptanceWalk.ValidatePass(text, mission.Description, currentCriteria);
                 if (walkFailure != null) errors.Add(walkFailure);
+
+                if (JudgeFindingTriage.HasSection(text) && !hasCriterionConflicts)
+                {
+                    JudgeFindingTriageResult triage = JudgeFindingTriage.Evaluate(text, judgeFindingThreshold, allowEmpty: true);
+                    if (!triage.IsValid) errors.Add(triage.Error!);
+                    else if (triage.Blocking.Count > 0) errors.Add("PASS verdict cannot contain blocking findings");
+                }
+            }
+            else
+            {
+                if (!hasCriterionConflicts)
+                {
+                    JudgeFindingTriageResult triage = JudgeFindingTriage.Evaluate(text, judgeFindingThreshold, allowEmpty: false);
+                    if (!triage.IsValid) errors.Add(triage.Error!);
+                }
             }
         }
 
-        private static string? LastVerdictMarker(string text)
+        private async Task<IReadOnlyList<string>?> ReadCurrentAcceptanceCriteriaAsync(Mission mission, CancellationToken token)
         {
-            List<ProgressParser.ProgressSignal> signals = ProgressParser.ParseAll(text);
-            for (int i = signals.Count - 1; i >= 0; i--)
+            if (String.IsNullOrEmpty(mission.VoyageId)) return null;
+            try
             {
-                if (!String.Equals(signals[i].Type, "verdict", StringComparison.Ordinal)) continue;
-                return NormalizeVerdict(signals[i].Value) ?? signals[i].Value.Trim().ToUpperInvariant();
-            }
+                Objective? linked = await VoyageObjectiveResolver.ResolveAsync(_Database, mission.VoyageId!, token).ConfigureAwait(false);
+                if (linked == null) return null;
 
-            return null;
+                List<Mission> voyageMissions = await _Database.Missions.EnumerateByVoyageAsync(mission.VoyageId!, token).ConfigureAwait(false);
+                IReadOnlyList<string>? sliceCriteria = MissionService.ResolveIntermediateSliceCriteria(mission, voyageMissions);
+                if (sliceCriteria != null) return sliceCriteria;
+
+                List<string> criteria = new List<string>();
+                if (linked.AcceptanceCriteria != null)
+                {
+                    foreach (string item in linked.AcceptanceCriteria)
+                    {
+                        if (!String.IsNullOrWhiteSpace(item)) criteria.Add(item);
+                    }
+                }
+
+                return criteria;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _Logging?.Warn(_Header + "could not read live acceptance criteria of mission " + mission.Id + ": " + ex.Message);
+                return null;
+            }
         }
 
         private async Task<string?> ReadCurrentAttemptIdAsync(Mission mission, CancellationToken token)

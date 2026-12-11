@@ -9,6 +9,8 @@ namespace Armada.Core.Services
     /// <summary>The context window each captain's endpoint serves, for prompt fit and prompt variant choice.</summary>
     public partial class MissionService
     {
+        #region Private-Methods
+
         /// <summary>
         /// Read the served context window of each captain that names a model endpoint, once per endpoint. A captain
         /// with no endpoint, or whose endpoint cannot be read, has an unknown window, which every rule treats as
@@ -64,5 +66,7 @@ namespace Armada.Core.Services
                 return null;
             }
         }
+
+        #endregion
     }
 }

@@ -133,19 +133,6 @@ namespace Armada.Core.Services
         }
 
         /// <summary>
-        /// The criteria text a restatement may quote: the brief's acceptance criteria, the objective's current
-        /// criteria, and the intermediate slice criteria of an integration review.
-        /// </summary>
-        private async Task<List<string>> ReadRepairCriteriaAsync(Mission mission, IReadOnlyList<string>? currentCriteria, CancellationToken token)
-        {
-            List<string> criteria = new List<string>(JudgeAcceptanceWalk.ExtractCriteria(mission.Description));
-            if (currentCriteria != null) criteria.AddRange(currentCriteria);
-            IReadOnlyList<string>? slice = await ReadIntermediateSliceCriteriaAsync(mission, token).ConfigureAwait(false);
-            if (slice != null) criteria.AddRange(slice);
-            return criteria;
-        }
-
-        /// <summary>
         /// The verdict word of a parsed Judge verdict, as a verdict marker names it.
         /// </summary>
         private static string JudgeVerdictLabel(JudgeVerdict verdict)

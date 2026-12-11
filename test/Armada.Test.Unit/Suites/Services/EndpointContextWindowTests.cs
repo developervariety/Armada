@@ -1,10 +1,16 @@
 namespace Armada.Test.Unit.Suites.Services
 {
     using System;
+    using System.Collections.Generic;
     using System.Threading.Tasks;
+    using SyslogLogging;
+    using Armada.Core;
+    using Armada.Core.Database;
     using Armada.Core.Enums;
     using Armada.Core.Models;
     using Armada.Core.Services;
+    using Armada.Core.Settings;
+    using Armada.Server.Routes;
     using Armada.Test.Common;
     using Armada.Test.Unit.TestHelpers;
 
@@ -102,6 +108,119 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertFalse(AdmiralService.IsModelColdLoadFailureReason("HTTP 400 invalid request"), "a client error is not transient");
                 AssertFalse(AdmiralService.IsModelColdLoadFailureReason("model is loading"), "a load message without a gateway status is not classified");
                 AssertFalse(AdmiralService.IsModelColdLoadFailureReason(null), "no reason is not transient");
+            });
+
+            await RunTest("Out-of-range contextLength in endpoint JSON returns validation error instead of throwing", () =>
+            {
+                bool okLow = ModelEndpointRoutes.TryDeserializeEndpoint("{\"name\":\"bad\",\"contextLength\":100}", out ModelEndpoint? lowEndpoint, out string lowError);
+                AssertFalse(okLow, "contextLength below 512 is rejected as a request error (HTTP 400 path)");
+                AssertNull(lowEndpoint);
+                AssertContains("context length", lowError.ToLowerInvariant(), "the error names context length");
+
+                bool okHigh = ModelEndpointRoutes.TryDeserializeEndpoint("{\"name\":\"bad\",\"contextLength\":9999999}", out ModelEndpoint? highEndpoint, out string highError);
+                AssertFalse(okHigh, "contextLength above maximum is rejected as a request error (HTTP 400 path)");
+                AssertNull(highEndpoint);
+                AssertFalse(String.IsNullOrWhiteSpace(highError));
+            });
+
+            await RunTest("Updating an endpoint target clears stale discovered context while rename preserves it", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    LoggingModule logging = new LoggingModule();
+                    logging.Settings.EnableConsole = false;
+                    ModelEndpointService service = new ModelEndpointService(testDb.Driver, logging);
+                    AuthContext auth = AuthContext.Authenticated(Constants.DefaultTenantId, Constants.DefaultUserId, false, true, "test");
+
+                    ModelEndpoint created = await service.CreateAsync(auth, new ModelEndpoint
+                    {
+                        Name = "ep-stale",
+                        BaseUrl = "http://127.0.0.1:11434",
+                        Provider = ModelProviderEnum.Ollama,
+                        Kind = ModelEndpointKindEnum.Inference,
+                        Model = "qwen-a"
+                    }).ConfigureAwait(false);
+                    DateTime discoveredUtc = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc);
+                    await testDb.Driver.ModelEndpoints.UpdateDiscoveredContextAsync(created.Id, 16384, EndpointContextDiscovery.OllamaShowSource, discoveredUtc).ConfigureAwait(false);
+
+                    ModelEndpoint renamed = await service.UpdateAsync(auth, new ModelEndpoint
+                    {
+                        Id = created.Id,
+                        Name = "ep-renamed",
+                        BaseUrl = "http://127.0.0.1:11434",
+                        Provider = ModelProviderEnum.Ollama,
+                        Kind = ModelEndpointKindEnum.Inference,
+                        Model = "qwen-a"
+                    }).ConfigureAwait(false);
+                    AssertEqual(16384, renamed.DiscoveredContextLength, "renaming only preserves discovered context");
+
+                    ModelEndpoint changedModel = await service.UpdateAsync(auth, new ModelEndpoint
+                    {
+                        Id = created.Id,
+                        Name = "ep-renamed",
+                        BaseUrl = "http://127.0.0.1:11434",
+                        Provider = ModelProviderEnum.Ollama,
+                        Kind = ModelEndpointKindEnum.Inference,
+                        Model = "qwen-b"
+                    }).ConfigureAwait(false);
+                    AssertNull(changedModel.DiscoveredContextLength, "changing Model clears stale discovered context");
+                    AssertNull(changedModel.DiscoveredContextSource, "changing Model clears stale discovered source");
+                    AssertNull(changedModel.DiscoveredContextUtc, "changing Model clears stale discovered timestamp");
+                }
+            });
+
+            await RunTest("Settings hot reload copies prompt variant thresholds and repair normalizer captain id", () =>
+            {
+                ArmadaSettings target = new ArmadaSettings();
+                ArmadaSettings source = new ArmadaSettings
+                {
+                    PromptVariantCompactMaxContextTokens = 16384,
+                    PromptVariantLeanMaxContextTokens = 49152,
+                    OutputRepairNormalizerCaptainId = "cpt_normalizer"
+                };
+
+                target.ApplyHotReloadableFrom(source);
+                AssertEqual(16384, target.PromptVariantCompactMaxContextTokens, "Compact threshold copies on hot reload");
+                AssertEqual(49152, target.PromptVariantLeanMaxContextTokens, "Lean threshold copies on hot reload");
+                AssertEqual("cpt_normalizer", target.OutputRepairNormalizerCaptainId, "Normalizer captain id copies on hot reload");
+            });
+
+            await RunTest("DataExpiry purges stage_submissions rows of expired missions", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    DateTime old = DateTime.UtcNow.AddDays(-10);
+                    DateTime cutoff = DateTime.UtcNow.AddDays(-2);
+                    Vessel vessel = await testDb.Driver.Vessels.CreateAsync(new Vessel("exp-vessel", "https://github.com/test/repo.git")
+                    {
+                        TenantId = Constants.DefaultTenantId
+                    }).ConfigureAwait(false);
+                    Mission expired = await testDb.Driver.Missions.CreateAsync(new Mission("Expired mission", "Old work")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId,
+                        VesselId = vessel.Id,
+                        Status = MissionStatusEnum.Failed,
+                        CompletedUtc = old,
+                        CreatedUtc = old
+                    }).ConfigureAwait(false);
+                    await testDb.Driver.StageSubmissions!.CreateAsync(new StageSubmission
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId,
+                        MissionId = expired.Id,
+                        Kind = StageSubmissionKindEnum.Result,
+                        PayloadJson = "{\"text\":\"done\"}",
+                        Valid = true,
+                        CreatedUtc = old
+                    }).ConfigureAwait(false);
+                    AssertEqual(1, (await testDb.Driver.StageSubmissions.EnumerateByMissionAsync(expired.Id).ConfigureAwait(false)).Count);
+
+                    await testDb.Driver.DataExpiry.PurgeExpiredAsync(new DataExpiryCutoffs { RecordCutoffUtc = cutoff }).ConfigureAwait(false);
+                    AssertNull(await testDb.Driver.Missions.ReadAsync(expired.Id).ConfigureAwait(false), "expired mission is purged");
+                    AssertEqual(0, (await testDb.Driver.StageSubmissions.EnumerateByMissionAsync(expired.Id).ConfigureAwait(false)).Count,
+                        "stage_submissions of the expired mission are purged");
+                }
             });
         }
     }

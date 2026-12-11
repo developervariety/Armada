@@ -548,9 +548,10 @@ namespace Armada.Core.Settings
         }
 
         /// <summary>
-        /// Captain that runs the format-only repair turn when a stage's output fails its format contract. Null keeps
-        /// the repair on the captain that wrote the output. The repair is one tool-less restatement: it is accepted
-        /// only when it parses and adds no verdict, evidence, finding or mission the original lacked.
+        /// Captain that runs the format-only repair turn when a stage's output fails its format contract. Null
+        /// disables format-only repair so format misses take their full re-run. The repair is one tool-less
+        /// restatement: it is accepted only when it parses and adds no verdict, evidence, finding or mission the
+        /// original lacked.
         /// </summary>
         public string? OutputRepairNormalizerCaptainId
         {
@@ -1469,6 +1470,10 @@ namespace Armada.Core.Settings
             // file without an Admiral restart.
             ContextRetrieval ??= new ContextRetrievalSettings();
             ContextRetrieval.CopyFrom(source.ContextRetrieval);
+
+            PromptVariantCompactMaxContextTokens = source.PromptVariantCompactMaxContextTokens;
+            PromptVariantLeanMaxContextTokens = source.PromptVariantLeanMaxContextTokens;
+            OutputRepairNormalizerCaptainId = source.OutputRepairNormalizerCaptainId;
         }
 
         /// <summary>

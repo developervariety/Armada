@@ -155,6 +155,11 @@ namespace Armada.Core.Services
 
             ValidateShape(endpoint);
 
+            bool targetChanged = existing.Kind != endpoint.Kind
+                || existing.Provider != endpoint.Provider
+                || !String.Equals(existing.BaseUrl, endpoint.BaseUrl, StringComparison.Ordinal)
+                || !String.Equals(existing.Model, endpoint.Model, StringComparison.Ordinal);
+
             existing.Name = endpoint.Name;
             existing.Kind = endpoint.Kind;
             existing.Provider = endpoint.Provider;
@@ -163,6 +168,12 @@ namespace Armada.Core.Services
             existing.Dimensionality = endpoint.Dimensionality;
             existing.TimeoutMs = endpoint.TimeoutMs;
             existing.Enabled = endpoint.Enabled;
+            if (targetChanged)
+            {
+                existing.DiscoveredContextLength = null;
+                existing.DiscoveredContextSource = null;
+                existing.DiscoveredContextUtc = null;
+            }
             if (endpoint.ContextLengthSpecified) existing.ContextLength = endpoint.ContextLength;
             // Scope is an ownership boundary. It is immutable after creation, so an update request cannot
             // move a private endpoint to another visibility class or silently broaden its audience.
@@ -380,6 +391,7 @@ namespace Armada.Core.Services
         {
             result.ConfiguredContextLength = endpoint.ContextLength;
             result.EffectiveContextLength = EndpointContextDiscovery.WindowOf(endpoint);
+            if (!result.Success) return;
             if (!EndpointContextDiscovery.Applies(endpoint)) return;
             if (_Discover == null && _Probe != null) return;
 

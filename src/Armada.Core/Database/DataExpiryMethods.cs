@@ -313,7 +313,8 @@ namespace Armada.Core.Database
                             {
                                 related.Transaction = transaction;
                                 related.CommandText = "UPDATE missions SET parent_mission_id = NULL WHERE parent_mission_id = @key;"
-                                    + " DELETE FROM mission_attempt_provenance WHERE mission_id = @key;";
+                                    + " DELETE FROM mission_attempt_provenance WHERE mission_id = @key;"
+                                    + " DELETE FROM stage_submissions WHERE mission_id = @key;";
                                 ProductionFactSql.Add(related, "@key", key.Id);
                                 await related.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                             }

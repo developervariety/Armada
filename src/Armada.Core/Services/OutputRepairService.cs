@@ -11,11 +11,12 @@ namespace Armada.Core.Services
     /// line form or the scored findings section), a configured normalizer captain restates the same review once, with
     /// no tools, in the accepted form. The restatement is accepted only when all of these hold: the normalizer made no
     /// tool call; the restatement passes the same check that refused the original; every verdict marker in it names
-    /// the original verdict; and it adds no content: each word and each number in it already appears in the original
-    /// output, in the criteria the review is measured against, or in the fixed format vocabulary (scores 1 to 10 are
-    /// the one exception, so a finding can carry its frequency and severity). An accepted repair puts the restatement
-    /// first and keeps the original output verbatim after it as a quoted block, so the original text stays in the
-    /// record and its markers and headings no longer parse. The mission diff is never touched.
+    /// the original verdict; it adds no content (every word and number already appears in the original output, allowed
+    /// criteria text, or the fixed format vocabulary — no invented scores or line numbers); and it introduces no added
+    /// mission/finding markers, no additional MET criteria, no missing Acceptance Criteria section, and no conversion
+    /// from NOT MET to PASS. An accepted repair puts the restatement first and keeps the original output verbatim
+    /// after it as a quoted block, while every reader ignores text beneath the archive heading. The mission diff is
+    /// never touched.
     /// </summary>
     public static class OutputRepairService
     {
@@ -30,15 +31,18 @@ namespace Armada.Core.Services
         /// <summary>Largest restatement accepted, in characters.</summary>
         public const int MaximumRestatementLength = 262144;
 
-        /// <summary>Largest score a restatement may add (finding frequency and severity run from 1 to 10).</summary>
-        public const int MaximumAddedScore = 10;
-
         #endregion
 
         #region Private-Members
 
         private static readonly Regex _Word = new Regex(@"[A-Za-z][A-Za-z0-9_]*", RegexOptions.Compiled | RegexOptions.CultureInvariant);
         private static readonly Regex _Number = new Regex(@"(?<![A-Za-z0-9_])[0-9]+(?![A-Za-z0-9_])", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex _NotMetWord = new Regex(@"\bNOT\s+MET\b", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex _MetWord = new Regex(@"\bMET\b", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex _TableDividerLine = new Regex(@"^\s*\|?[\s:\-|]+\|?\s*$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex _TableHeaderLine = new Regex(@"^\s*\|[^|\r\n]*(?:criterion|requirement)\b.*\|", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex _FileLineEvidence = new Regex(@"[\w./\-]+:[1-9]\d*\b", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex _CommandEvidence = new Regex(@"\bcommand\s*:\s*(`[^`\r\n]+`)", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         private static readonly string[] _FormatVocabulary = new string[]
         {
@@ -107,10 +111,19 @@ namespace Armada.Core.Services
             string restatement = (reply.Text ?? String.Empty).Trim();
             if (restatement.Length == 0) return Refuse("the restatement is empty");
             if (restatement.Length > MaximumRestatementLength) return Refuse("the restatement is too long");
-            if (restatement.Contains(OriginalOutputHeading, StringComparison.Ordinal)) return Refuse("the restatement contains the repair heading");
+            if (restatement.Contains(OriginalOutputHeading, StringComparison.Ordinal)
+                || restatement.Contains(StageSubmissionService.OriginalOutputHeading, StringComparison.Ordinal))
+                return Refuse("the restatement contains the repair heading");
 
-            string? verdictProblem = CheckVerdict(restatement, expectedVerdict);
+            string? expected = StageSubmissionService.NormalizeVerdict(expectedVerdict);
+            string? verdictProblem = CheckVerdict(restatement, expected);
             if (verdictProblem != null) return Refuse(verdictProblem);
+
+            if (expected == "PASS" && _NotMetWord.IsMatch(originalOutput!))
+                return Refuse("the original output reports a NOT MET criterion");
+
+            string? structureProblem = CheckStructurePreservation(originalOutput!, restatement, expected!);
+            if (structureProblem != null) return Refuse(structureProblem);
 
             string? addition = FindAddedContent(originalOutput!, restatement, allowedSources);
             if (addition != null) return Refuse("the restatement adds content not in the original: " + addition);
@@ -128,9 +141,47 @@ namespace Armada.Core.Services
         /// <returns>The repaired output.</returns>
         public static string Combine(string restatement, string originalOutput)
         {
+            return (restatement ?? String.Empty).TrimEnd() + QuoteOriginalBlock(OriginalOutputHeading, originalOutput ?? String.Empty);
+        }
+
+        /// <summary>
+        /// Return the active portion of stage output before any archived original output heading written by
+        /// format repair or typed submission combination.
+        /// </summary>
+        /// <param name="text">Stage output.</param>
+        /// <returns>The active output preceding the archived original heading.</returns>
+        public static string StripArchivedOriginal(string? text)
+        {
+            if (String.IsNullOrEmpty(text)) return String.Empty;
+            if (text.IndexOf(OriginalOutputHeading, StringComparison.Ordinal) < 0
+                && text.IndexOf(StageSubmissionService.OriginalOutputHeading, StringComparison.Ordinal) < 0)
+            {
+                return text;
+            }
+
+            string normalized = text.Replace("\r\n", "\n");
+            string[] lines = normalized.Split('\n');
+            List<string> active = new List<string>(lines.Length);
+            foreach (string line in lines)
+            {
+                string trimmed = line.Trim();
+                if (String.Equals(trimmed, OriginalOutputHeading, StringComparison.Ordinal)
+                    || String.Equals(trimmed, StageSubmissionService.OriginalOutputHeading, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                active.Add(line);
+            }
+
+            return String.Join("\n", active).TrimEnd('\n');
+        }
+
+        internal static string QuoteOriginalBlock(string heading, string original)
+        {
             StringBuilder sb = new StringBuilder();
-            sb.Append((restatement ?? String.Empty).TrimEnd()).Append("\n\n").Append(OriginalOutputHeading).Append('\n');
-            foreach (string line in (originalOutput ?? String.Empty).Replace("\r\n", "\n").Split('\n'))
+            sb.Append("\n\n").Append(heading).Append('\n');
+            foreach (string line in (original ?? String.Empty).Replace("\r\n", "\n").Split('\n'))
                 sb.Append("> ").Append(line).Append('\n');
             return sb.ToString().TrimEnd('\n');
         }
@@ -175,7 +226,6 @@ namespace Armada.Core.Services
                 string normalized = match.Value.TrimStart('0');
                 if (normalized.Length == 0) normalized = "0";
                 if (numbers.Contains(normalized)) continue;
-                if (Int32.TryParse(normalized, out int value) && value >= 1 && value <= MaximumAddedScore) continue;
                 return match.Value;
             }
 
@@ -191,9 +241,8 @@ namespace Armada.Core.Services
             return new OutputRepairDecision { Accepted = false, Reason = reason };
         }
 
-        private static string? CheckVerdict(string restatement, string expectedVerdict)
+        private static string? CheckVerdict(string restatement, string? expected)
         {
-            string? expected = StageSubmissionService.NormalizeVerdict(expectedVerdict);
             if (expected == null) return "the original verdict is unknown";
             int markers = 0;
             foreach (ProgressParser.ProgressSignal signal in ProgressParser.ParseAll(restatement))
@@ -206,6 +255,147 @@ namespace Armada.Core.Services
             }
 
             return markers == 0 ? "the restatement has no [ARMADA:VERDICT] line" : null;
+        }
+
+        private static string? CheckStructurePreservation(string originalOutput, string restatement, string expected)
+        {
+            int originalMissions = CountMarkerLines(originalOutput, "mission", "[ARMADA:MISSION]");
+            int restatedMissions = CountMarkerLines(restatement, "mission", "[ARMADA:MISSION]");
+            if (restatedMissions > originalMissions)
+                return "the restatement adds an [ARMADA:MISSION] marker";
+
+            int originalFindings = CountPrefixLines(originalOutput, "[ARMADA:FINDING]");
+            int restatedFindings = CountPrefixLines(restatement, "[ARMADA:FINDING]");
+            if (expected == "PASS" && restatedFindings > originalFindings)
+                return "the restatement adds an [ARMADA:FINDING] marker";
+            if (expected != "PASS")
+            {
+                if (originalFindings > 0 && restatedFindings > originalFindings)
+                    return "the restatement adds an [ARMADA:FINDING] marker";
+                if (originalFindings == 0 && restatedFindings > 0)
+                {
+                    string findingsSource = JudgeAcceptanceWalk.ExtractSection(originalOutput, "Findings") ?? originalOutput;
+                    int maxOriginalLines = CountNonEmptyContentLines(findingsSource);
+                    if (restatedFindings > maxOriginalLines)
+                        return "the restatement adds more findings than the original output";
+                }
+            }
+
+            if (expected == "PASS")
+            {
+                string? restatedWalk = JudgeAcceptanceWalk.ExtractSection(restatement, JudgeAcceptanceWalk.SectionName);
+                if (!String.IsNullOrWhiteSpace(restatedWalk))
+                {
+                    string? originalWalk = JudgeAcceptanceWalk.ExtractSection(originalOutput, JudgeAcceptanceWalk.SectionName);
+                    if (String.IsNullOrWhiteSpace(originalWalk))
+                        return "the restatement adds an Acceptance Criteria section missing from the original";
+
+                    int originalCriterionLines = CountWalkCriterionLines(originalWalk!);
+                    int restatedMetLines = CountMetLines(restatedWalk!);
+                    if (restatedMetLines > originalCriterionLines)
+                        return "the restatement adds more MET criteria than the original Acceptance Criteria section";
+
+                    foreach (Match evidence in _FileLineEvidence.Matches(restatedWalk!))
+                    {
+                        if (!originalOutput.Contains(evidence.Value, StringComparison.OrdinalIgnoreCase))
+                            return "the restatement adds evidence not in the original: " + evidence.Value;
+                    }
+
+                    foreach (Match evidence in _CommandEvidence.Matches(restatedWalk!))
+                    {
+                        string commandText = evidence.Groups[1].Value;
+                        if (!originalOutput.Contains(commandText, StringComparison.OrdinalIgnoreCase))
+                            return "the restatement adds evidence not in the original: " + commandText;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static int CountMarkerLines(string text, string type, string prefix)
+        {
+            int count = 0;
+            foreach (string rawLine in text.Replace("\r\n", "\n").Split('\n'))
+            {
+                ProgressParser.ProgressSignal? signal = ProgressParser.TryParse(rawLine);
+                if ((signal != null && String.Equals(signal.Type, type, StringComparison.Ordinal))
+                    || rawLine.Trim().StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        private static int CountPrefixLines(string text, string prefix)
+        {
+            int count = 0;
+            foreach (string rawLine in text.Replace("\r\n", "\n").Split('\n'))
+            {
+                if (rawLine.Trim().StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) count++;
+            }
+
+            return count;
+        }
+
+        private static int CountNonEmptyContentLines(string text)
+        {
+            int count = 0;
+            foreach (string rawLine in text.Replace("\r\n", "\n").Split('\n'))
+            {
+                string trimmed = rawLine.Trim();
+                if (trimmed.Length == 0 || trimmed.StartsWith("#", StringComparison.Ordinal)
+                    || trimmed.StartsWith("[ARMADA:VERDICT]", StringComparison.OrdinalIgnoreCase)
+                    || trimmed == "---"
+                    || String.Equals(trimmed, "(none)", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                count++;
+            }
+
+            return count;
+        }
+
+        private static int CountWalkCriterionLines(string walkSection)
+        {
+            int count = 0;
+            foreach (string rawLine in walkSection.Replace("\r\n", "\n").Split('\n'))
+            {
+                string trimmed = rawLine.Trim();
+                if (trimmed.Length == 0) continue;
+                if (trimmed.StartsWith("[ARMADA:", StringComparison.OrdinalIgnoreCase)
+                    || trimmed.StartsWith("[verdict]", StringComparison.OrdinalIgnoreCase)
+                    || trimmed.StartsWith("#", StringComparison.Ordinal)
+                    || trimmed == "---")
+                {
+                    continue;
+                }
+                if (_TableDividerLine.IsMatch(trimmed) || _TableHeaderLine.IsMatch(trimmed)) continue;
+                count++;
+            }
+
+            return count;
+        }
+
+        private static int CountMetLines(string walkSection)
+        {
+            int count = 0;
+            foreach (string rawLine in walkSection.Replace("\r\n", "\n").Split('\n'))
+            {
+                string trimmed = rawLine.Trim();
+                if (trimmed.StartsWith("[ARMADA:", StringComparison.OrdinalIgnoreCase)
+                    || trimmed.StartsWith("[verdict]", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (_MetWord.IsMatch(rawLine)) count++;
+            }
+
+            return count;
         }
 
         private static void AddTokens(string? text, HashSet<string> words, HashSet<string> numbers)

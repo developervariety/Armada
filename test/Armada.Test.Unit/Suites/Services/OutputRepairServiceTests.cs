@@ -4,10 +4,16 @@ namespace Armada.Test.Unit.Suites.Services
     using System.Collections.Generic;
     using System.Diagnostics.Metrics;
     using System.Threading.Tasks;
+    using SyslogLogging;
     using Armada.Core;
+    using Armada.Core.Enums;
     using Armada.Core.Models;
     using Armada.Core.Services;
+    using Armada.Core.Services.Interfaces;
+    using Armada.Core.Settings;
     using Armada.Test.Common;
+    using Armada.Test.Unit.TestHelpers;
+    using TestResourcePressure = global::Test.Shared.Infrastructure.TestResourcePressure;
 
     /// <summary>
     /// The format-only repair rule: a tool-less restatement is accepted only when it passes the refusing check, keeps
@@ -73,9 +79,228 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertNull(OutputRepairService.FindAddedContent("alpha beta 42", "Alpha beta 42 MET evidence", null), "known words, format words and known numbers add nothing");
                 AssertEqual("gamma", OutputRepairService.FindAddedContent("alpha beta", "alpha gamma", null), "an unknown word is named");
                 AssertNull(OutputRepairService.FindAddedContent("alpha", "alpha criterion text", new[] { "criterion text" }), "criteria words are allowed");
-                AssertNull(OutputRepairService.FindAddedContent("finding about alpha", "finding about alpha frequency 3 severity 7", null), "scores from 1 to 10 are allowed");
+                AssertNull(OutputRepairService.FindAddedContent("finding about alpha 3 7", "finding about alpha frequency 3 severity 7", null), "scores already present in the original are allowed");
+                AssertEqual("3", OutputRepairService.FindAddedContent("finding about alpha", "finding about alpha frequency 3 severity 7", null), "invented scores from 1 to 10 are refused");
                 AssertEqual("42", OutputRepairService.FindAddedContent("alpha", "alpha 42", null), "a larger new number is named");
             });
+
+            await RunTest("Format repair blocks NOT MET flipping, unchecked criteria fabrication, added markers, and reader quoting leaks", () =>
+            {
+                string notMetTable =
+                    "## Completeness\nDetailed review narrative across files.\n" +
+                    "## Acceptance Criteria\n" +
+                    "| Gate stays green | NOT MET | src/Gate.cs:40 |\n" +
+                    "[ARMADA:VERDICT] PASS";
+                string flippedPass =
+                    "## Completeness\nDetailed review narrative across files.\n" +
+                    "## Acceptance Criteria\n" +
+                    "- Gate stays green -- MET. src/Gate.cs:40\n" +
+                    "[ARMADA:VERDICT] PASS";
+                OutputRepairDecision notMetDecision = OutputRepairService.Evaluate(notMetTable, Reply(flippedPass), "PASS", Criteria, PassesLineForm);
+                AssertFalse(notMetDecision.Accepted, "PASS repair is refused when original contains NOT MET");
+
+                string oneMetOriginal =
+                    "## Completeness\nDetailed review narrative.\n" +
+                    "## Acceptance Criteria\n" +
+                    "| Gate stays green | MET | src/Gate.cs:40 |\n" +
+                    "[ARMADA:VERDICT] PASS";
+                string fabricatedSecondMet =
+                    "## Completeness\nDetailed review narrative.\n" +
+                    "## Acceptance Criteria\n" +
+                    "- Gate stays green -- MET. src/Gate.cs:40\n" +
+                    "- Gate stays green -- MET. src/Gate.cs:40\n" +
+                    "[ARMADA:VERDICT] PASS";
+                OutputRepairDecision extraMetDecision = OutputRepairService.Evaluate(oneMetOriginal, Reply(fabricatedSecondMet), "PASS", Criteria, PassesLineForm);
+                AssertFalse(extraMetDecision.Accepted, "PASS repair is refused when it emits more MET criteria than the original Acceptance Criteria lines");
+
+                string missingWalkOriginal = "## Completeness\nAll done Gate stays green src/Gate.cs:40.\n[ARMADA:VERDICT] PASS";
+                OutputRepairDecision synthWalkDecision = OutputRepairService.Evaluate(missingWalkOriginal, Reply(flippedPass), "PASS", Criteria, PassesLineForm);
+                AssertFalse(synthWalkDecision.Accepted, "PASS repair cannot synthesize an Acceptance Criteria section missing from the original");
+
+                string failOriginal = "## Completeness\nBuild fails.\n## Findings\nIssue A\n[ARMADA:VERDICT] FAIL";
+                string addedFinding = failOriginal.Replace("Issue A", "[ARMADA:FINDING] {\"id\":\"f1\",\"text\":\"Issue A\",\"frequency\":1,\"severity\":1,\"criterion\":null,\"rule\":null}\n[ARMADA:FINDING] {\"id\":\"f2\",\"text\":\"Issue A\",\"frequency\":1,\"severity\":1,\"criterion\":null,\"rule\":null}");
+                AssertFalse(OutputRepairService.Evaluate(failOriginal, Reply(addedFinding), "FAIL", null, _ => true).Accepted,
+                    "format repair cannot emit more finding markers than original finding lines");
+
+                string addedMission = Original.Replace("All done.", "All done.\n[ARMADA:MISSION] Added slice");
+                AssertFalse(OutputRepairService.Evaluate(Original, Reply(addedMission), "PASS", Criteria, _ => true).Accepted,
+                    "format repair cannot add an [ARMADA:MISSION] marker");
+
+                string quotedTrap =
+                    "## Completeness\nActive short text.\n" +
+                    "[ARMADA:VERDICT] PASS\n\n" +
+                    OutputRepairService.OriginalOutputHeading + "\n" +
+                    "> ## Correctness\n" +
+                    "> ## Tests\n" +
+                    "> ## Failure Modes\n" +
+                    "> Additional long archived narrative that must never satisfy the active section or narrative checks in any completion parser.\n" +
+                    "> FAIL";
+                AssertFalse(JudgeReviewSections.Contains(quotedTrap, "Correctness"), "JudgeReviewSections ignores headings under archived original heading");
+                AssertEqual("PASS", JudgeOutputParser.ParseVerdictLabel(new Mission("J") { AgentOutput = quotedTrap, Status = MissionStatusEnum.InProgress }),
+                    "JudgeOutputParser ignores trailing bare verdict lines in quoted original");
+                AssertEqual(MissionService.JudgeVerdict.Pass, MissionService.ParseJudgeVerdict(quotedTrap),
+                    "MissionService.ParseJudgeVerdict reads active portion only");
+                AssertFalse(MissionService.ExtractJudgeNarrative(quotedTrap).Contains("archived", StringComparison.Ordinal),
+                    "MissionService.ExtractJudgeNarrative ignores archived original narrative");
+            });
+
+            await RunTest("MissionService enforces RequiresReview skip, single repair limit, and blocks FAIL-to-PASS promotion end-to-end", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    LoggingModule logging = new LoggingModule();
+                    logging.Settings.EnableConsole = false;
+                    ArmadaSettings settings = new ArmadaSettings { OutputRepairNormalizerCaptainId = "cpt_norm" };
+                    StubGitService git = new StubGitService();
+                    IDockService dock = new DockService(logging, testDb.Driver, settings, git);
+                    ICaptainService captains = new CaptainService(logging, testDb.Driver, settings, git, dock);
+                    MissionService missionService = new MissionService(logging, testDb.Driver, settings, dock, captains, resourcePressureAdmission: TestResourcePressure.Unconstrained(settings));
+
+                    Vessel vessel = await testDb.Driver.Vessels.CreateAsync(new Vessel("repair-e2e", "https://github.com/test/repo.git")
+                    {
+                        TenantId = Constants.DefaultTenantId
+                    }).ConfigureAwait(false);
+                    Voyage voyage = await testDb.Driver.Voyages.CreateAsync(new Voyage("Repair e2e")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        Status = VoyageStatusEnum.InProgress
+                    }).ConfigureAwait(false);
+
+                    Captain reviewedCaptain = await testDb.Driver.Captains.CreateAsync(new Captain("cpt-reviewed")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        State = CaptainStateEnum.Working
+                    }).ConfigureAwait(false);
+                    Mission reviewed = await testDb.Driver.Missions.CreateAsync(new Mission("Reviewed judge", "## Acceptance Criteria\n- Gate stays green\n")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId,
+                        VesselId = vessel.Id,
+                        VoyageId = voyage.Id,
+                        CaptainId = reviewedCaptain.Id,
+                        Persona = "Judge",
+                        RequiresReview = true,
+                        Status = MissionStatusEnum.InProgress
+                    }).ConfigureAwait(false);
+                    reviewedCaptain.CurrentMissionId = reviewed.Id;
+                    await testDb.Driver.Captains.UpdateAsync(reviewedCaptain).ConfigureAwait(false);
+
+                    int repairCalls = 0;
+                    missionService.OnRepairOutput = (req, ct) =>
+                    {
+                        repairCalls++;
+                        return Task.FromResult(new OutputRepairReply { Success = false, Error = "should not run" });
+                    };
+                    missionService.OnGetMissionOutput = _ =>
+                        "## Completeness\nAll checks done carefully across all files.\n## Correctness\nMatches contract cleanly without regression.\n" +
+                        "## Tests\nAll unit suites verified and passing.\n## Failure Modes\nNo unresolved failure path exists.\n" +
+                        "## Acceptance Criteria\n| Gate stays green | MET | src/Gate.cs:40 |\n[ARMADA:VERDICT] PASS";
+                    await missionService.HandleCompletionAsync(reviewedCaptain, reviewed.Id).ConfigureAwait(false);
+                    AssertEqual(0, repairCalls, "RequiresReview stages are never repaired");
+
+                    const string commit = "abcdef1234567890abcdef1234567890abcdef12";
+                    await testDb.Driver.CheckRuns.CreateAsync(new CheckRun
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        VoyageId = voyage.Id,
+                        Type = CheckRunTypeEnum.Build,
+                        Status = CheckRunStatusEnum.Passed,
+                        Command = "dotnet build",
+                        CommitHash = commit,
+                        StartedUtc = DateTime.UtcNow,
+                        CompletedUtc = DateTime.UtcNow
+                    }).ConfigureAwait(false);
+                    await testDb.Driver.CheckRuns.CreateAsync(new CheckRun
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        VoyageId = voyage.Id,
+                        Type = CheckRunTypeEnum.UnitTest,
+                        Status = CheckRunStatusEnum.Passed,
+                        Command = "dotnet test",
+                        CommitHash = commit,
+                        StartedUtc = DateTime.UtcNow,
+                        CompletedUtc = DateTime.UtcNow
+                    }).ConfigureAwait(false);
+
+                    Captain passCaptain = await testDb.Driver.Captains.CreateAsync(new Captain("cpt-pass")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        State = CaptainStateEnum.Working
+                    }).ConfigureAwait(false);
+                    Mission passJudge = await testDb.Driver.Missions.CreateAsync(new Mission("Layout pass", "## Acceptance Criteria\n- Gate stays green\n")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId,
+                        VesselId = vessel.Id,
+                        VoyageId = voyage.Id,
+                        CaptainId = passCaptain.Id,
+                        Persona = "Judge",
+                        CommitHash = commit,
+                        Status = MissionStatusEnum.InProgress
+                    }).ConfigureAwait(false);
+                    passCaptain.CurrentMissionId = passJudge.Id;
+                    await testDb.Driver.Captains.UpdateAsync(passCaptain).ConfigureAwait(false);
+
+                    string passOriginal =
+                        "## Completeness\nAll checks done carefully across all modified production files.\n" +
+                        "## Correctness\nMatches contract cleanly without regression or uncovered branches.\n" +
+                        "## Tests\nAll unit suites verified and passing cleanly.\n" +
+                        "## Failure Modes\nNo unresolved failure path exists anywhere.\n" +
+                        "## Acceptance Criteria\n| Gate stays green | MET | src/Gate.cs:40 |\n[ARMADA:VERDICT] PASS";
+                    string passRestated = passOriginal.Replace("| Gate stays green | MET | src/Gate.cs:40 |", "- Gate stays green -- MET. src/Gate.cs:40");
+                    missionService.OnGetMissionOutput = _ => passOriginal;
+                    missionService.OnRepairOutput = (req, ct) =>
+                    {
+                        repairCalls++;
+                        return Task.FromResult(new OutputRepairReply { Success = true, Text = passRestated });
+                    };
+                    await missionService.HandleCompletionAsync(passCaptain, passJudge.Id).ConfigureAwait(false);
+                    AssertEqual(1, repairCalls, "normalizer runs once for acceptance format miss");
+                    Mission? repairedPass = await testDb.Driver.Missions.ReadAsync(passJudge.Id).ConfigureAwait(false);
+                    AssertEqual(MissionStatusEnum.WorkProduced, repairedPass!.Status, "repaired PASS enters WorkProduced");
+                    AssertTrue(OutputRepairService.IsRepaired(repairedPass.AgentOutput), "repaired output carries archived heading");
+                    List<ArmadaEvent> repairEvents = await testDb.Driver.Events.EnumerateByTypeAsync(OutputRepairService.RepairedEventType).ConfigureAwait(false);
+                    AssertTrue(repairEvents.Exists(e => e.MissionId == passJudge.Id), "mission.output_repaired event is recorded");
+
+                    Captain failCaptain = await testDb.Driver.Captains.CreateAsync(new Captain("cpt-fail")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        State = CaptainStateEnum.Working
+                    }).ConfigureAwait(false);
+                    Mission failJudge = await testDb.Driver.Missions.CreateAsync(new Mission("Fail judge", "Review work.")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId,
+                        VesselId = vessel.Id,
+                        VoyageId = voyage.Id,
+                        CaptainId = failCaptain.Id,
+                        Persona = "Judge",
+                        CommitHash = commit,
+                        Status = MissionStatusEnum.InProgress
+                    }).ConfigureAwait(false);
+                    failCaptain.CurrentMissionId = failJudge.Id;
+                    await testDb.Driver.Captains.UpdateAsync(failCaptain).ConfigureAwait(false);
+
+                    string failOriginal =
+                        "## Completeness\nMinor concern rated frequency 1 severity 1 at Foo.cs:9.\n" +
+                        "## Findings\nMinor issue at Foo.cs:9 frequency 1 severity 1 id f1.\n" +
+                        "[ARMADA:VERDICT] FAIL";
+                    string failRestatedLow =
+                        "## Completeness\nMinor concern rated frequency 1 severity 1 at Foo.cs:9.\n" +
+                        "## Findings\n" +
+                        "[ARMADA:FINDING] {\"id\":\"f1\",\"text\":\"Minor issue at Foo.cs:9\",\"frequency\":1,\"severity\":1,\"criterion\":null,\"rule\":null}\n" +
+                        "[ARMADA:VERDICT] FAIL";
+                    missionService.OnGetMissionOutput = _ => failOriginal;
+                    missionService.OnRepairOutput = (req, ct) =>
+                    {
+                        repairCalls++;
+                        return Task.FromResult(new OutputRepairReply { Success = true, Text = failRestatedLow });
+                    };
+                    await missionService.HandleCompletionAsync(failCaptain, failJudge.Id).ConfigureAwait(false);
+                    Mission? afterFail = await testDb.Driver.Missions.ReadAsync(failJudge.Id).ConfigureAwait(false);
+                    AssertEqual(MissionStatusEnum.Failed, afterFail!.Status, "finding-format repair on FAIL must never flip FAIL into PASS / WorkProduced");
+                }
+            }).ConfigureAwait(false);
 
             await RunTest("Stage metric labels are a closed vocabulary with no record ids", () =>
             {

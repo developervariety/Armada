@@ -91,8 +91,9 @@ namespace Armada.Core
         {
             if (String.IsNullOrWhiteSpace(report) || String.IsNullOrWhiteSpace(section)) return false;
 
+            string active = Armada.Core.Services.OutputRepairService.StripArchivedOriginal(report);
             string pattern = @"^(?:\d+[\.\)]\s*)?" + Regex.Escape(section) + @"(?:$|[\s:\-\u2013\u2014(].*$)";
-            foreach (string rawLine in report.Replace("\r\n", "\n").Split('\n'))
+            foreach (string rawLine in active.Replace("\r\n", "\n").Split('\n'))
             {
                 string normalized = rawLine.Trim().Trim('*', '_', '`', '#', '>', '-', ' ', ':').Trim();
                 if (String.IsNullOrEmpty(normalized)) continue;

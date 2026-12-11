@@ -409,7 +409,7 @@ namespace Armada.Core.Services
         /// <summary>
         /// Verdict extracted from a judge mission's output.
         /// </summary>
-        private enum JudgeVerdict
+        internal enum JudgeVerdict
         {
             None,
             Pass,
@@ -3445,8 +3445,8 @@ namespace Armada.Core.Services
             // output buffer. Without this ordering, AgentOutput is null and
             // DetectNoOpCompletion cannot distinguish a false-complete from a
             // legitimate short mission.
-            // A valid typed submission of this attempt is appended after the captured output, so the stage
-            // parsers read it first and the captain's printed markers stay as the fallback.
+            // A valid typed submission of this attempt comes first while captured printed output stays preserved as a
+            // quoted block below it, so stage parsers read the authoritative submission and marker text stays fallback.
             StageSubmission? preferredSubmission = await ReadPreferredSubmissionAsync(mission, token).ConfigureAwait(false);
             if (OnGetMissionOutput != null || preferredSubmission != null)
             {
@@ -3868,18 +3868,20 @@ namespace Armada.Core.Services
                     || (verdict == JudgeVerdict.Pass && JudgeFindingTriage.HasSection(mission.AgentOutput)))
                     && JudgeCriterionConflicts.Extract(mission.AgentOutput).Count == 0)
                 {
+                    bool findingFormatRepaired = false;
                     findingTriage = await EvaluateJudgeFindingsAsync(mission, verdict == JudgeVerdict.Pass, token).ConfigureAwait(false);
                     if (!findingTriage.IsValid && !JudgeFindingTriage.HasCorrection(mission.Description))
                     {
                         // One tool-less format-only restatement before the full re-run. It is accepted only when
-                        // the same finding check passes and it adds no verdict, evidence, finding or mission.
+                        // the same finding check passes and it adds no verdict, evidence, finding, score or mission.
                         int findingThreshold = findingTriage.Threshold;
                         bool allowEmptyFindings = verdict == JudgeVerdict.Pass;
                         if (await TryRepairOutputFormatAsync(mission, ArmadaMetrics.RepairJudgeFindingFormat, findingTriage.Error,
                             JudgeFindingTriage.OutputInstruction, JudgeVerdictLabel(verdict),
-                            await ReadRepairCriteriaAsync(mission, null, token).ConfigureAwait(false),
+                            null,
                             text => JudgeFindingTriage.Evaluate(text, findingThreshold, allowEmptyFindings).IsValid, token).ConfigureAwait(false))
                         {
+                            findingFormatRepaired = true;
                             if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
                             else if (!await completionWrites.SaveAsync(mission, token).ConfigureAwait(false)) return;
                             findingTriage = await EvaluateJudgeFindingsAsync(mission, allowEmptyFindings, token).ConfigureAwait(false);
@@ -3891,7 +3893,10 @@ namespace Armada.Core.Services
                         findingFormatMiss = !JudgeFindingTriage.HasCorrection(mission.Description);
                         if (!findingFormatMiss) verdict = JudgeVerdict.Fail;
                     }
-                    else if (findingTriage.EligibleForPassGates) verdict = JudgeVerdict.Pass;
+                    else if (findingTriage.EligibleForPassGates && !(findingFormatRepaired && parsedVerdict != JudgeVerdict.Pass))
+                    {
+                        verdict = JudgeVerdict.Pass;
+                    }
                     else if (verdict == JudgeVerdict.Pass && findingTriage.Blocking.Count > 0) verdict = JudgeVerdict.NeedsRevision;
                 }
                 if (verdict == JudgeVerdict.Pass)
@@ -3904,7 +3909,8 @@ namespace Armada.Core.Services
                     IReadOnlyList<string>? currentCriteria = await ReadCurrentAcceptanceCriteriaAsync(mission, token).ConfigureAwait(false);
                     JudgePassValidation ruleValidation = EvaluateJudgePassValidation(mission.AgentOutput, mission.IsReadOnlyMode, mission.Description, currentCriteria);
                     if (IsAcceptanceFormatMiss(ruleValidation.Category, ruleValidation.FailureReason)
-                        && !HasAcceptanceFormatCorrection(mission.Description))
+                        && !HasAcceptanceFormatCorrection(mission.Description)
+                        && !String.IsNullOrWhiteSpace(JudgeAcceptanceWalk.ExtractSection(mission.AgentOutput, JudgeAcceptanceWalk.SectionName)))
                     {
                         // One tool-less format-only restatement before the full re-run. It must pass this same
                         // PASS validation and add no verdict, evidence, finding or mission; the Check gate below
@@ -3914,7 +3920,7 @@ namespace Armada.Core.Services
                         IReadOnlyList<string>? repairCriteria = currentCriteria;
                         if (await TryRepairOutputFormatAsync(mission, ArmadaMetrics.RepairJudgeAcceptanceFormat, ruleValidation.FailureReason,
                             AcceptanceCriteriaLineForm, "PASS",
-                            await ReadRepairCriteriaAsync(mission, currentCriteria, token).ConfigureAwait(false),
+                            null,
                             text => EvaluateJudgePassValidation(text, repairReportOnly, repairBrief, repairCriteria).Category == ReviewSubstanceRuleCategory.Valid,
                             token).ConfigureAwait(false))
                         {
@@ -14161,11 +14167,12 @@ namespace Armada.Core.Services
             };
         }
 
-        private static JudgeVerdict ParseJudgeVerdict(string? agentOutput)
+        internal static JudgeVerdict ParseJudgeVerdict(string? agentOutput)
         {
-            if (String.IsNullOrEmpty(agentOutput)) return JudgeVerdict.None;
+            string activeOutput = OutputRepairService.StripArchivedOriginal(agentOutput);
+            if (String.IsNullOrEmpty(activeOutput)) return JudgeVerdict.None;
 
-            string[] lines = agentOutput.Replace("\r\n", "\n").Split('\n');
+            string[] lines = activeOutput.Replace("\r\n", "\n").Split('\n');
 
             // The FIRST canonical [ARMADA:VERDICT] line is the verdict. A reviewer whose process
             // outlives its verdict can be prompted into reviewing again, and a later verdict produced
@@ -14299,12 +14306,13 @@ namespace Armada.Core.Services
             }
         }
 
-        private static string ExtractJudgeNarrative(string agentOutput)
+        internal static string ExtractJudgeNarrative(string agentOutput)
         {
-            if (String.IsNullOrWhiteSpace(agentOutput)) return String.Empty;
+            string activeOutput = OutputRepairService.StripArchivedOriginal(agentOutput);
+            if (String.IsNullOrWhiteSpace(activeOutput)) return String.Empty;
 
             List<string> lines = new List<string>();
-            string[] split = agentOutput.Replace("\r\n", "\n").Split('\n');
+            string[] split = activeOutput.Replace("\r\n", "\n").Split('\n');
 
             foreach (string rawLine in split)
             {

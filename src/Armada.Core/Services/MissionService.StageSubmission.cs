@@ -7,6 +7,8 @@ namespace Armada.Core.Services
 
     public partial class MissionService
     {
+        #region Private-Methods
+
         /// <summary>
         /// Read the typed submission completion should prefer for this attempt. A read failure is logged with its
         /// reason and completion falls back to the captain's marker text.
@@ -29,5 +31,7 @@ namespace Armada.Core.Services
                 return null;
             }
         }
+
+        #endregion
     }
 }
