@@ -36,8 +36,9 @@ namespace Armada.Core.Services
             List<Captain> idle = roster.Where(item => item.State == CaptainStateEnum.Idle).ToList();
             if (idle.Count == 0) return null;
 
+            Func<Captain, int?> servedContextOf = await ReadServedContextLookupAsync(idle, token).ConfigureAwait(false);
             Dictionary<string, string> reasons = CaptainAssignmentEligibility.ExplainRoster(
-                _Settings.ModelTier, mission, roster, null, _CaptainQuarantine.IsQuarantined, ReservationHolderOf);
+                _Settings.ModelTier, mission, roster, null, _CaptainQuarantine.IsQuarantined, ReservationHolderOf, servedContextOf);
             foreach (Captain captain in idle)
             {
                 if (!reasons.TryGetValue(captain.Id, out string? reason)

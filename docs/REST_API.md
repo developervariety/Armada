@@ -2508,6 +2508,25 @@ mission session token reads only its own mission.
 
 ---
 
+
+#### GET /api/v1/missions/{id}/submissions
+
+Lists the typed plan, verdict and result submissions a captain made for the mission through the MCP submit tools
+(`armada_submit_plan`, `armada_submit_verdict`, `armada_submit_result`), newest first. Each row carries the kind, the
+persona and captain that submitted, the attempt it belongs to, the stored payload, whether the stage's parser accepted
+it, and the parser's errors when it did not. REST and MCP `get_mission_submissions` read through one reader, which
+resolves the mission through the caller's scope first. A mission outside that scope answers `404`, and a mission
+session token reads only its own mission. The rows are deleted with the mission.
+
+**Path Parameters:**
+| Parameter | Description |
+|---|---|
+| `id` | Mission ID (`msn_` prefix) |
+
+**Response:** `200 OK` - a [StageSubmissionReport](#stagesubmissionreport).
+
+---
+
 #### GET /api/v1/missions/{id}/log
 
 Returns the session log (captured stdout/stderr) for a mission. Log files are written to disk when a captain executes a mission. Supports pagination via query parameters. When the canonical log is empty or absent, the newest non-empty sidecar log (`<id>.*.log`) is read. REST, WebSocket `get_mission_log` and MCP `armada_get_mission_log` read the page through one reader: runtime noise is filtered, a negative offset reads as 0, the line count is at least 1, and secret-shaped values are redacted.
@@ -5523,6 +5542,7 @@ A recorded event representing a state change in the system.
 - `mission.status_changed` - Mission status transitioned
 - `mission.completed` - Mission completed successfully
 - `mission.failed` - Mission failed
+- `mission.output_repaired` - A Judge review that failed a format check was restated once, on format only, by the configured normalizer captain and accepted; the payload names the repair kind, the normalizer captain, the check's reason and the SHA-256 of the original and repaired output. The original output stays quoted below the restatement
 - `captain.launched` - Captain agent process started
 - `captain.stopped` - A captain stop stopped the agent process. A process that was already gone records nothing. The stopped process's non-zero exit (a kill reads as exit 137) is recorded as `captain.process_exit_ignored` naming the stop, never as an out-of-memory kill, and the path that requested the stop sets the mission's next state
 - `captain.stop_refused` - A stop left the agent process running; the message names the reason (`process_identity_unverified`, `process_identifier_reused`, `kill_failed`)
@@ -5964,6 +5984,24 @@ A mission launch and an Ask turn on that endpoint apply the options. Read-only t
 
 An endpoint can read its API key from a server-only file instead of a stored key. `modelEndpointCredentials` in settings.json holds `directory` (an absolute path) and `files`, a map from endpoint ID to one file name in that directory. The file must be a regular file, not a symbolic link, mode `0400`, at most 8192 bytes, one line, and in a directory that is not a symbolic link. The key is read each time a mission or Ask runtime is built for the endpoint. It is held only in memory for that runtime, and is never stored on the endpoint, returned by a route or tool, or written to a log. An endpoint that has a stored key and a mapped file, or whose file fails a check, builds no runtime; the error names the endpoint and the failed check, never the file content. The validate route and health checks use the stored key only. File credentials are available on Unix hosts only.
 
+### Model endpoint context window
+
+An inference endpoint stores an optional `contextLength`, the context window in tokens, from 512 to 2097152. Create
+and update accept it; omitted on update, the stored value stays, and an explicit `null` clears it. A configured value
+always wins. Without one, validating an
+Ollama or OpenAI-compatible endpoint (`POST /api/v1/model-endpoints/{id}/validate`) reads the served window and stores
+it in `discoveredContextLength`, `discoveredContextSource` (`ollama /api/show num_ctx` from Ollama `/api/show`, or
+`/v1/models max_model_len` from a vLLM-style model list) and `discoveredContextUtc`. The validate response adds
+`ConfiguredContextLength`, `DiscoveredContextLength`, `DiscoveredContextSource`, `ContextDiscoveryReason` (why
+nothing was found) and `EffectiveContextLength`. A failed discovery never fails validation.
+
+The effective window sizes an API-endpoint captain's run: its conversation compacts at 60% of the window and is
+forced down at 90%, and its tool output is bounded from the same window. It also selects the persona prompt variant
+for a producing mission (Compact at or below `promptVariantCompactMaxContextTokens`, default 32768; Lean at or below
+`promptVariantLeanMaxContextTokens`, default 65536) unless the operator chose a variant or template, and it holds a
+mission whose estimated prompt does not fit in 75% of every idle captain's window (`NoEligibleCaptain`, reason code
+`context_too_small`). An endpoint with no known window keeps the default behaviour.
+
 ### Request size limits
 
 A request that asks for more items than its field allows is HTTP 400. The body `data` carries `code` `CollectionLimitExceeded`, `field`, `limit` and `actual`. The numbers and the fields they cover are in [Request limits](REQUEST_LIMITS.md). A successful response keeps its present shape.
@@ -6185,6 +6223,36 @@ A launch waits at most 3 seconds for it and proceeds without a version when the 
 
 ---
 
+#### StageSubmissionReport
+
+Response from `GET /api/v1/missions/{id}/submissions` and MCP `get_mission_submissions`.
+
+| Field | Type | Description |
+|---|---|---|
+| `MissionId` | string | Mission the submissions belong to |
+| `Submissions` | array | Submissions, newest first. Each entry is the table below |
+
+Each submission:
+
+| Field | Type | Description |
+|---|---|---|
+| `Id` | string | Submission ID (`ssb_` prefix) |
+| `TenantId`, `UserId` | string? | Owner of the mission |
+| `MissionId` | string | Mission the submission belongs to |
+| `AttemptId` | string? | Attempt (`mat_` prefix) that was running when the captain submitted |
+| `CaptainId` | string? | Captain that submitted |
+| `Persona` | string? | Persona the mission ran as |
+| `Kind` | string | `Plan` (Architect), `Verdict` (Judge) or `Result` (every other persona) |
+| `PayloadJson` | string | The stored payload: `text` (the plan, report or stage report as submitted) and, for a verdict, `verdict` |
+| `Valid` | bool | True when the stage's parser accepted the payload |
+| `Errors` | array\<string\> | The parser's reasons when `Valid` is false |
+| `CreatedUtc` | datetime | When the submission was stored |
+
+Completion uses the latest valid submission of the current attempt: it is appended after the captain's printed output,
+so the stage parsers read it first, and the printed markers stay as the fallback.
+
+---
+
 #### MissionLog
 
 Response from `GET /api/v1/missions/{id}/log`.
@@ -6357,6 +6425,7 @@ Response from `GET /api/v1/captains/{id}/log`.
 | 108 | POST | `/api/v1/model-endpoints/enumerate` | One page of the model endpoints the caller may see | Yes |
 | 109 | POST | `/api/v1/planning-sessions/enumerate` | One page of the planning sessions the caller may see | Yes |
 | 110 | GET | `/api/v1/missions/{id}/attempts` | Attempts recorded for one mission: captain, runtime, model, runtime version, times and outcome | Yes |
+| 111 | GET | `/api/v1/missions/{id}/submissions` | Typed plan, verdict and result submissions of one mission, with validity and errors | Yes |
 
 This table is a quick route index, not the complete contract. A caller reads `/openapi.json` or `/swagger` with the same authentication as other routes.
 

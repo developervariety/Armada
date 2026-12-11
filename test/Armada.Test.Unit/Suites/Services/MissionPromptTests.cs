@@ -1952,7 +1952,7 @@ namespace Armada.Test.Unit.Suites.Services
             await RunTest("Instruction filename and auto-load mapping covers every runtime", async () =>
             {
                 AssertEqual("CLAUDE.md", MissionPromptBuilder.GetInstructionsFileName("ClaudeCode"), "ClaudeCode filename");
-                AssertEqual("CODEX.md", MissionPromptBuilder.GetInstructionsFileName("Codex"), "Codex filename");
+                AssertEqual("AGENTS.override.md", MissionPromptBuilder.GetInstructionsFileName("Codex"), "Codex reads its native override file");
                 AssertEqual("CURSOR.md", MissionPromptBuilder.GetInstructionsFileName("Cursor"), "Cursor filename");
                 AssertEqual("GEMINI.md", MissionPromptBuilder.GetInstructionsFileName("Gemini"), "Gemini filename");
                 AssertEqual("MUX.md", MissionPromptBuilder.GetInstructionsFileName("Mux"), "Mux filename");
@@ -1968,11 +1968,48 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertTrue(MissionPromptBuilder.RuntimeAutoLoadsInstructionsFile("OpenCode"), "OpenCode auto-loads AGENTS.md");
                 AssertTrue(MissionPromptBuilder.RuntimeAutoLoadsInstructionsFile("Gemini"), "Gemini auto-loads GEMINI.md");
                 AssertFalse(MissionPromptBuilder.RuntimeAutoLoadsInstructionsFile("Cursor"), "CURSOR.md is an Armada convention");
-                AssertFalse(MissionPromptBuilder.RuntimeAutoLoadsInstructionsFile("Codex"), "Codex reads AGENTS.md, not CODEX.md");
+                AssertTrue(MissionPromptBuilder.RuntimeAutoLoadsInstructionsFile("Codex"), "Codex auto-loads AGENTS.override.md in place of AGENTS.md");
                 AssertFalse(MissionPromptBuilder.RuntimeAutoLoadsInstructionsFile("Mux"), "MUX.md is an Armada convention");
                 AssertFalse(MissionPromptBuilder.RuntimeAutoLoadsInstructionsFile(null), "an unknown runtime must not be assumed to auto-load");
 
                 await Task.CompletedTask;
+            });
+
+            await RunTest("A Codex brief is AGENTS.override.md and carries the repository AGENTS.md without overwriting it", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync())
+                {
+                    LoggingModule logging = CreateLogging();
+                    ArmadaSettings settings = CreateSettings();
+                    StubGitService git = new StubGitService();
+                    MissionService service = CreateMissionService(logging, testDb.Driver, settings, git);
+
+                    string tempDir = Path.Combine(Path.GetTempPath(), "armada_prompt_test_" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(tempDir);
+                    try
+                    {
+                        string repositoryAgents = "# Repository rules\nAlways run the override-carry-marker check.\n";
+                        await File.WriteAllTextAsync(Path.Combine(tempDir, "AGENTS.md"), repositoryAgents);
+
+                        Vessel vessel = new Vessel("OverrideVessel", "https://github.com/test/repo");
+                        Captain captain = new Captain("override-captain");
+                        captain.Runtime = AgentRuntimeEnum.Codex;
+                        Mission mission = new Mission("Implement feature", "Use the native override file.");
+
+                        await service.GenerateClaudeMdAsync(tempDir, mission, vessel, captain);
+
+                        string overridePath = Path.Combine(tempDir, "AGENTS.override.md");
+                        AssertTrue(File.Exists(overridePath), "the brief is written to the native override file at the root");
+                        AssertEqual(repositoryAgents, await File.ReadAllTextAsync(Path.Combine(tempDir, "AGENTS.md")), "the repository AGENTS.md is never overwritten");
+                        AssertContains("override-carry-marker", await File.ReadAllTextAsync(overridePath), "the repository rules are carried into the override");
+                        AssertTrue(MissionPromptBuilder.IsNativeOverrideInstructionsFile("AGENTS.override.md"), "the override file is recognised");
+                        AssertTrue(ProtectedPathsValidator.BuiltInProtectedPaths.Contains("**/AGENTS.override.md"), "the override file is a protected path");
+                    }
+                    finally
+                    {
+                        try { Directory.Delete(tempDir, true); } catch { }
+                    }
+                }
             });
 
             await RunTest("GenerateClaudeMdAsync records per-module prompt-budget telemetry", async () =>
@@ -2651,7 +2688,7 @@ namespace Armada.Test.Unit.Suites.Services
 
                         await service.GenerateClaudeMdAsync(tempDir, mission, vessel, captain);
 
-                        string content = await File.ReadAllTextAsync(Path.Combine(tempDir, "CODEX.md"));
+                        string content = await File.ReadAllTextAsync(Path.Combine(tempDir, "AGENTS.override.md"));
                         AssertEqual(1, Regex.Matches(content, "^## Project Context$", RegexOptions.Multiline).Count);
                         AssertEqual(1, Regex.Matches(content, "^## Code Style$", RegexOptions.Multiline).Count);
                         AssertEqual(1, Regex.Matches(content, "^## Model Context$", RegexOptions.Multiline).Count);
@@ -2992,13 +3029,13 @@ namespace Armada.Test.Unit.Suites.Services
                             "the launch prompt must not order an explicit read of an already-loaded file");
 
                         // A runtime that does NOT auto-load the file still gets the explicit read order.
-                        Captain codex = new Captain("codex-captain");
-                        codex.Runtime = AgentRuntimeEnum.Codex;
-                        await File.WriteAllTextAsync(Path.Combine(dock.WorktreePath, "CODEX.md"), "# mission instructions\n");
+                        Captain cursor = new Captain("cursor-captain");
+                        cursor.Runtime = AgentRuntimeEnum.Cursor;
+                        await File.WriteAllTextAsync(Path.Combine(dock.WorktreePath, "CURSOR.md"), "# mission instructions\n");
 
-                        string codexPrompt = await MissionPromptBuilder.BuildLaunchPromptAsync(
-                            mission, vessel, codex, dock, templateService).ConfigureAwait(false);
-                        AssertContains("Read `CODEX.md` in the working directory immediately", codexPrompt,
+                        string cursorPrompt = await MissionPromptBuilder.BuildLaunchPromptAsync(
+                            mission, vessel, cursor, dock, templateService).ConfigureAwait(false);
+                        AssertContains("Read `CURSOR.md` in the working directory immediately", cursorPrompt,
                             "a non-auto-load runtime must still be ordered to read the file");
                     }
                     finally
@@ -3246,7 +3283,7 @@ namespace Armada.Test.Unit.Suites.Services
                 }
 
                 // A runtime that loads its own root file is told the file is loaded; no read is ordered.
-                foreach (AgentRuntimeEnum runtime in new[] { AgentRuntimeEnum.ClaudeCode, AgentRuntimeEnum.Gemini, AgentRuntimeEnum.OpenCode })
+                foreach (AgentRuntimeEnum runtime in new[] { AgentRuntimeEnum.ClaudeCode, AgentRuntimeEnum.Codex, AgentRuntimeEnum.Gemini, AgentRuntimeEnum.OpenCode })
                 {
                     string loaded = await BuildLaunchPromptWithFilesAsync(runtime, null, generated: false, root: true).ConfigureAwait(false);
                     AssertContains("already loaded by your runtime", loaded, runtime + ": an auto-loaded root file is stated as loaded");
@@ -3254,8 +3291,8 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertContains("Follow it exactly.", loaded, runtime + ": the captain still follows the loaded file");
                 }
 
-                // Codex and Cursor do not load their root file, so they are ordered to read it, paged.
-                foreach (AgentRuntimeEnum runtime in new[] { AgentRuntimeEnum.Codex, AgentRuntimeEnum.Cursor })
+                // Cursor does not load its root file, so it is ordered to read it, paged.
+                foreach (AgentRuntimeEnum runtime in new[] { AgentRuntimeEnum.Cursor })
                 {
                     string rootRead = await BuildLaunchPromptWithFilesAsync(runtime, null, generated: false, root: true).ConfigureAwait(false);
                     AssertContains("in the working directory immediately", rootRead, runtime + ": a root file the runtime does not load is ordered read");

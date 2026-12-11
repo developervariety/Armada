@@ -3918,6 +3918,7 @@ namespace Armada.Core.Services
                     captainId: captain.Id, missionId: mission.Id,
                     vesselId: mission.VesselId, voyageId: mission.VoyageId, token: token).ConfigureAwait(false);
                 await RequeueTransientMissionFailureAsync(captain, mission, missionId, failureReason, token, "provider_timeout").ConfigureAwait(false);
+                ArmadaMetrics.RecordStageEscalation(mission.Persona, ArmadaMetrics.EscalationProviderTimeout);
                 await DispatchPendingMissionsAsync(token).ConfigureAwait(false);
                 return;
             }
@@ -4733,6 +4734,7 @@ namespace Armada.Core.Services
         internal static bool IsModelGatewayTimeoutFailureReason(string? failureReason)
         {
             if (String.IsNullOrWhiteSpace(failureReason)) return false;
+            if (IsModelColdLoadFailureReason(failureReason)) return true;
             bool gatewayStatus = failureReason.Contains("status 502", StringComparison.OrdinalIgnoreCase)
                 || failureReason.Contains("status 504", StringComparison.OrdinalIgnoreCase)
                 || failureReason.Contains("HTTP 502", StringComparison.OrdinalIgnoreCase)
@@ -4742,6 +4744,30 @@ namespace Armada.Core.Services
                 || failureReason.Contains("timed out", StringComparison.OrdinalIgnoreCase)
                 || failureReason.Contains("gateway timeout", StringComparison.OrdinalIgnoreCase)
                 || failureReason.Contains("Proxy error", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Whether a failure reason is a self-hosted model that was still loading, or a proxy that timed out before the
+        /// first byte, after the API runtime's in-run retries: a 5xx status beside a loading or first-byte phrase. Such
+        /// a failure is transient, so it takes the same one re-run as a gateway timeout.
+        /// </summary>
+        /// <param name="failureReason">Failure reason.</param>
+        /// <returns>True for a cold-load or first-byte timeout failure.</returns>
+        internal static bool IsModelColdLoadFailureReason(string? failureReason)
+        {
+            if (String.IsNullOrWhiteSpace(failureReason)) return false;
+            bool serverStatus = failureReason.Contains("HTTP 500", StringComparison.OrdinalIgnoreCase)
+                || failureReason.Contains("HTTP 502", StringComparison.OrdinalIgnoreCase)
+                || failureReason.Contains("HTTP 503", StringComparison.OrdinalIgnoreCase)
+                || failureReason.Contains("HTTP 504", StringComparison.OrdinalIgnoreCase)
+                || failureReason.Contains("status 503", StringComparison.OrdinalIgnoreCase);
+            if (!serverStatus) return false;
+            return failureReason.Contains("model_loading", StringComparison.OrdinalIgnoreCase)
+                || failureReason.Contains("proxy_timeout", StringComparison.OrdinalIgnoreCase)
+                || failureReason.Contains("loading model", StringComparison.OrdinalIgnoreCase)
+                || failureReason.Contains("model is loading", StringComparison.OrdinalIgnoreCase)
+                || failureReason.Contains("is still loading", StringComparison.OrdinalIgnoreCase)
+                || failureReason.Contains("time to first byte", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>

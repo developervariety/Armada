@@ -1052,7 +1052,9 @@ namespace Armada.Core.Database.SqlServer.Queries
                 new SchemaMigration(156, "Persist typed mission notes", MissionNoteSchema.SqlServerStatements),
                 new SchemaMigration(157, "Persist escalation rule cooldowns", EscalationRuleCooldownSchema.SqlServerStatements),
                 new SchemaMigration(158, "Persist durable mission launch intents", MissionLaunchIntentSchema.SqlServerStatements),
-                new SchemaMigration(159, "Persist per-incident auto-close holds", IncidentAutoCloseHoldSchema.SqlServerStatements)
+                new SchemaMigration(159, "Persist per-incident auto-close holds", IncidentAutoCloseHoldSchema.SqlServerStatements),
+                new SchemaMigration(160, "Persist configured and discovered context windows on model endpoints", ModelEndpointContextSchema.SqlServerStatements),
+                new SchemaMigration(161, "Persist typed stage submissions", StageSubmissionSchema.SqlServerStatements)
             };
         }
 

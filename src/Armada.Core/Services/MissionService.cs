@@ -289,7 +289,8 @@ namespace Armada.Core.Services
         {
             "CODEX.md",
             "CLAUDE.md",
-            "MUX.md"
+            "MUX.md",
+            "AGENTS.override.md"
         };
 
         /// <summary>
@@ -3444,9 +3445,13 @@ namespace Armada.Core.Services
             // output buffer. Without this ordering, AgentOutput is null and
             // DetectNoOpCompletion cannot distinguish a false-complete from a
             // legitimate short mission.
-            if (OnGetMissionOutput != null)
+            // A valid typed submission of this attempt is appended after the captured output, so the stage
+            // parsers read it first and the captain's printed markers stay as the fallback.
+            StageSubmission? preferredSubmission = await ReadPreferredSubmissionAsync(mission, token).ConfigureAwait(false);
+            if (OnGetMissionOutput != null || preferredSubmission != null)
             {
-                string? agentOutput = OnGetMissionOutput(mission.Id);
+                string? agentOutput = OnGetMissionOutput != null ? OnGetMissionOutput(mission.Id) : mission.AgentOutput;
+                agentOutput = StageSubmissionService.CombineOutput(agentOutput, preferredSubmission);
                 if (!String.IsNullOrEmpty(agentOutput))
                 {
                     mission.AgentOutput = RuntimeLogFormatter.RedactSecrets(agentOutput);
@@ -3864,6 +3869,22 @@ namespace Armada.Core.Services
                     && JudgeCriterionConflicts.Extract(mission.AgentOutput).Count == 0)
                 {
                     findingTriage = await EvaluateJudgeFindingsAsync(mission, verdict == JudgeVerdict.Pass, token).ConfigureAwait(false);
+                    if (!findingTriage.IsValid && !JudgeFindingTriage.HasCorrection(mission.Description))
+                    {
+                        // One tool-less format-only restatement before the full re-run. It is accepted only when
+                        // the same finding check passes and it adds no verdict, evidence, finding or mission.
+                        int findingThreshold = findingTriage.Threshold;
+                        bool allowEmptyFindings = verdict == JudgeVerdict.Pass;
+                        if (await TryRepairOutputFormatAsync(mission, ArmadaMetrics.RepairJudgeFindingFormat, findingTriage.Error,
+                            JudgeFindingTriage.OutputInstruction, JudgeVerdictLabel(verdict),
+                            await ReadRepairCriteriaAsync(mission, null, token).ConfigureAwait(false),
+                            text => JudgeFindingTriage.Evaluate(text, findingThreshold, allowEmptyFindings).IsValid, token).ConfigureAwait(false))
+                        {
+                            if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                            else if (!await completionWrites.SaveAsync(mission, token).ConfigureAwait(false)) return;
+                            findingTriage = await EvaluateJudgeFindingsAsync(mission, allowEmptyFindings, token).ConfigureAwait(false);
+                        }
+                    }
                     if (!findingTriage.IsValid)
                     {
                         verdictFailureReason = findingTriage.Error;
@@ -3882,6 +3903,26 @@ namespace Armada.Core.Services
                     // fails a PASS the rule accepted, never lands, and never dispatches.
                     IReadOnlyList<string>? currentCriteria = await ReadCurrentAcceptanceCriteriaAsync(mission, token).ConfigureAwait(false);
                     JudgePassValidation ruleValidation = EvaluateJudgePassValidation(mission.AgentOutput, mission.IsReadOnlyMode, mission.Description, currentCriteria);
+                    if (IsAcceptanceFormatMiss(ruleValidation.Category, ruleValidation.FailureReason)
+                        && !HasAcceptanceFormatCorrection(mission.Description))
+                    {
+                        // One tool-less format-only restatement before the full re-run. It must pass this same
+                        // PASS validation and add no verdict, evidence, finding or mission; the Check gate below
+                        // then runs on it unchanged.
+                        bool repairReportOnly = mission.IsReadOnlyMode;
+                        string? repairBrief = mission.Description;
+                        IReadOnlyList<string>? repairCriteria = currentCriteria;
+                        if (await TryRepairOutputFormatAsync(mission, ArmadaMetrics.RepairJudgeAcceptanceFormat, ruleValidation.FailureReason,
+                            AcceptanceCriteriaLineForm, "PASS",
+                            await ReadRepairCriteriaAsync(mission, currentCriteria, token).ConfigureAwait(false),
+                            text => EvaluateJudgePassValidation(text, repairReportOnly, repairBrief, repairCriteria).Category == ReviewSubstanceRuleCategory.Valid,
+                            token).ConfigureAwait(false))
+                        {
+                            if (completionWrites == null) await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                            else if (!await completionWrites.SaveAsync(mission, token).ConfigureAwait(false)) return;
+                            ruleValidation = EvaluateJudgePassValidation(mission.AgentOutput, mission.IsReadOnlyMode, mission.Description, currentCriteria);
+                        }
+                    }
                     verdictFailureReason = ruleValidation.FailureReason;
                     if (ruleValidation.Category != ReviewSubstanceRuleCategory.Valid)
                         terminalFailureReasonCode = "judge_pass_" + ruleValidation.Category.ToString();
@@ -4025,6 +4066,7 @@ namespace Armada.Core.Services
                     await AppendMissionActivityAsync(mission.Id, "Judge finding format refused; one correction requested: "
                         + verdictFailureReason, token).ConfigureAwait(false);
                     await ResetMissionForReRunAsync(mission, "judge_finding_format", token, countRecoveryBudget: false, completionWrites: completionWrites).ConfigureAwait(false);
+                    ArmadaMetrics.RecordStageEscalation(mission.Persona, ArmadaMetrics.EscalationFormatReRun);
                     await RecordJudgeReRunRequestedAsync(mission, parsedVerdict, "judge_finding_format", refusedCaptainId, verdictFailureReason, token).ConfigureAwait(false);
                     retryingMissingVerdict = true;
                     retryingAcceptanceFormat = true;
@@ -4039,6 +4081,7 @@ namespace Armada.Core.Services
                         "Judge PASS acceptance criteria rejected on format (" + (verdictFailureReason ?? String.Empty) +
                         "); re-running the Judge once with the accepted line form", token).ConfigureAwait(false);
                     await ResetMissionForReRunAsync(mission, "judge_acceptance_format", token, countRecoveryBudget: false, completionWrites: completionWrites).ConfigureAwait(false);
+                    ArmadaMetrics.RecordStageEscalation(mission.Persona, ArmadaMetrics.EscalationFormatReRun);
                     await RecordJudgeReRunRequestedAsync(mission, JudgeVerdict.Pass, "judge_acceptance_format", refusedCaptainId, verdictFailureReason, token).ConfigureAwait(false);
                     retryingMissingVerdict = true;
                     retryingAcceptanceFormat = true;
@@ -4055,6 +4098,7 @@ namespace Armada.Core.Services
                     // (RecoveryAttempts). An intermittent Judge provider must never block the rescue.
                     AppendRetrySkipCaptain(mission, captain != null ? captain.Id : mission.CaptainId);
                     await ResetMissionForReRunAsync(mission, "missing_judge_verdict", token, countRecoveryBudget: false, completionWrites: completionWrites).ConfigureAwait(false);
+                    ArmadaMetrics.RecordStageEscalation(mission.Persona, ArmadaMetrics.EscalationMissingVerdict);
                     retryingMissingVerdict = true;
                     _Logging.Warn(_Header + "judge mission " + mission.Id +
                         " produced no verdict line; re-running in place on a different captain (re-run " +
@@ -4449,7 +4493,13 @@ namespace Armada.Core.Services
             // This existence-based decision is the WRITE side. EnsureMissionInstructionsPresentAsync
             // decides the RESTORE side by tracked status, so a root file this pass generated is never
             // duplicated under .armada/instructions/ (probe papercut, 2026-08-09).
-            string instructionsRelativePath = await WorkspaceFileExistsAsync(rootInstructionsPath, token).ConfigureAwait(false)
+            // A native override file (Codex's AGENTS.override.md) is repository content only when the repository
+            // tracks it. An untracked one at the root was written by an earlier pass for this dock and is replaced,
+            // because the runtime loads the root file and would otherwise read the stale brief.
+            bool rootIsRepositoryInstructions = MissionPromptBuilder.IsNativeOverrideInstructionsFile(instructionsFileName)
+                ? await IsRootInstructionsTrackedAsync(worktreePath, instructionsFileName, token).ConfigureAwait(false)
+                : await WorkspaceFileExistsAsync(rootInstructionsPath, token).ConfigureAwait(false);
+            string instructionsRelativePath = rootIsRepositoryInstructions
                 ? MissionPromptBuilder.GetGeneratedInstructionsRelativePath(runtimeName)
                 : instructionsFileName;
             string instructionsPath = Path.Combine(worktreePath, instructionsRelativePath);
@@ -4667,6 +4717,18 @@ namespace Armada.Core.Services
             PersonaOverride? personaOverride = mission.IsReadOnlyMode
                 ? null
                 : await ResolvePersonaOverrideAsync(vessel, mission.Persona, token).ConfigureAwait(false);
+            // A captain whose endpoint serves a small context window renders the Lean or Compact persona prompt; an
+            // operator override that chooses a variant or a template wins, and an unknown window keeps the full prompt.
+            if (!mission.IsReadOnlyMode)
+            {
+                int? servedContext = await ReadCaptainServedContextAsync(captain, token).ConfigureAwait(false);
+                PersonaOverride? servedOverride = ServedContextPromptVariant.Apply(mission.Persona, personaOverride, servedContext,
+                    _Settings.PromptVariantCompactMaxContextTokens, _Settings.PromptVariantLeanMaxContextTokens);
+                if (!ReferenceEquals(servedOverride, personaOverride))
+                    _Logging.Debug(_Header + "mission " + mission.Id + " renders the " + servedOverride!.PromptVariant
+                        + " persona prompt for a " + servedContext + "-token served context");
+                personaOverride = servedOverride;
+            }
 
             // Every module that embeds the mission description reads this one bounded copy. The
             // metadata module embeds it, and so do the persona templates that restate the objective,
@@ -4879,10 +4941,27 @@ namespace Armada.Core.Services
                 content += ledger.Track("mission.codex_shell", CodexShellSection);
             }
 
+            // A native override file hides the repository's own AGENTS.md from the runtime (Codex loads
+            // AGENTS.override.md instead of AGENTS.md in the same directory), so the generated override carries the
+            // repository's AGENTS.md, else its CLAUDE.md, as project instructions. Neither file is ever written.
+            if (!rootIsRepositoryInstructions && MissionPromptBuilder.IsNativeOverrideInstructionsFile(instructionsFileName))
+            {
+                foreach (string projectFile in MissionPromptBuilder.NativeOverrideProjectInstructionFiles)
+                {
+                    string projectPath = Path.Combine(worktreePath, projectFile);
+                    if (!await WorkspaceFileExistsAsync(projectPath, token).ConfigureAwait(false)) continue;
+                    string projectText = SanitizeExistingInstructions(await ReadWorkspaceTextAsync(projectPath, token).ConfigureAwait(false));
+                    if (String.IsNullOrWhiteSpace(projectText) || IsGeneratedModelContextDump(projectText)) continue;
+                    templateParams["ExistingClaudeMd"] = projectText;
+                    content += ledger.Track("mission.existing_instructions_wrapper", await ResolveSectionAsync("mission.existing_instructions_wrapper", templateParams, token).ConfigureAwait(false));
+                    break;
+                }
+            }
+
             // If there's an existing repository instruction file, preserve it as read-only
             // context and write Armada's generated mission file elsewhere. Do not overwrite
             // tracked root instruction files such as CLAUDE.md.
-            if (await WorkspaceFileExistsAsync(rootInstructionsPath, token).ConfigureAwait(false))
+            if (rootIsRepositoryInstructions)
             {
                 string existing = await ReadWorkspaceTextAsync(rootInstructionsPath, token).ConfigureAwait(false);
                 string sanitizedExisting = SanitizeExistingInstructions(existing);
@@ -14934,9 +15013,10 @@ namespace Armada.Core.Services
                 return null;
 
             List<Captain> assignableCaptains = new List<Captain>();
+            Func<Captain, int?> servedContextOf = await ReadServedContextLookupAsync(idleCaptains, token).ConfigureAwait(false);
             foreach (Captain idleCaptain in idleCaptains)
             {
-                if (CaptainAssignmentEligibility.Evaluate(mission, idleCaptain, requiredCaptainId, _CaptainQuarantine.IsQuarantined, ReservationHolderOf) != null)
+                if (CaptainAssignmentEligibility.Evaluate(mission, idleCaptain, requiredCaptainId, _CaptainQuarantine.IsQuarantined, ReservationHolderOf, servedContextOf) != null)
                     continue;
                 assignableCaptains.Add(idleCaptain);
             }

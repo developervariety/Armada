@@ -505,6 +505,60 @@ namespace Armada.Core.Settings
         }
 
         /// <summary>
+        /// Default largest served context, in tokens, that renders the Compact persona prompt: 32768.
+        /// </summary>
+        public const int DefaultPromptVariantCompactMaxContextTokens = 32768;
+
+        /// <summary>
+        /// Default largest served context, in tokens, that renders the Lean persona prompt: 65536.
+        /// </summary>
+        public const int DefaultPromptVariantLeanMaxContextTokens = 65536;
+
+        /// <summary>
+        /// Largest served context window, in tokens, at which a mission renders the Compact persona prompt when no
+        /// operator persona override chooses a variant. A captain whose endpoint's window is unknown keeps the full
+        /// prompt. 0 turns automatic Compact selection off. Must be between 0 and 2,097,152.
+        /// </summary>
+        public int PromptVariantCompactMaxContextTokens
+        {
+            get => _PromptVariantCompactMaxContextTokens;
+            set
+            {
+                if (value < 0 || value > ModelEndpoint.MaxContextLength)
+                    throw new ArgumentOutOfRangeException(nameof(PromptVariantCompactMaxContextTokens), "Must be between 0 and " + ModelEndpoint.MaxContextLength);
+                _PromptVariantCompactMaxContextTokens = value;
+            }
+        }
+
+        /// <summary>
+        /// Largest served context window, in tokens, at which a mission renders the Lean persona prompt when no
+        /// operator persona override chooses a variant and the window is above
+        /// <see cref="PromptVariantCompactMaxContextTokens"/>. 0 turns automatic Lean selection off. Must be between 0
+        /// and 2,097,152.
+        /// </summary>
+        public int PromptVariantLeanMaxContextTokens
+        {
+            get => _PromptVariantLeanMaxContextTokens;
+            set
+            {
+                if (value < 0 || value > ModelEndpoint.MaxContextLength)
+                    throw new ArgumentOutOfRangeException(nameof(PromptVariantLeanMaxContextTokens), "Must be between 0 and " + ModelEndpoint.MaxContextLength);
+                _PromptVariantLeanMaxContextTokens = value;
+            }
+        }
+
+        /// <summary>
+        /// Captain that runs the format-only repair turn when a stage's output fails its format contract. Null keeps
+        /// the repair on the captain that wrote the output. The repair is one tool-less restatement: it is accepted
+        /// only when it parses and adds no verdict, evidence, finding or mission the original lacked.
+        /// </summary>
+        public string? OutputRepairNormalizerCaptainId
+        {
+            get => _OutputRepairNormalizerCaptainId;
+            set => _OutputRepairNormalizerCaptainId = String.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        }
+
+        /// <summary>
         /// Names of licensed contexts available to captains, checked by dispatch preview against an
         /// objective's declared execution requirements. Names only; never license values or credentials.
         /// </summary>
@@ -1174,6 +1228,9 @@ namespace Armada.Core.Settings
         private int _MaxCaptains = 0;
         private int _MaxConcurrentCaptainWorkloads = 0;
         private int _CaptainInstructionByteBudget = DefaultCaptainInstructionByteBudget;
+        private int _PromptVariantCompactMaxContextTokens = DefaultPromptVariantCompactMaxContextTokens;
+        private int _PromptVariantLeanMaxContextTokens = DefaultPromptVariantLeanMaxContextTokens;
+        private string? _OutputRepairNormalizerCaptainId = null;
         private string? _AiMemoryRoot = null;
         private int _IdleCaptainTimeoutSeconds = Constants.DefaultIdleCaptainTimeoutSeconds;
         private RemoteControlSettings _RemoteControl = new RemoteControlSettings();

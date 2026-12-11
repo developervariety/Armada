@@ -34,7 +34,7 @@ namespace Armada.Core.Services
         /// needs one, so a brief that names one the dock does not hold names a file from another runtime's dock.
         /// CLAUDE.md, AGENTS.md and GEMINI.md are left alone: repositories track them as their own content.
         /// </summary>
-        private static readonly string[] _ArmadaOnlyInstructionFileNames = new[] { "CODEX.md", "CURSOR.md", "MUX.md" };
+        private static readonly string[] _ArmadaOnlyInstructionFileNames = new[] { "CODEX.md", "CURSOR.md", "MUX.md", "AGENTS.override.md" };
 
         private static readonly Regex _BriefingPathPattern = new Regex(
             @"(?<![\w./-])_briefing/[\w./-]*[\w-]",

@@ -85,7 +85,15 @@ namespace Armada.Server.Mcp
 
             // Captain suite lease: acquire and release the same host and per-vessel full-suite slots
             // the definition-of-done gate and armed checks use. Scoped to the mission credential.
-            McpSuiteLeaseTools.ToolName
+            McpSuiteLeaseTools.ToolName,
+
+            // Typed stage submissions. A submit tool stores only for the caller's own mission credential, its own
+            // running mission, and the kind its persona produces; every other caller is refused inside the tool. The
+            // read tool reads through the caller's scope and writes no record.
+            McpStageSubmissionTools.SubmitPlanToolName,
+            McpStageSubmissionTools.SubmitVerdictToolName,
+            McpStageSubmissionTools.SubmitResultToolName,
+            McpStageSubmissionTools.ReadToolName
         };
 
         // Read-only voyage tools a mission caller may also reach, so a captain can reconstruct its own

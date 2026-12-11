@@ -23,6 +23,18 @@ namespace Armada.Core.Database.Interfaces
         Task<bool> UpdateHealthAsync(ModelEndpoint endpoint, DateTime expectedLastUpdateUtc, CancellationToken token = default);
 
         /// <summary>
+        /// Writes only the discovered context-window columns of an endpoint. It leaves the configuration and the
+        /// last update time unchanged.
+        /// </summary>
+        /// <param name="id">Endpoint identifier.</param>
+        /// <param name="contextLength">Discovered window in tokens, or null.</param>
+        /// <param name="source">Where the window was read, or null.</param>
+        /// <param name="discoveredUtc">When it was read, or null.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>True when a row was updated.</returns>
+        Task<bool> UpdateDiscoveredContextAsync(string id, int? contextLength, string? source, DateTime? discoveredUtc, CancellationToken token = default);
+
+        /// <summary>
         /// Reads a model endpoint by its identifier.
         /// </summary>
         Task<ModelEndpoint?> ReadAsync(string id, CancellationToken token = default);

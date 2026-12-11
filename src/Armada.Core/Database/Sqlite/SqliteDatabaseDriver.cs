@@ -441,6 +441,7 @@ namespace Armada.Core.Database.Sqlite
             CoordinationLeases = new CoordinationLeaseMethods(this, _Settings, _Logging);
             TokenUsage = new TokenUsageMethods(_Stored);
             ModelEndpoints = new ModelEndpointMethods(_Stored);
+            StageSubmissions = new StageSubmissionMethods(_Stored);
         }
 
         #endregion

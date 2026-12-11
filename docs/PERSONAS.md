@@ -299,6 +299,15 @@ tool, so it reads the same for a runtime that reads files through a file tool
 and one that reads through its shell. When the runtime has already loaded its
 root instruction file, the launch prompt states that and orders no read.
 
+A Codex captain's brief is `AGENTS.override.md` at the dock root, which Codex
+loads natively in place of `AGENTS.md`. The repository's own `AGENTS.md` is
+never overwritten: its content is carried into the brief as the existing
+project instructions (or `CLAUDE.md` when the repository has no `AGENTS.md`).
+When the repository itself tracks an `AGENTS.override.md`, that file is
+repository content and the brief goes to `.armada/instructions/` instead.
+`AGENTS.override.md` is a protected path, excluded from the dock's git status,
+and never staged.
+
 A mission sets its own read form with lines in its description that start with
 `Read contract:` at the start of the line, for example:
 
@@ -334,6 +343,15 @@ The variant selects the body only for a producing mission's persona prompt. A pr
 (`promptTemplateName`) wins over a variant, a disabled override selects nothing, and a persona with no Lean or
 Compact body renders its full prompt. The override's `additionalInstructions` append to whichever body renders.
 The profile editor in the dashboard sets the variant, and the persona prompt preview shows the effective body.
+
+When the operator chose neither a variant nor a template, the assigned captain's served context window selects one
+for a producing mission: Compact when the window is at most `promptVariantCompactMaxContextTokens` (default 32768),
+Lean when it is at most `promptVariantLeanMaxContextTokens` (default 65536), and the full prompt above that. The
+window is the captain's model endpoint `contextLength`, or the window the endpoint's validation discovered. A captain
+whose window is unknown keeps the full prompt. Setting a threshold to 0 turns that variant off. Captain assignment
+also skips a captain whose window cannot hold the mission's estimated prompt in 75% of it; when every idle captain is
+skipped for that reason, the mission is held as `NoEligibleCaptain` with `selectionReasonCode` `context_too_small`.
+The check never reorders captains.
 
 A brief carries only what the mission's mode and persona can use:
 
@@ -420,7 +438,7 @@ A brief carries only what the mission's mode and persona can use:
 A brief also matches the dock it lands in and the tools the captain has:
 
 - A mission description that names an Armada-only instruction file
-  (`CODEX.md`, `CURSOR.md`, `MUX.md`) renders with the assigned runtime's
+  (`AGENTS.override.md`, `CODEX.md`, `CURSOR.md`, `MUX.md`) renders with the assigned runtime's
   filename, because a handoff written on one runtime otherwise names a file
   another runtime's dock never holds. A filename the checkout itself holds is
   repository content and is kept.

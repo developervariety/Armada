@@ -26,6 +26,7 @@ namespace Armada.Core.Services
         private readonly LoggingModule _Logging;
         private readonly Func<ModelEndpoint, CancellationToken, Task<ModelEndpointProbeResult>>? _Probe;
         private readonly Func<string, CancellationToken, Task<bool>>? _IsInUse;
+        private readonly Func<ModelEndpoint, CancellationToken, Task<EndpointContextDiscoveryResult>>? _Discover;
 
         #endregion
 
@@ -38,16 +39,20 @@ namespace Armada.Core.Services
         /// <param name="logging">Logging module.</param>
         /// <param name="probe">Optional probe used by tests; production validation uses provider requests and health uses bounded connectivity.</param>
         /// <param name="isInUse">Optional captain reference check, supplied when runtime endpoint links are enabled.</param>
+        /// <param name="discover">Optional context-window discovery used by tests. Production validation reads the
+        /// window from the model server; a test that supplies <paramref name="probe"/> without this skips discovery.</param>
         public ModelEndpointService(
             DatabaseDriver database,
             LoggingModule logging,
             Func<ModelEndpoint, CancellationToken, Task<ModelEndpointProbeResult>>? probe = null,
-            Func<string, CancellationToken, Task<bool>>? isInUse = null)
+            Func<string, CancellationToken, Task<bool>>? isInUse = null,
+            Func<ModelEndpoint, CancellationToken, Task<EndpointContextDiscoveryResult>>? discover = null)
         {
             _Database = database ?? throw new ArgumentNullException(nameof(database));
             _Logging = logging ?? throw new ArgumentNullException(nameof(logging));
             _Probe = probe;
             _IsInUse = isInUse;
+            _Discover = discover;
         }
 
         #endregion
@@ -119,6 +124,10 @@ namespace Armada.Core.Services
             endpoint.LastHealthError = null;
             endpoint.LastLatencyMs = null;
             endpoint.HealthHistory = new List<ModelEndpointHealthRecord>();
+            // The discovered window is read from the model server at validation, never taken from a request.
+            endpoint.DiscoveredContextLength = null;
+            endpoint.DiscoveredContextSource = null;
+            endpoint.DiscoveredContextUtc = null;
             if (await _Database.ModelEndpoints.ExistsAsync(endpoint.Id, token).ConfigureAwait(false))
                 throw new InvalidOperationException("A model endpoint with this identifier already exists.");
 
@@ -154,6 +163,7 @@ namespace Armada.Core.Services
             existing.Dimensionality = endpoint.Dimensionality;
             existing.TimeoutMs = endpoint.TimeoutMs;
             existing.Enabled = endpoint.Enabled;
+            if (endpoint.ContextLengthSpecified) existing.ContextLength = endpoint.ContextLength;
             // Scope is an ownership boundary. It is immutable after creation, so an update request cannot
             // move a private endpoint to another visibility class or silently broaden its audience.
             if (endpoint.ApiKeySpecified) existing.ApiKey = endpoint.ApiKey;
@@ -216,6 +226,7 @@ namespace Armada.Core.Services
                 ? await ValidateEndpointAsync(endpoint, token).ConfigureAwait(false)
                 : await _Probe(endpoint, token).ConfigureAwait(false);
             await PersistProbeAsync(endpoint, result, token).ConfigureAwait(false);
+            await DiscoverContextAsync(endpoint, result, token).ConfigureAwait(false);
             return result;
         }
 
@@ -358,6 +369,54 @@ namespace Armada.Core.Services
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Read the context window the endpoint's model server runs, store it as the discovered window, and report
+        /// it with the validation result. A configured window still wins at launch; a discovery that finds nothing
+        /// leaves an earlier discovered window in place. Discovery never changes whether validation succeeded.
+        /// </summary>
+        private async Task DiscoverContextAsync(ModelEndpoint endpoint, ModelEndpointProbeResult result, CancellationToken token)
+        {
+            result.ConfiguredContextLength = endpoint.ContextLength;
+            result.EffectiveContextLength = EndpointContextDiscovery.WindowOf(endpoint);
+            if (!EndpointContextDiscovery.Applies(endpoint)) return;
+            if (_Discover == null && _Probe != null) return;
+
+            EndpointContextDiscoveryResult discovery;
+            try
+            {
+                discovery = _Discover != null
+                    ? await _Discover(endpoint, token).ConfigureAwait(false)
+                    : await EndpointContextDiscovery.DiscoverAsync(endpoint, null, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception e)
+            {
+                result.ContextDiscoveryReason = "Context discovery failed: " + e.GetType().Name;
+                _Logging.Warn(_Header + "context discovery for endpoint " + endpoint.Id + " failed: " + e.GetType().Name);
+                return;
+            }
+
+            result.ContextDiscoveryReason = discovery.Reason;
+            if (!discovery.Found)
+            {
+                result.DiscoveredContextLength = endpoint.DiscoveredContextLength;
+                result.DiscoveredContextSource = endpoint.DiscoveredContextSource;
+                return;
+            }
+
+            result.DiscoveredContextLength = discovery.ContextLength;
+            result.DiscoveredContextSource = discovery.Source;
+            endpoint.DiscoveredContextLength = discovery.ContextLength;
+            endpoint.DiscoveredContextSource = discovery.Source;
+            endpoint.DiscoveredContextUtc = discovery.DiscoveredUtc;
+            result.EffectiveContextLength = EndpointContextDiscovery.WindowOf(endpoint);
+            await _Database.ModelEndpoints.UpdateDiscoveredContextAsync(endpoint.Id, discovery.ContextLength, discovery.Source, discovery.DiscoveredUtc, token).ConfigureAwait(false);
+            _Logging.Info(_Header + "endpoint " + endpoint.Id + " serves a " + discovery.ContextLength + "-token context (" + discovery.Source + ")");
         }
 
         private async Task PersistProbeAsync(ModelEndpoint endpoint, ModelEndpointProbeResult result, CancellationToken token)

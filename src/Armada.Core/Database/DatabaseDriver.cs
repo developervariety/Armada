@@ -177,6 +177,12 @@ namespace Armada.Core.Database
         /// </summary>
         public IMissionNoteMethods? MissionNotes { get; protected set; } = null;
 
+        /// <summary>
+        /// Typed plan, verdict and result submissions captains make through the submit tools. Null on a driver that
+        /// does not provide them; completion then reads only the marker text in the captain's output.
+        /// </summary>
+        public IStageSubmissionMethods? StageSubmissions { get; protected set; } = null;
+
         /// <summary>Atomic full Research replay and immutable prior-attempt history.</summary>
         public IResearchReplayMethods ResearchReplays { get; protected set; } = null!;
 

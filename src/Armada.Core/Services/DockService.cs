@@ -2461,6 +2461,8 @@ namespace Armada.Core.Services
                     // lists or hashes untracked files from reading them as repository content.
                     foreach (string stagedPath in GitInfoExclude.ArmadaStagedDockPaths)
                         await GitInfoExclude.EnsureEntryAsync(excludePath, stagedPath, token).ConfigureAwait(false);
+                    foreach (string rootInstructionFile in GitInfoExclude.ArmadaRootInstructionFiles)
+                        await GitInfoExclude.EnsureEntryAsync(excludePath, rootInstructionFile, token).ConfigureAwait(false);
 
                     // Glob and grep tools that read git's exclude file would then hide those staged folders from the
                     // captain, so the dock also gets a search-tool ignore file that lists them again.
@@ -2618,7 +2620,7 @@ namespace Armada.Core.Services
             "if [ -f \"$cfg\" ]; then\n" +
             "  protected=$(extract_section protectedPaths)\n" +
             "else\n" +
-            "  protected='**/CLAUDE.md\n**/CODEX.md\n**/CURSOR.md\n**/AGENTS.md\n.armada/instructions/**\n_briefing/**\n**/_briefing/**'\n" +
+            "  protected='**/CLAUDE.md\n**/CODEX.md\n**/AGENTS.override.md\n**/CURSOR.md\n**/AGENTS.md\n.armada/instructions/**\n_briefing/**\n**/_briefing/**'\n" +
             "fi\n" +
             "if [ -f \"$pat_cfg\" ]; then\n" +
             "  secrets=''\n" +
@@ -2734,7 +2736,7 @@ namespace Armada.Core.Services
             "if [ -f \"$cfg\" ]; then\n" +
             "  protected=$(extract_section protectedPaths)\n" +
             "else\n" +
-            "  protected='**/CLAUDE.md\n**/CODEX.md\n**/CURSOR.md\n**/AGENTS.md\n.armada/instructions/**\n_briefing/**\n**/_briefing/**'\n" +
+            "  protected='**/CLAUDE.md\n**/CODEX.md\n**/AGENTS.override.md\n**/CURSOR.md\n**/AGENTS.md\n.armada/instructions/**\n_briefing/**\n**/_briefing/**'\n" +
             "fi\n" +
             "if [ -f \"$pat_cfg\" ]; then\n" +
             "  secrets=''\n" +

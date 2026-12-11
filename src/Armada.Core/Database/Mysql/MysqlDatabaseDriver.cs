@@ -140,6 +140,7 @@ namespace Armada.Core.Database.Mysql
             CoordinationLeases = new CoordinationLeaseMethods(_ConnectionString);
             TokenUsage = new TokenUsageMethods(_Stored);
             ModelEndpoints = new ModelEndpointMethods(_Stored);
+            StageSubmissions = new StageSubmissionMethods(_Stored);
         }
 
         #endregion
@@ -773,7 +774,9 @@ namespace Armada.Core.Database.Mysql
                 new SchemaMigration(156, "Persist typed mission notes", MissionNoteSchema.MysqlStatements),
                 new SchemaMigration(157, "Persist escalation rule cooldowns", EscalationRuleCooldownSchema.MysqlStatements),
                 new SchemaMigration(158, "Persist durable mission launch intents", MissionLaunchIntentSchema.MysqlStatements),
-                new SchemaMigration(159, "Persist per-incident auto-close holds", IncidentAutoCloseHoldSchema.MysqlStatements)
+                new SchemaMigration(159, "Persist per-incident auto-close holds", IncidentAutoCloseHoldSchema.MysqlStatements),
+                new SchemaMigration(160, "Persist configured and discovered context windows on model endpoints", ModelEndpointContextSchema.MysqlStatements),
+                new SchemaMigration(161, "Persist typed stage submissions", StageSubmissionSchema.MysqlStatements)
             };
         }
 

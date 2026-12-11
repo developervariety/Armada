@@ -207,9 +207,87 @@ namespace Armada.Test.Runtimes.Suites
                 AssertEqual(ApiContextCompactor.CompactedReasoningNote, messages[4].Content, "a turn that was only reasoning becomes a note");
                 AssertEqual(recentText, messages[recent].Content, "a recent turn is left whole");
             });
+
+            await RunTest("A known context window sets the compaction thresholds from its token estimate", () =>
+            {
+                AssertEqual(ApiAgentRuntime.CompactionThresholdBytes, ApiAgentRuntime.CompactionThresholdBytesFor(null), "an unknown window keeps the default threshold");
+                AssertEqual(ApiAgentRuntime.MaximumConversationBytes, ApiAgentRuntime.ForcedCompactionThresholdBytesFor(null), "an unknown window keeps the hard ceiling");
+                AssertEqual(62914, ApiAgentRuntime.CompactionThresholdBytesFor(32768), "60% of 32768 tokens at 3.2 characters per token");
+                AssertEqual(94371, ApiAgentRuntime.ForcedCompactionThresholdBytesFor(32768), "90% of 32768 tokens at 3.2 characters per token");
+                AssertEqual(ApiAgentRuntime.MinimumWindowCompactionBytes, ApiAgentRuntime.CompactionThresholdBytesFor(1024), "a tiny window never drops below the floor");
+                AssertEqual(ApiAgentRuntime.CompactionThresholdBytes, ApiAgentRuntime.CompactionThresholdBytesFor(2097152), "a huge window never rises above the default threshold");
+                AssertEqual(6039797, ApiAgentRuntime.ForcedCompactionThresholdBytesFor(2097152), "90% of the largest window stays under the hard ceiling");
+                AssertTrue(ApiAgentRuntime.ForcedCompactionThresholdBytesFor(2097152) <= ApiAgentRuntime.MaximumConversationBytes, "the forced pass never rises above the hard ceiling");
+            });
+
+            await RunTest("The endpoint's configured window wins over its discovered window", () =>
+            {
+                AssertNull(BuildRuntime().ContextWindowTokens, "an endpoint with no known window gives the runtime none");
+
+                ModelEndpoint discovered = BuildEndpoint();
+                discovered.DiscoveredContextLength = 40960;
+                AssertEqual(40960, new ApiAgentRuntime(discovered, new LoggingModule()).ContextWindowTokens, "the discovered window applies when none is configured");
+
+                ModelEndpoint configured = BuildEndpoint();
+                configured.DiscoveredContextLength = 40960;
+                configured.ContextLength = 16384;
+                AssertEqual(16384, new ApiAgentRuntime(configured, new LoggingModule()).ContextWindowTokens, "the configured window wins");
+            });
+
+            await RunTest("A small window compacts a conversation the default threshold leaves whole", async () =>
+            {
+                List<ChatMessage> unbounded = BuildConversation(20, 8 * 1024);
+                await BuildRuntime().EnsureConversationBoundsAsync(1, unbounded, "launch prompt", CancellationToken.None).ConfigureAwait(false);
+                foreach (ChatMessage message in unbounded)
+                    AssertFalse(IsCompacted(message), "about 160 KiB stays whole without a known window");
+
+                ModelEndpoint small = BuildEndpoint();
+                small.ContextLength = 32768;
+                ApiAgentRuntime runtime = new ApiAgentRuntime(small, new LoggingModule());
+                List<ChatMessage> bounded = BuildConversation(20, 8 * 1024);
+                await runtime.EnsureConversationBoundsAsync(1, bounded, "launch prompt", CancellationToken.None).ConfigureAwait(false);
+                int compacted = 0;
+                foreach (ChatMessage message in bounded)
+                    if (IsCompacted(message)) compacted++;
+                AssertTrue(compacted > 0, "a 32768-token window compacts the same conversation");
+                AssertTrue(MeasureBytes(bounded) < MeasureBytes(BuildConversation(20, 8 * 1024)), "the compacted conversation is smaller");
+            });
+
+            await RunTest("The native submit turn reads a submit answer and names only the submit tools", () =>
+            {
+                AssertTrue(NativeSubmitTurn.IsSubmitTool("armada_submit_verdict"), "the verdict tool is a submit tool");
+                AssertFalse(NativeSubmitTurn.IsSubmitTool("armada_mission_status"), "another Armada tool is not");
+                AssertFalse(NativeSubmitTurn.IsSubmitTool(null), "no name is not a submit tool");
+
+                AssertTrue(NativeSubmitTurn.ReadAccepted("{\"SubmissionId\":\"ssb_1\",\"Kind\":\"Result\",\"Valid\":true,\"Errors\":[]}"), "a valid answer is accepted");
+                AssertFalse(NativeSubmitTurn.ReadAccepted("{\"valid\":false,\"errors\":[\"report is missing the 'Coverage Added' section\"]}"), "an invalid answer is not");
+                AssertFalse(NativeSubmitTurn.ReadAccepted("{\"Error\":\"A captain may submit only for its own mission.\",\"Code\":\"mission_mismatch\"}"), "a refusal is not");
+                AssertFalse(NativeSubmitTurn.ReadAccepted("not json"), "unparseable text is not");
+
+                string feedback = NativeSubmitTurn.Feedback("{\"Valid\":false,\"Errors\":[\"report is missing the 'Coverage Added' section\"]}");
+                AssertContains("Coverage Added", feedback, "the feedback carries the validation error");
+
+                string prompt = NativeSubmitTurn.Prompt(new List<string> { "armada_submit_result" }, null);
+                AssertContains("armada_submit_result", prompt, "the turn names the offered tool");
+                AssertContains("do not change its content", prompt, "the turn asks for the same content");
+                string retry = NativeSubmitTurn.Prompt(new List<string> { "armada_submit_result" }, feedback);
+                AssertContains("Armada refused your submission", retry, "a retry turn carries the refusal");
+                AssertEqual(2, NativeSubmitTurn.MaxTurns, "at most two submit-only turns run");
+            });
         }
 
         #region Private-Methods
+
+        private static ModelEndpoint BuildEndpoint()
+        {
+            return new ModelEndpoint
+            {
+                Name = "compaction-test-endpoint",
+                BaseUrl = "http://127.0.0.1:1/",
+                Model = "test-model",
+                Enabled = true
+            };
+        }
 
         private static ApiAgentRuntime BuildRuntime()
         {

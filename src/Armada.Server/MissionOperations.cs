@@ -114,7 +114,7 @@ namespace Armada.Server
         /// A mission a captain is working (Assigned, InProgress, Testing, Review, or still held by its captain) is
         /// refused and keeps its worktree. Otherwise the mission's dock record and worktree are removed through the
         /// dock service, which leaves a worktree another active dock now owns; its log files and saved diff are
-        /// deleted; and the mission row is deleted.
+        /// deleted; its typed stage submissions are deleted; and the mission row is deleted.
         /// </para>
         /// </summary>
         /// <param name="mission">Mission, already read under the caller's scope.</param>
@@ -666,6 +666,8 @@ namespace Armada.Server
             }
 
             DeleteMissionFiles(mission.Id);
+            if (_Database.StageSubmissions != null)
+                await _Database.StageSubmissions.DeleteByMissionAsync(mission.Id, token).ConfigureAwait(false);
             await _Database.Missions.DeleteAsync(mission.Id, token).ConfigureAwait(false);
         }
 

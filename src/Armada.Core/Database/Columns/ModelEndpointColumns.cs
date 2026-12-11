@@ -44,6 +44,10 @@ namespace Armada.Core.Database
             endpoint.LastLatencyMs = row.NullableLong("last_latency_ms");
             endpoint.HealthHistory = row.Json<List<ModelEndpointHealthRecord>>("health_history_json", _Json) ?? new List<ModelEndpointHealthRecord>();
             endpoint.LoadLaunchOptions(row.Json<EndpointLaunchOptions>("launch_options_json", _Json));
+            endpoint.LoadContextLength(row.NullableInt("context_length"));
+            endpoint.DiscoveredContextLength = row.NullableInt("discovered_context_length");
+            endpoint.DiscoveredContextSource = row.NullableText("discovered_context_source");
+            endpoint.DiscoveredContextUtc = row.NullableUtc("discovered_context_utc");
             endpoint.CreatedUtc = row.Utc("created_utc");
             endpoint.LastUpdateUtc = row.Utc("last_update_utc");
             return endpoint;
@@ -76,6 +80,10 @@ namespace Armada.Core.Database
                 .Long("last_latency_ms", endpoint.LastLatencyMs)
                 .Text("health_history_json", JsonSerializer.Serialize(endpoint.HealthHistory ?? new List<ModelEndpointHealthRecord>(), _Json))
                 .Text("launch_options_json", JsonSerializer.Serialize(endpoint.LaunchOptions ?? new EndpointLaunchOptions(), _Json))
+                .Int("context_length", endpoint.ContextLength)
+                .Int("discovered_context_length", endpoint.DiscoveredContextLength)
+                .Text("discovered_context_source", endpoint.DiscoveredContextSource)
+                .Utc("discovered_context_utc", endpoint.DiscoveredContextUtc)
                 .Utc("created_utc", endpoint.CreatedUtc)
                 .Utc("last_update_utc", endpoint.LastUpdateUtc);
         }

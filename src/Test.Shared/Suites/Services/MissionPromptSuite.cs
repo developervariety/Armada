@@ -102,7 +102,8 @@ namespace Test.Shared.Suites.Services
 
                         await service.GenerateClaudeMdAsync(tempDir, mission, vessel, captain);
 
-                        AssertTrue(File.Exists(Path.Combine(tempDir, "CODEX.md")), "Codex missions should write CODEX.md");
+                        AssertTrue(File.Exists(Path.Combine(tempDir, "AGENTS.override.md")), "Codex missions should write the native AGENTS.override.md");
+                        AssertFalse(File.Exists(Path.Combine(tempDir, "AGENTS.md")), "Codex missions must never write the repository's AGENTS.md");
                         AssertFalse(File.Exists(Path.Combine(tempDir, "CLAUDE.md")), "Codex missions should not write CLAUDE.md by default");
                     }
                     finally
@@ -694,7 +695,7 @@ namespace Test.Shared.Suites.Services
                     vessel.ModelContext = "Background jobs are scheduled from ArmadaServer.";
 
                     Captain captain = new Captain("prompt-captain");
-                    captain.Runtime = AgentRuntimeEnum.Codex;
+                    captain.Runtime = AgentRuntimeEnum.Cursor;
                     captain.SystemInstructions = "Be concise and careful.";
 
                     Mission mission = new Mission("Write tests", "Add unit tests for the service layer.");
@@ -705,7 +706,7 @@ namespace Test.Shared.Suites.Services
                     dock.BranchName = mission.BranchName;
                     dock.WorktreePath = Path.Combine(Path.GetTempPath(), "armada_prompt_launch_" + Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(dock.WorktreePath);
-                    await File.WriteAllTextAsync(Path.Combine(dock.WorktreePath, "CODEX.md"), "# mission instructions\n");
+                    await File.WriteAllTextAsync(Path.Combine(dock.WorktreePath, "CURSOR.md"), "# mission instructions\n");
 
                     string prompt = await MissionPromptBuilder.BuildLaunchPromptAsync(
                         mission, vessel, captain, dock, templateService).ConfigureAwait(false);
@@ -715,7 +716,7 @@ namespace Test.Shared.Suites.Services
                     AssertFalse(prompt.Contains("## Coverage Added"), "the launch prompt does not restate the output contract");
                     AssertFalse(prompt.Contains("[ARMADA:RESULT]"), "the launch prompt does not restate the output contract");
                     AssertContains("Write tests", prompt);
-                    AssertContains("CODEX.md", prompt);
+                    AssertContains("CURSOR.md", prompt);
                     AssertContains("After reading it, perform the mission now", prompt);
                     AssertContains("do not stop after acknowledging or summarizing the instructions", prompt);
                     AssertFalse(prompt.Contains("if it exists", StringComparison.OrdinalIgnoreCase), "Launch prompt must not tell the captain to probe a missing fallback path");

@@ -35,6 +35,13 @@ namespace Armada.Core.Services
         /// <summary>Another mission's in-flight assignment holds the captain.</summary>
         public const string ReasonReserved = "reserved";
 
+        /// <summary>
+        /// The context window the captain's endpoint serves cannot hold the mission's prompt at
+        /// <see cref="MissionPromptFit.UsablePercent"/> of the window. A captain whose window is unknown is never
+        /// excluded for this reason.
+        /// </summary>
+        public const string ReasonContextTooSmall = "context_too_small";
+
         #endregion
 
         #region Public-Methods
@@ -47,13 +54,16 @@ namespace Armada.Core.Services
         /// <param name="requiredCaptainId">Captain the mission is bound to, or null when it is bound to none.</param>
         /// <param name="isQuarantined">Tells whether a captain is quarantined.</param>
         /// <param name="reservedBy">Returns the mission that reserves a captain, or null.</param>
+        /// <param name="servedContextOf">Returns the context window a captain's endpoint serves, or null when unknown.
+        /// Null skips the context check.</param>
         /// <returns>Null when eligible; otherwise the reason code.</returns>
         public static string? Evaluate(
             Mission mission,
             Captain captain,
             string? requiredCaptainId,
             Func<Captain, bool> isQuarantined,
-            Func<string, string?> reservedBy)
+            Func<string, string?> reservedBy,
+            Func<Captain, int?>? servedContextOf = null)
         {
             if (mission == null) throw new ArgumentNullException(nameof(mission));
             if (captain == null) throw new ArgumentNullException(nameof(captain));
@@ -71,6 +81,8 @@ namespace Armada.Core.Services
             if (MissionService.IsExcludedForAssignment(mission, captain)) return ReasonExcludedAfterRefusal;
             string? holder = reservedBy(captain.Id);
             if (holder != null && !String.Equals(holder, mission.Id, StringComparison.Ordinal)) return ReasonReserved;
+            // A hold only: it removes a captain that cannot hold the prompt and never reorders the others.
+            if (servedContextOf != null && !MissionPromptFit.Fits(mission, servedContextOf(captain))) return ReasonContextTooSmall;
             return null;
         }
 
@@ -85,6 +97,8 @@ namespace Armada.Core.Services
         /// <param name="requiredCaptainId">Captain the mission is bound to, or null.</param>
         /// <param name="isQuarantined">Tells whether a captain is quarantined.</param>
         /// <param name="reservedBy">Returns the mission that reserves a captain, or null.</param>
+        /// <param name="servedContextOf">Returns the context window a captain's endpoint serves, or null when unknown.
+        /// Null skips the context check.</param>
         /// <returns>Reason code keyed by captain identifier, in roster order.</returns>
         public static Dictionary<string, string> ExplainRoster(
             ModelTierSettings tiers,
@@ -92,7 +106,8 @@ namespace Armada.Core.Services
             IReadOnlyList<Captain> roster,
             string? requiredCaptainId,
             Func<Captain, bool> isQuarantined,
-            Func<string, string?> reservedBy)
+            Func<string, string?> reservedBy,
+            Func<Captain, int?>? servedContextOf = null)
         {
             if (tiers == null) throw new ArgumentNullException(nameof(tiers));
             if (mission == null) throw new ArgumentNullException(nameof(mission));
@@ -103,7 +118,7 @@ namespace Armada.Core.Services
             foreach (Captain captain in roster)
             {
                 if (captain == null) continue;
-                string? reason = Evaluate(mission, captain, requiredCaptainId, isQuarantined, reservedBy);
+                string? reason = Evaluate(mission, captain, requiredCaptainId, isQuarantined, reservedBy, servedContextOf);
                 if (reason == null) gated.Add(captain);
                 else reasons[captain.Id] = reason;
             }

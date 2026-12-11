@@ -50,6 +50,31 @@ namespace Armada.Core.Models
         /// </summary>
         public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
 
+        /// <summary>
+        /// Context window the operator configured on the endpoint, in tokens, or null.
+        /// </summary>
+        public int? ConfiguredContextLength { get; set; } = null;
+
+        /// <summary>
+        /// Context window the model server reported (or the one stored from an earlier validation), or null.
+        /// </summary>
+        public int? DiscoveredContextLength { get; set; } = null;
+
+        /// <summary>
+        /// Where the discovered window was read, or null.
+        /// </summary>
+        public string? DiscoveredContextSource { get; set; } = null;
+
+        /// <summary>
+        /// Why discovery found no window, or null when it found one or did not apply.
+        /// </summary>
+        public string? ContextDiscoveryReason { get; set; } = null;
+
+        /// <summary>
+        /// Window a run on this endpoint uses: the configured window, else the discovered one, else null (unknown).
+        /// </summary>
+        public int? EffectiveContextLength { get; set; } = null;
+
         #endregion
 
         #region Constructors-and-Factories

@@ -457,6 +457,32 @@ landing time, retries included, is `armada.landing.seconds`. Record values the
 series do not show (for example clone size on disk) as unknown rather than
 derived.
 
+## Stage Telemetry
+
+The same `Armada` meter records how each stage attempt ends and what Armada
+did to recover it. The export rules above apply: nothing is exported until
+`telemetry.enabled` is `true`, and a refused measurement never changes the
+stage.
+
+| Instrument (Prometheus series) | Owner | Labels |
+| --- | --- | --- |
+| `armada.stage_attempts.duration.seconds` (`armada_stage_attempts_duration_seconds`) | `MissionAttemptProvenanceRecorder.CloseAsync`, from the closed attempt row's start and end | `persona`; `outcome`: `completed`, `failed`, `interrupted` |
+| `armada.stage_outcomes` (`armada_stage_outcomes_total`) | `MissionAttemptProvenanceRecorder.CloseAsync`, one per closed attempt | `persona`; `outcome`: as above |
+| `armada.stage_repairs` (`armada_stage_repairs_total`) | The Judge format-correction sites, one per format miss that reaches the repair step | `kind`: `judge_acceptance_format`, `judge_finding_format`; `outcome`: `accepted`, `rejected`, `skipped`, `error` |
+| `armada.stage_escalations` (`armada_stage_escalations_total`) | The in-place re-runs Armada starts instead of failing a stage | `persona`; `reason`: `format_rerun` (a Judge format miss re-runs once), `missing_verdict` (a Judge with no verdict re-runs on another captain), `provider_timeout` (a gateway timeout or cold model load re-runs the mission once) |
+
+`persona` is a built-in persona name in snake case (`worker`, `architect`,
+`product_manager`, `usability_engineer`, `test_engineer`, `judge`, `linter`,
+`recorder`, `priorartanalyst`, `challenger`); any other persona is `other`, so
+an operator-named persona never becomes a label value. No stage label carries
+a mission, voyage, vessel, captain or model id.
+
+A repair outcome of `skipped` means no normalizer captain is configured
+(`outputRepairNormalizerCaptainId`), the stage is review-gated, or the output
+was already repaired once; the stage then takes its full re-run. An
+`accepted` repair still runs every later Judge gate, including the Check gate
+and its wait holds.
+
 ## Baseline Record
 
 Write each accepted baseline to `docs/baselines/`. The record must contain the

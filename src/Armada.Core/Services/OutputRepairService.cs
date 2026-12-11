@@ -1,0 +1,224 @@
+namespace Armada.Core.Services
+{
+    using System;
+    using System.Collections.Generic;
+    using System.Text;
+    using System.Text.RegularExpressions;
+    using Armada.Core.Models;
+
+    /// <summary>
+    /// The acceptance rule for a format-only repair. When a Judge review fails a format check (the acceptance-criteria
+    /// line form or the scored findings section), a configured normalizer captain restates the same review once, with
+    /// no tools, in the accepted form. The restatement is accepted only when all of these hold: the normalizer made no
+    /// tool call; the restatement passes the same check that refused the original; every verdict marker in it names
+    /// the original verdict; and it adds no content: each word and each number in it already appears in the original
+    /// output, in the criteria the review is measured against, or in the fixed format vocabulary (scores 1 to 10 are
+    /// the one exception, so a finding can carry its frequency and severity). An accepted repair puts the restatement
+    /// first and keeps the original output verbatim after it as a quoted block, so the original text stays in the
+    /// record and its markers and headings no longer parse. The mission diff is never touched.
+    /// </summary>
+    public static class OutputRepairService
+    {
+        #region Public-Members
+
+        /// <summary>Heading written between the restatement and the quoted original output.</summary>
+        public const string OriginalOutputHeading = "## Original Captain Output (format repair)";
+
+        /// <summary>Event type recorded when a repair is accepted.</summary>
+        public const string RepairedEventType = "mission.output_repaired";
+
+        /// <summary>Largest restatement accepted, in characters.</summary>
+        public const int MaximumRestatementLength = 262144;
+
+        /// <summary>Largest score a restatement may add (finding frequency and severity run from 1 to 10).</summary>
+        public const int MaximumAddedScore = 10;
+
+        #endregion
+
+        #region Private-Members
+
+        private static readonly Regex _Word = new Regex(@"[A-Za-z][A-Za-z0-9_]*", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex _Number = new Regex(@"(?<![A-Za-z0-9_])[0-9]+(?![A-Za-z0-9_])", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        private static readonly string[] _FormatVocabulary = new string[]
+        {
+            "armada", "verdict", "pass", "fail", "needs", "revision", "needs_revision", "finding", "findings",
+            "met", "not", "none", "acceptance", "criteria", "criterion", "evidence", "command", "id", "text",
+            "frequency", "severity", "rule", "null", "true", "false", "completeness", "correctness", "tests",
+            "failure", "modes", "residual", "risks", "summary", "review", "the", "and", "or", "of", "for", "line", "lines"
+        };
+
+        #endregion
+
+        #region Public-Methods
+
+        /// <summary>
+        /// Build the normalizer prompt.
+        /// </summary>
+        /// <param name="failureReason">The format check's refusal reason.</param>
+        /// <param name="acceptedForm">The exact accepted form the check expects.</param>
+        /// <param name="originalOutput">The refused stage output.</param>
+        /// <returns>The prompt text.</returns>
+        public static string BuildPrompt(string? failureReason, string? acceptedForm, string? originalOutput)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("You are a format normalizer. Do not use any tool.");
+            sb.AppendLine("Restate the review below so it passes Armada's format check. Change only the layout.");
+            sb.AppendLine("Keep the same verdict, the same findings and the same evidence. Do not add, remove or change any finding, evidence, criterion result, file reference or mission.");
+            sb.AppendLine("Reply with the complete restated review only, ending with its [ARMADA:VERDICT] line.");
+            sb.AppendLine();
+            sb.AppendLine("The format check refused it for this reason:");
+            sb.AppendLine((failureReason ?? String.Empty).Trim());
+            if (!String.IsNullOrWhiteSpace(acceptedForm))
+            {
+                sb.AppendLine();
+                sb.AppendLine("The accepted form:");
+                sb.AppendLine(acceptedForm!.Trim());
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("The review to restate:");
+            sb.AppendLine("<<<REVIEW");
+            sb.AppendLine((originalOutput ?? String.Empty).TrimEnd());
+            sb.AppendLine("REVIEW>>>");
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Decide whether a normalizer reply is an acceptable format-only repair.
+        /// </summary>
+        /// <param name="originalOutput">The refused stage output.</param>
+        /// <param name="reply">The normalizer's reply.</param>
+        /// <param name="expectedVerdict">The original verdict (PASS, FAIL or NEEDS_REVISION).</param>
+        /// <param name="allowedSources">Further text whose words a restatement may use, such as the acceptance criteria.</param>
+        /// <param name="passesCheck">The format check that refused the original, applied to the repaired output.</param>
+        /// <returns>The decision.</returns>
+        public static OutputRepairDecision Evaluate(
+            string? originalOutput,
+            OutputRepairReply? reply,
+            string expectedVerdict,
+            IEnumerable<string>? allowedSources,
+            Func<string, bool> passesCheck)
+        {
+            if (passesCheck == null) throw new ArgumentNullException(nameof(passesCheck));
+            if (String.IsNullOrWhiteSpace(originalOutput)) return Refuse("the original output is empty");
+            if (reply == null || !reply.Success) return Refuse("the normalizer call failed: " + (reply?.Error ?? "no reply"));
+            if (reply.ToolCallCount > 0) return Refuse("the normalizer used tools");
+            string restatement = (reply.Text ?? String.Empty).Trim();
+            if (restatement.Length == 0) return Refuse("the restatement is empty");
+            if (restatement.Length > MaximumRestatementLength) return Refuse("the restatement is too long");
+            if (restatement.Contains(OriginalOutputHeading, StringComparison.Ordinal)) return Refuse("the restatement contains the repair heading");
+
+            string? verdictProblem = CheckVerdict(restatement, expectedVerdict);
+            if (verdictProblem != null) return Refuse(verdictProblem);
+
+            string? addition = FindAddedContent(originalOutput!, restatement, allowedSources);
+            if (addition != null) return Refuse("the restatement adds content not in the original: " + addition);
+
+            string repaired = Combine(restatement, originalOutput!);
+            if (!passesCheck(repaired)) return Refuse("the restatement still fails the format check");
+            return new OutputRepairDecision { Accepted = true, RepairedOutput = repaired };
+        }
+
+        /// <summary>
+        /// The repaired output: the restatement, the repair heading, then every original line as a quoted line.
+        /// </summary>
+        /// <param name="restatement">The accepted restatement.</param>
+        /// <param name="originalOutput">The original output.</param>
+        /// <returns>The repaired output.</returns>
+        public static string Combine(string restatement, string originalOutput)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.Append((restatement ?? String.Empty).TrimEnd()).Append("\n\n").Append(OriginalOutputHeading).Append('\n');
+            foreach (string line in (originalOutput ?? String.Empty).Replace("\r\n", "\n").Split('\n'))
+                sb.Append("> ").Append(line).Append('\n');
+            return sb.ToString().TrimEnd('\n');
+        }
+
+        /// <summary>
+        /// Whether an output already carries an accepted repair, so a second repair is never attempted on it.
+        /// </summary>
+        /// <param name="output">Stage output.</param>
+        /// <returns>True when the output holds the repair heading.</returns>
+        public static bool IsRepaired(string? output)
+        {
+            return !String.IsNullOrEmpty(output) && output.Contains(OriginalOutputHeading, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// The first word or number of a restatement that does not appear in the original output, the allowed
+        /// sources, or the format vocabulary.
+        /// </summary>
+        /// <param name="originalOutput">The original output.</param>
+        /// <param name="restatement">The restatement.</param>
+        /// <param name="allowedSources">Further allowed text, or null.</param>
+        /// <returns>The first added token, or null when nothing was added.</returns>
+        public static string? FindAddedContent(string originalOutput, string restatement, IEnumerable<string>? allowedSources)
+        {
+            HashSet<string> words = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> numbers = new HashSet<string>(StringComparer.Ordinal);
+            AddTokens(originalOutput, words, numbers);
+            if (allowedSources != null)
+            {
+                foreach (string source in allowedSources) AddTokens(source, words, numbers);
+            }
+            foreach (string word in _FormatVocabulary) words.Add(word);
+
+            foreach (Match match in _Word.Matches(restatement))
+            {
+                if (match.Value.Length < 2) continue;
+                if (!words.Contains(match.Value)) return match.Value;
+            }
+
+            foreach (Match match in _Number.Matches(restatement))
+            {
+                string normalized = match.Value.TrimStart('0');
+                if (normalized.Length == 0) normalized = "0";
+                if (numbers.Contains(normalized)) continue;
+                if (Int32.TryParse(normalized, out int value) && value >= 1 && value <= MaximumAddedScore) continue;
+                return match.Value;
+            }
+
+            return null;
+        }
+
+        #endregion
+
+        #region Private-Methods
+
+        private static OutputRepairDecision Refuse(string reason)
+        {
+            return new OutputRepairDecision { Accepted = false, Reason = reason };
+        }
+
+        private static string? CheckVerdict(string restatement, string expectedVerdict)
+        {
+            string? expected = StageSubmissionService.NormalizeVerdict(expectedVerdict);
+            if (expected == null) return "the original verdict is unknown";
+            int markers = 0;
+            foreach (ProgressParser.ProgressSignal signal in ProgressParser.ParseAll(restatement))
+            {
+                if (!String.Equals(signal.Type, "verdict", StringComparison.Ordinal)) continue;
+                markers++;
+                string? named = StageSubmissionService.NormalizeVerdict(signal.Value);
+                if (!String.Equals(named, expected, StringComparison.Ordinal))
+                    return "the restatement changes the verdict to " + signal.Value.Trim();
+            }
+
+            return markers == 0 ? "the restatement has no [ARMADA:VERDICT] line" : null;
+        }
+
+        private static void AddTokens(string? text, HashSet<string> words, HashSet<string> numbers)
+        {
+            if (String.IsNullOrEmpty(text)) return;
+            foreach (Match match in _Word.Matches(text)) words.Add(match.Value);
+            foreach (Match match in _Number.Matches(text))
+            {
+                string normalized = match.Value.TrimStart('0');
+                numbers.Add(normalized.Length == 0 ? "0" : normalized);
+            }
+        }
+
+        #endregion
+    }
+}

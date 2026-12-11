@@ -27,6 +27,17 @@ namespace Armada.Core.Services
             ".armada/playbooks/"
         };
 
+        /// <summary>
+        /// Root instruction files Armada writes for a runtime that loads them natively and that a repository
+        /// does not track: Codex's <c>AGENTS.override.md</c>. Each is excluded at the dock root only, so it never
+        /// shows as an untracked change and a captain's commit never stages it. A repository that tracks one keeps
+        /// it as content, because git applies an exclude only to untracked files.
+        /// </summary>
+        public static readonly string[] ArmadaRootInstructionFiles = new[]
+        {
+            "/AGENTS.override.md"
+        };
+
         #endregion
 
         #region Public-Methods

@@ -106,9 +106,12 @@ namespace Armada.Runtimes
         public Func<string, string, int, CancellationToken, Task<IDisposable>>? AdmitCommandAsync { get; set; }
 
         /// <summary>
-        /// Context window of the served model in tokens, when known. With a window, each tool result the model reads
-        /// is capped at <see cref="ToolOutputWindowPercent"/> of it (at 3.2 characters per token), never below
-        /// 24,000 bytes and never above the fixed tool-output cap. Null keeps the fixed cap.
+        /// Context window of the served model in tokens, when known. The constructor sets it from the endpoint: the
+        /// operator-configured window, else the window the model server reported at validation, else null. With a
+        /// window, each tool result the model reads is capped at <see cref="ToolOutputWindowPercent"/> of it (at 3.2
+        /// characters per token), never below 24,000 bytes and never above the fixed tool-output cap, and older turns
+        /// are compacted once the conversation's token estimate passes <see cref="CompactionWindowPercent"/> of the
+        /// window. Null keeps the fixed byte thresholds.
         /// </summary>
         public int? ContextWindowTokens
         {
@@ -150,6 +153,15 @@ namespace Armada.Runtimes
 
         /// <summary>Size at which older tool results are compacted, well below the hard ceiling.</summary>
         internal const int CompactionThresholdBytes = 1024 * 1024;
+
+        /// <summary>Share of a known context window, in percent, at which the ordinary compaction pass starts.</summary>
+        internal const int CompactionWindowPercent = 60;
+
+        /// <summary>Share of a known context window, in percent, at which the forced pass also shrinks protected results.</summary>
+        internal const int ForcedCompactionWindowPercent = 90;
+
+        /// <summary>Smallest compaction threshold a known context window can set, in bytes.</summary>
+        internal const int MinimumWindowCompactionBytes = 16 * 1024;
 
         /// <summary>Most recent messages always kept whole, so the model never loses the turn it is mid-way through.</summary>
         internal const int RecentMessagesKeptWhole = 12;
@@ -222,6 +234,7 @@ namespace Armada.Runtimes
             EndpointLaunchOptionsRules.Validate(_LaunchOptions);
             int iterations = maxIterations ?? _LaunchOptions.MaxIterations;
             _MaxIterations = Math.Clamp(iterations, 1, 1000);
+            ContextWindowTokens = EndpointContextDiscovery.WindowOf(_Endpoint);
             _ClientFactory = clientFactory ?? new Func<ModelEndpoint, LoggingModule, CompletionClientBase>(
                 (ep, log) => CreateProductionClient(ep, log));
         }
@@ -429,6 +442,7 @@ namespace Armada.Runtimes
                 int corrections = 0;
                 double? correctedTemperature = null;
                 bool stopRun = false;
+                bool submissionAccepted = false;
                 for (int iteration = 0; iteration < _MaxIterations; iteration++)
                 {
                     token.ThrowIfCancellationRequested();
@@ -479,14 +493,23 @@ namespace Armada.Runtimes
 
                     if (!response.Success)
                     {
-                        if (response.StatusCode.HasValue)
+                        // A cold model load or a first-byte proxy timeout that outlasted the in-run retries is named
+                        // with its HTTP status, so the admiral reads it as a transient gateway failure and re-runs the
+                        // mission once instead of failing it as a model fault.
+                        string? openModelClass = OpenModelErrorPatterns.IsColdLoad(response.StatusCode, response.Error)
+                            ? OpenModelErrorPatterns.Match(response.StatusCode, response.Error)
+                            : null;
+                        if (response.StatusCode.HasValue || openModelClass != null)
                         {
-                            PublishProviderError(processId, new RuntimeProviderError { HttpStatusCode = response.StatusCode });
+                            PublishProviderError(processId, new RuntimeProviderError { HttpStatusCode = response.StatusCode, ErrorType = openModelClass });
                         }
 
                         string failure = String.IsNullOrWhiteSpace(response.Error)
                             ? "inference request returned an unsuccessful response."
                             : response.Error;
+                        if (openModelClass != null)
+                            failure = (response.StatusCode.HasValue ? "HTTP " + response.StatusCode.Value + " " : String.Empty)
+                                + openModelClass + " after " + (ColdLoadRetries + 1) + " attempts: " + failure;
                         Emit(processId, StructuredRuntimeLogFormatter.BuildProviderFailureRecord("api", "inference call failed: " + failure));
                         exitCode = 1;
                         break;
@@ -555,6 +578,8 @@ namespace Armada.Runtimes
                                     ? await ExecuteMcpToolAsync(processId, mcpConnection.Client, call, workingDirectory, token).ConfigureAwait(false)
                                     : await ExecuteToolAsync(processId, registry, call, workingDirectory, token).ConfigureAwait(false);
                         }
+                        if (NativeSubmitTurn.IsSubmitTool(call.Name) && NativeSubmitTurn.ReadAccepted(resultContent))
+                            submissionAccepted = true;
                         resultContent = ToolExecution.LimitOutput(resultContent, toolOutputLimit);
                         string? repeatNote = repeatGuard.Note(call.Name, repeats);
                         if (repeatNote != null)
@@ -573,6 +598,19 @@ namespace Armada.Runtimes
                     {
                         Emit(processId, "[error] maximum tool iterations reached (" + _MaxIterations + "); the run did not complete.");
                         exitCode = 2;
+                    }
+                }
+
+                if (exitCode == 0 && !stopRun && !submissionAccepted && mcpConnection != null)
+                {
+                    try
+                    {
+                        await RunNativeSubmitTurnsAsync(processId, client, effectiveModel, prompt, messages, registry, mcpToolNames, mcpConnection, workingDirectory, token).ConfigureAwait(false);
+                    }
+                    catch (Exception submitError) when (submitError is not OperationCanceledException)
+                    {
+                        _Logging.Warn(_Header + "process " + processId + ": submit turns stopped (" + submitError.Message
+                            + "); the printed output stays the stage result.");
                     }
                 }
 
@@ -759,9 +797,12 @@ namespace Armada.Runtimes
                 List<McpRemoteTool> remoteTools = await mcpClient.ListToolsAsync(token).ConfigureAwait(false);
                 List<McpRemoteTool> selected = SelectOfferedMcpTools(builtInNames, remoteTools);
                 List<PolyToolDefinition> remoteDefinitions = new List<PolyToolDefinition>();
+                List<PolyToolDefinition> submitDefinitions = new List<PolyToolDefinition>();
                 foreach (McpRemoteTool remote in selected)
                 {
-                    remoteDefinitions.Add(PolyToolDefinition.Function(remote.Name, remote.Description, remote.InputSchema));
+                    PolyToolDefinition definition = PolyToolDefinition.Function(remote.Name, remote.Description, remote.InputSchema);
+                    remoteDefinitions.Add(definition);
+                    if (NativeSubmitTurn.IsSubmitTool(remote.Name)) submitDefinitions.Add(definition);
                     mcpToolNames.Add(remote.Name);
                 }
 
@@ -787,7 +828,7 @@ namespace Armada.Runtimes
                 }
 
                 WriteLog("[mcp] " + mcpToolNames.Count + " Armada MCP tool(s) available to process " + processId);
-                return new McpConnection(mcpClient, deferredCatalog);
+                return new McpConnection(mcpClient, deferredCatalog, submitDefinitions);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -807,15 +848,121 @@ namespace Armada.Runtimes
 
         private sealed class McpConnection
         {
-            internal McpConnection(McpToolClient client, DeferredMcpToolCatalog? deferredCatalog)
+            internal McpConnection(McpToolClient client, DeferredMcpToolCatalog? deferredCatalog, List<PolyToolDefinition> submitTools)
             {
                 Client = client;
                 DeferredCatalog = deferredCatalog;
+                SubmitTools = submitTools;
             }
 
             internal McpToolClient Client { get; }
 
             internal DeferredMcpToolCatalog? DeferredCatalog { get; }
+
+            internal List<PolyToolDefinition> SubmitTools { get; }
+        }
+
+        /// <summary>
+        /// Ask a finished model for its typed submission: up to <see cref="NativeSubmitTurn.MaxTurns"/> turns that offer
+        /// only the submit tools the launch allows. A refused submission's errors go into the next turn. A failed
+        /// request or a turn with no submit call ends the turns; none of this changes the run's exit code or final text.
+        /// </summary>
+        private async Task RunNativeSubmitTurnsAsync(
+            int processId,
+            CompletionClientBase client,
+            string? effectiveModel,
+            string goal,
+            List<ChatMessage> messages,
+            BuiltInToolRegistry registry,
+            HashSet<string> mcpToolNames,
+            McpConnection mcpConnection,
+            string workingDirectory,
+            CancellationToken token)
+        {
+            HashSet<string>? allowed = EndpointLaunchPolicy.AllowedNames(_LaunchOptions);
+            List<PolyToolDefinition> offered = new List<PolyToolDefinition>();
+            List<string> offeredNames = new List<string>();
+            foreach (PolyToolDefinition definition in mcpConnection.SubmitTools)
+            {
+                if (!mcpToolNames.Contains(definition.Name)) continue;
+                if (allowed != null && !allowed.Contains(definition.Name)) continue;
+                if (IsDisallowedToolCall(registry, mcpToolNames, definition.Name)) continue;
+                offered.Add(definition);
+                offeredNames.Add(definition.Name);
+            }
+            if (offered.Count == 0) return;
+
+            string? feedback = null;
+            for (int turn = 1; turn <= NativeSubmitTurn.MaxTurns; turn++)
+            {
+                token.ThrowIfCancellationRequested();
+                messages.Add(ChatMessage.User(NativeSubmitTurn.Prompt(offeredNames, feedback)));
+                await EnsureConversationBoundsAsync(processId, messages, goal, token).ConfigureAwait(false);
+
+                ToolChatRequest request = new ToolChatRequest();
+                request.Messages = messages;
+                request.Tools = offered;
+                if (!String.IsNullOrWhiteSpace(effectiveModel)) request.Model = effectiveModel;
+                if (_LaunchOptions.MaxTokens.HasValue) request.MaxTokens = _LaunchOptions.MaxTokens;
+
+                ToolChatStreamingResponse response = await SendTurnAsync(processId, client, request, token).ConfigureAwait(false);
+                if (!response.Success)
+                {
+                    _Logging.Warn(_Header + "process " + processId + ": submit turn " + turn + " failed ("
+                        + Truncate(response.Error ?? "no detail", 200) + "); the printed output stays the stage result.");
+                    return;
+                }
+
+                if (response.Usage != null)
+                {
+                    RuntimeTokenUsage usage = BuildUsageSample(_Endpoint.Provider, response.Usage);
+                    usage.Runtime = Name;
+                    usage.Model = effectiveModel ?? String.Empty;
+                    PublishTokenUsage(processId, usage);
+                }
+
+                if (response.ToolCalls == null) response.ToolCalls = new List<ToolCall>();
+                RecoverTextToolCalls(processId, response, offered);
+                messages.Add(HistoryMessage(response));
+                if (response.ToolCalls.Count == 0)
+                {
+                    _Logging.Info(_Header + "process " + processId + ": submit turn " + turn
+                        + " made no submit call; the printed output stays the stage result.");
+                    return;
+                }
+
+                bool accepted = false;
+                feedback = null;
+                foreach (ToolCall call in response.ToolCalls)
+                {
+                    string resultContent;
+                    if (!offeredNames.Contains(call.Name))
+                    {
+                        resultContent = JsonSerializer.Serialize(new
+                        {
+                            error = "tool_not_allowed",
+                            message = "Only the submit tools are available in this turn."
+                        });
+                    }
+                    else
+                    {
+                        resultContent = await ExecuteMcpToolAsync(processId, mcpConnection.Client, call, workingDirectory, token).ConfigureAwait(false);
+                        if (NativeSubmitTurn.ReadAccepted(resultContent)) accepted = true;
+                        else feedback = NativeSubmitTurn.Feedback(resultContent);
+                    }
+
+                    messages.Add(ChatMessage.ToolResult(call.Id, call.Name, resultContent));
+                }
+
+                if (accepted)
+                {
+                    _Logging.Info(_Header + "process " + processId + ": typed submission accepted on submit turn " + turn + ".");
+                    return;
+                }
+            }
+
+            _Logging.Info(_Header + "process " + processId + ": no valid typed submission after "
+                + NativeSubmitTurn.MaxTurns + " submit turns; the printed output stays the stage result.");
         }
 
         private async Task<string> ExecuteMcpToolAsync(int processId, McpToolClient mcpClient, ToolCall call, string workingDirectory, CancellationToken token)
@@ -1087,7 +1234,46 @@ namespace Armada.Runtimes
         /// <returns>Number of tool results whose content was replaced, or zero when nothing was compacted.</returns>
         internal static int CompactConversation(List<ChatMessage> messages, IReadOnlyCollection<int>? sparedIndices)
         {
-            return CompactConversation(messages, sparedIndices, null);
+            return CompactConversation(messages, sparedIndices, null, CompactionThresholdBytes);
+        }
+
+        /// <summary>
+        /// Conversation size, in bytes, at which the ordinary compaction pass starts. With a known window it is
+        /// <see cref="CompactionWindowPercent"/> of the window's token estimate at <see cref="CharactersPerToken"/>,
+        /// never below <see cref="MinimumWindowCompactionBytes"/> and never above <see cref="CompactionThresholdBytes"/>.
+        /// </summary>
+        /// <param name="contextWindowTokens">Served context window in tokens, or null when unknown.</param>
+        /// <returns>Threshold in bytes.</returns>
+        internal static int CompactionThresholdBytesFor(int? contextWindowTokens)
+        {
+            if (!contextWindowTokens.HasValue || contextWindowTokens.Value <= 0) return CompactionThresholdBytes;
+            long bytes = (long)(contextWindowTokens.Value * CharactersPerToken * CompactionWindowPercent / 100.0);
+            return (int)Math.Clamp(bytes, MinimumWindowCompactionBytes, CompactionThresholdBytes);
+        }
+
+        /// <summary>
+        /// Conversation size, in bytes, at which the forced pass also shrinks results the ordinary pass spares. With a
+        /// known window it is <see cref="ForcedCompactionWindowPercent"/> of the window's token estimate, never above the
+        /// hard ceiling; without one it is the hard ceiling.
+        /// </summary>
+        /// <param name="contextWindowTokens">Served context window in tokens, or null when unknown.</param>
+        /// <returns>Threshold in bytes.</returns>
+        internal static int ForcedCompactionThresholdBytesFor(int? contextWindowTokens)
+        {
+            if (!contextWindowTokens.HasValue || contextWindowTokens.Value <= 0) return MaximumConversationBytes;
+            long bytes = (long)(contextWindowTokens.Value * CharactersPerToken * ForcedCompactionWindowPercent / 100.0);
+            return (int)Math.Clamp(bytes, CompactionThresholdBytesFor(contextWindowTokens), MaximumConversationBytes);
+        }
+
+        /// <summary>
+        /// Estimated token count of a conversation at <see cref="CharactersPerToken"/>.
+        /// </summary>
+        /// <param name="messages">Conversation.</param>
+        /// <returns>Estimated tokens.</returns>
+        internal static int EstimateConversationTokens(List<ChatMessage> messages)
+        {
+            if (messages == null || messages.Count == 0) return 0;
+            return (int)Math.Ceiling(MeasureConversationBytes(messages) / CharactersPerToken);
         }
 
         /// <summary>
@@ -1096,11 +1282,12 @@ namespace Armada.Runtimes
         /// <param name="messages">Conversation so far; mutated in place when it is compacted.</param>
         /// <param name="sparedIndices">Null for the ceiling override; otherwise the ordinary pass.</param>
         /// <param name="record">Record that receives the replaced count and the removed bytes per tool, or null.</param>
+        /// <param name="thresholdBytes">Conversation size, in bytes, above which the ordinary pass compacts.</param>
         /// <returns>Number of tool results replaced plus assistant turns shrunk, or zero when nothing was compacted.</returns>
-        private static int CompactConversation(List<ChatMessage> messages, IReadOnlyCollection<int>? sparedIndices, RuntimeContextCompaction? record)
+        private static int CompactConversation(List<ChatMessage> messages, IReadOnlyCollection<int>? sparedIndices, RuntimeContextCompaction? record, int thresholdBytes)
         {
             if (messages == null || messages.Count <= RecentMessagesKeptWhole) return 0;
-            if (MeasureConversationBytes(messages) <= CompactionThresholdBytes) return 0;
+            if (MeasureConversationBytes(messages) <= thresholdBytes) return 0;
 
             int compacted = 0;
             int lastProtected = messages.Count - RecentMessagesKeptWhole;
@@ -1157,10 +1344,12 @@ namespace Armada.Runtimes
         internal Task EnsureConversationBoundsAsync(int processId, List<ChatMessage> messages, string goal, CancellationToken token)
         {
             int conversationBytes = MeasureConversationBytes(messages);
-            if (conversationBytes <= CompactionThresholdBytes) return Task.CompletedTask;
+            int ordinaryThreshold = CompactionThresholdBytesFor(_ContextWindowTokens);
+            int forcedThreshold = ForcedCompactionThresholdBytesFor(_ContextWindowTokens);
+            if (conversationBytes <= ordinaryThreshold) return Task.CompletedTask;
 
             RuntimeContextCompaction ordinary = NewCompactionRecord(false, conversationBytes);
-            int compacted = CompactConversation(messages, Array.Empty<int>(), ordinary);
+            int compacted = CompactConversation(messages, Array.Empty<int>(), ordinary, ordinaryThreshold);
             if (compacted > 0)
             {
                 // Reported through the log and the compaction event, never through Emit: the emitted stream is
@@ -1172,10 +1361,10 @@ namespace Armada.Runtimes
                 PublishContextCompaction(processId, ordinary, conversationBytes);
             }
 
-            if (conversationBytes > MaximumConversationBytes)
+            if (conversationBytes > forcedThreshold)
             {
                 RuntimeContextCompaction ceiling = NewCompactionRecord(true, conversationBytes);
-                int forced = CompactConversation(messages, null, ceiling);
+                int forced = CompactConversation(messages, null, ceiling, forcedThreshold);
                 if (forced > 0)
                 {
                     conversationBytes = MeasureConversationBytes(messages);

@@ -107,12 +107,62 @@ namespace Armada.Core.Services
             {
                 MissionAttemptOutcomeEnum outcome = OutcomeOf(exitCode, out string? reason);
                 int closed = await database.MissionAttempts.CloseAsync(missionId, processId, outcome, exitCode, reason, DateTime.UtcNow, token).ConfigureAwait(false);
+                if (closed > 0) await RecordStageMetricsAsync(database, missionId, processId, outcome, logging, token).ConfigureAwait(false);
                 return closed > 0;
             }
             catch (Exception ex)
             {
                 logging?.Warn("[MissionAttemptProvenance] could not record the end of mission " + missionId + ": " + ex.Message);
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// Record the stage attempt duration and outcome metrics for a row just closed. The labels are the persona
+        /// and the outcome only; a failure to read the row is logged and never changes the close result.
+        /// </summary>
+        private static async Task RecordStageMetricsAsync(
+            DatabaseDriver database,
+            string missionId,
+            int processId,
+            MissionAttemptOutcomeEnum outcome,
+            LoggingModule? logging,
+            CancellationToken token)
+        {
+            try
+            {
+                Mission? mission = await database.Missions.ReadAsync(missionId, token).ConfigureAwait(false);
+                if (mission == null) return;
+                ProductionFactPage<MissionAttemptProvenance> page = await database.MissionAttempts
+                    .EnumerateByMissionAsync(mission.TenantId, missionId, 100, token).ConfigureAwait(false);
+                MissionAttemptProvenance? row = null;
+                foreach (MissionAttemptProvenance candidate in page.Items)
+                {
+                    if (candidate.ProcessId != processId || !candidate.EndedUtc.HasValue) continue;
+                    if (row == null || candidate.StartedUtc > row.StartedUtc) row = candidate;
+                }
+                if (row == null || !row.EndedUtc.HasValue) return;
+                ArmadaMetrics.RecordStageAttempt(mission.Persona, OutcomeLabel(outcome), row.EndedUtc.Value - row.StartedUtc);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logging?.Warn("[MissionAttemptProvenance] could not record stage metrics for mission " + missionId + ": " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// The metric label of an attempt outcome.
+        /// </summary>
+        /// <param name="outcome">Attempt outcome.</param>
+        /// <returns>The outcome in snake case.</returns>
+        public static string OutcomeLabel(MissionAttemptOutcomeEnum outcome)
+        {
+            switch (outcome)
+            {
+                case MissionAttemptOutcomeEnum.Completed: return "completed";
+                case MissionAttemptOutcomeEnum.Failed: return "failed";
+                case MissionAttemptOutcomeEnum.Interrupted: return "interrupted";
+                default: return "running";
             }
         }
 

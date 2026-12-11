@@ -771,6 +771,22 @@ budget, and records a `judge_acceptance_format` retry. A second format miss
 fails the mission as a NEEDS_REVISION, as before. Every Judge prompt that asks
 for the section states the same line form.
 
+Before that re-run, Armada tries one format-only repair when
+`outputRepairNormalizerCaptainId` names a captain. The same applies to a
+review whose scored `## Findings` section fails its format check. The
+normalizer captain gets one prompt with the check's reason, the accepted form
+and the review, and must restate the review without using a tool. The
+restatement is accepted only when it passes the same check, every verdict line
+in it names the original verdict, and every word and number in it already
+appears in the original review, the criteria, or the fixed format vocabulary
+(finding scores from 1 to 10 are the one exception). An accepted repair puts
+the restatement first and keeps the original review below it, quoted line by
+line under `## Original Captain Output (format repair)`; the diff is not
+touched, a `mission.output_repaired` event records it, and every later gate,
+including the Check gate and its wait holds, runs on the repaired output as
+usual. A review-gated stage (`RequiresReview`), an output repaired once
+already, or a refused restatement takes the full re-run above.
+
 Objective dispatch renders every acceptance criterion in full. It folds line
 breaks and other whitespace in each criterion into spaces so one stored item
 stays one Judge entry. Description, metadata, and total-budget trimming retain

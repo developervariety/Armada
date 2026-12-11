@@ -25,7 +25,8 @@ namespace Armada.Core.Database
             new[]
             {
                 "id", "tenant_id", "user_id", "name", "kind", "scope", "provider", "base_url", "api_key", "model", "dimensionality", "timeout_ms", "enabled",
-                "health_status", "last_health_check_utc", "last_health_error", "last_latency_ms", "health_history_json", "launch_options_json", "created_utc", "last_update_utc"
+                "health_status", "last_health_check_utc", "last_health_error", "last_latency_ms", "health_history_json", "launch_options_json",
+                "context_length", "discovered_context_length", "discovered_context_source", "discovered_context_utc", "created_utc", "last_update_utc"
             },
             Array.Empty<string>(),
             ModelEndpointColumns.Read,
@@ -42,6 +43,13 @@ namespace Armada.Core.Database
         internal const string HealthSql = "UPDATE model_endpoints SET health_status = @health_status, last_health_check_utc = @last_health_check_utc,"
             + " last_health_error = @last_health_error, last_latency_ms = @last_latency_ms, health_history_json = @health_history_json,"
             + " last_update_utc = @last_update_utc WHERE id = @id AND last_update_utc = @expected_last_update_utc;";
+
+        /// <summary>
+        /// Rewrites only the discovered context-window columns. Discovery is advisory, so it never takes part in the
+        /// configuration compare-and-set and never moves the last update time.
+        /// </summary>
+        internal const string DiscoveredContextSql = "UPDATE model_endpoints SET discovered_context_length = @discovered_context_length,"
+            + " discovered_context_source = @discovered_context_source, discovered_context_utc = @discovered_context_utc WHERE id = @id;";
 
         #endregion
 
@@ -101,6 +109,24 @@ namespace Armada.Core.Database
                     .Text("health_history_json", JsonSerializer.Serialize(endpoint.HealthHistory ?? new List<ModelEndpointHealthRecord>(), _Json))
                     .Utc("last_update_utc", endpoint.LastUpdateUtc)
                     .Utc("@expected_last_update_utc", "last_update_utc", expectedLastUpdateUtc);
+                return await command.ExecuteNonQueryAsync(token).ConfigureAwait(false) == 1;
+            }
+        }
+
+        /// <inheritdoc />
+        public async Task<bool> UpdateDiscoveredContextAsync(string id, int? contextLength, string? source, DateTime? discoveredUtc, CancellationToken token = default)
+        {
+            if (String.IsNullOrWhiteSpace(id)) throw new ArgumentNullException(nameof(id));
+            using (DbConnection connection = await _Rows.Dialect.OpenAsync(token).ConfigureAwait(false))
+            using (IDisposable? writeLease = await Sqlite.SqliteWriteGate.EnterAsync(connection, token).ConfigureAwait(false))
+            using (DbCommand command = connection.CreateCommand())
+            {
+                command.CommandText = DiscoveredContextSql;
+                _Rows.Dialect.Binder.For(command, Table.Name)
+                    .Text("id", id)
+                    .Int("discovered_context_length", contextLength)
+                    .Text("discovered_context_source", source)
+                    .Utc("discovered_context_utc", discoveredUtc);
                 return await command.ExecuteNonQueryAsync(token).ConfigureAwait(false) == 1;
             }
         }

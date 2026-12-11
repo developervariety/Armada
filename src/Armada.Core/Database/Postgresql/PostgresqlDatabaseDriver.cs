@@ -111,6 +111,8 @@ namespace Armada.Core.Database.Postgresql
                 { "model_endpoints.created_utc", StoredTimestampEnum.TimestampWithZone },
                 { "model_endpoints.last_health_check_utc", StoredTimestampEnum.TimestampWithZone },
                 { "model_endpoints.last_update_utc", StoredTimestampEnum.TimestampWithZone },
+                { "model_endpoints.discovered_context_utc", StoredTimestampEnum.TimestampWithZone },
+                { "stage_submissions.created_utc", StoredTimestampEnum.TimestampWithZone },
                 { "planning_session_messages.created_utc", StoredTimestampEnum.TimestampWithZone },
                 { "planning_session_messages.last_update_utc", StoredTimestampEnum.TimestampWithZone },
                 { "planning_sessions.completed_utc", StoredTimestampEnum.TimestampWithZone },
@@ -460,6 +462,7 @@ namespace Armada.Core.Database.Postgresql
             TraceRecords = new TraceRecordMethods(() => _DataSource.CreateConnection(), DatabaseTypeEnum.Postgresql);
             TokenUsage = new TokenUsageMethods(_Stored);
             ModelEndpoints = new ModelEndpointMethods(_Stored);
+            StageSubmissions = new StageSubmissionMethods(_Stored);
             ProjectProfiles = new ProjectProfileMethods(_Stored);
             Skills = new SkillMethods(_Stored);
             CoordinationLeases = new CoordinationLeaseMethods(this, _Settings, _Logging);

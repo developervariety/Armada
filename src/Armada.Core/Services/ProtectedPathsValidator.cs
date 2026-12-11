@@ -22,6 +22,7 @@ namespace Armada.Core.Services
         {
             "**/CLAUDE.md",
             "**/CODEX.md",
+            "**/AGENTS.override.md",
             "**/CURSOR.md",
             "**/AGENTS.md",
             "**/GEMINI.md",

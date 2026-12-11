@@ -185,6 +185,67 @@ namespace Armada.Core.Models
         }
 
         /// <summary>
+        /// Context window, in tokens, that the operator configures for this endpoint's model. Null means none is
+        /// configured, so a run uses <see cref="DiscoveredContextLength"/> when the server reported one. A configured
+        /// value always wins over a discovered one. Accepted range: 512 to 2,097,152.
+        /// </summary>
+        public int? ContextLength
+        {
+            get => _ContextLength;
+            set
+            {
+                if (value.HasValue && (value.Value < MinContextLength || value.Value > MaxContextLength))
+                    throw new ArgumentOutOfRangeException(nameof(ContextLength), "Context length must be between " + MinContextLength + " and " + MaxContextLength + " tokens.");
+                _ContextLength = value;
+                ContextLengthSpecified = true;
+            }
+        }
+
+        /// <summary>
+        /// Whether <see cref="ContextLength"/> was explicitly supplied, so an update that omits it keeps the stored
+        /// value and an explicit null clears it.
+        /// </summary>
+        [JsonIgnore]
+        public bool ContextLengthSpecified { get; private set; } = false;
+
+        /// <summary>
+        /// Replace the stored context length without marking it as supplied by a request.
+        /// </summary>
+        /// <param name="contextLength">Value read from storage.</param>
+        public void LoadContextLength(int? contextLength)
+        {
+            _ContextLength = contextLength;
+            ContextLengthSpecified = false;
+        }
+
+        /// <summary>
+        /// Context window, in tokens, the endpoint's model server reported the last time the endpoint was validated,
+        /// or null when it reported none. Read-only through the API: create and update requests never set it.
+        /// </summary>
+        public int? DiscoveredContextLength { get; set; } = null;
+
+        /// <summary>
+        /// Where <see cref="DiscoveredContextLength"/> was read (for example the Ollama show call or the model list),
+        /// or null. Read-only through the API.
+        /// </summary>
+        public string? DiscoveredContextSource { get; set; } = null;
+
+        /// <summary>
+        /// When <see cref="DiscoveredContextLength"/> was read (UTC), or null. Read-only through the API.
+        /// </summary>
+        public DateTime? DiscoveredContextUtc { get; set; } = null;
+
+        /// <summary>
+        /// Smallest accepted context window, in tokens.
+        /// </summary>
+        public const int MinContextLength = 512;
+
+        /// <summary>
+        /// Largest accepted context window, in tokens.
+        /// </summary>
+        public const int MaxContextLength = 2097152;
+
+        /// <summary>
         /// Result of the most recent health check for this endpoint's base URL.
         /// </summary>
         public EndpointHealthStatusEnum HealthStatus { get; set; } = EndpointHealthStatusEnum.Unknown;
@@ -326,6 +387,7 @@ namespace Armada.Core.Models
         private int _TimeoutMs = 120000;
         private List<ModelEndpointHealthRecord> _HealthHistory = new List<ModelEndpointHealthRecord>();
         private EndpointLaunchOptions _LaunchOptions = new EndpointLaunchOptions();
+        private int? _ContextLength = null;
 
         #endregion
 

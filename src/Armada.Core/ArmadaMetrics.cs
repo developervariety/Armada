@@ -46,6 +46,21 @@ namespace Armada.Core
 
         private static long _RecordingFailures = 0;
 
+        // The built-in personas a stage label may name; any other persona is labelled PersonaOther.
+        private static readonly string[] _StagePersonas = new string[]
+        {
+            PersonaCatalog.Worker,
+            PersonaCatalog.Architect,
+            PersonaCatalog.ProductManager,
+            PersonaCatalog.UsabilityEngineer,
+            PersonaCatalog.TestEngineer,
+            PersonaCatalog.Judge,
+            PersonaCatalog.Linter,
+            PersonaCatalog.Recorder,
+            PersonaCatalog.PriorArtAnalyst,
+            PersonaCatalog.Challenger
+        };
+
         #endregion
 
         #region Public-Members
@@ -154,6 +169,42 @@ namespace Armada.Core
         /// <summary>Outcome: a merge-queue pass ended before the entry reached a terminal state.</summary>
         public const string OutcomeIncomplete = "incomplete";
 
+        /// <summary>Label key naming the persona of a stage, from <see cref="StagePersonaLabel"/>.</summary>
+        public const string TagPersona = "persona";
+
+        /// <summary>Label key naming why a stage escalated, from the Escalation* values.</summary>
+        public const string TagReason = "reason";
+
+        /// <summary>Persona value for a persona outside the built-in catalog.</summary>
+        public const string PersonaOther = "other";
+
+        /// <summary>Repair kind: a Judge PASS whose acceptance-criteria section failed only on format.</summary>
+        public const string RepairJudgeAcceptanceFormat = "judge_acceptance_format";
+
+        /// <summary>Repair kind: a Judge review whose findings section failed only on format.</summary>
+        public const string RepairJudgeFindingFormat = "judge_finding_format";
+
+        /// <summary>Repair outcome: the restatement parsed, added nothing, and replaced the parsed output.</summary>
+        public const string RepairAccepted = "accepted";
+
+        /// <summary>Repair outcome: the restatement was refused, so the stage takes its full re-run.</summary>
+        public const string RepairRejected = "rejected";
+
+        /// <summary>Repair outcome: no repair was attempted (not configured, review-gated, or already repaired).</summary>
+        public const string RepairSkipped = "skipped";
+
+        /// <summary>Repair outcome: the normalizer call failed.</summary>
+        public const string RepairError = "error";
+
+        /// <summary>Escalation reason: a format miss re-ran the stage in place.</summary>
+        public const string EscalationFormatReRun = "format_rerun";
+
+        /// <summary>Escalation reason: a Judge with no verdict re-ran on a different captain.</summary>
+        public const string EscalationMissingVerdict = "missing_verdict";
+
+        /// <summary>Escalation reason: a transient gateway or cold-load failure re-ran the mission.</summary>
+        public const string EscalationProviderTimeout = "provider_timeout";
+
         /// <summary>Missions that reached Failed.</summary>
         public static readonly Counter<long> MissionsFailed =
             _Meter.CreateCounter<long>("armada.missions.failed", null, "Missions failed");
@@ -228,6 +279,22 @@ namespace Armada.Core
         /// <summary>Seconds one landing took end to end, retries included, labelled by path, outcome and retried.</summary>
         public static readonly Histogram<double> LandingDuration =
             CreateSecondsHistogram("armada.landing.seconds", "Seconds per landing");
+
+        /// <summary>Seconds per closed stage attempt, by persona and outcome (exported as armada_stage_attempts_duration_seconds).</summary>
+        public static readonly Histogram<double> StageAttemptDuration =
+            CreateSecondsHistogram("armada.stage_attempts.duration.seconds", "Seconds per closed stage attempt");
+
+        /// <summary>Format repair attempts, by repair kind and outcome (exported as armada_stage_repairs_total).</summary>
+        public static readonly Counter<long> StageRepairs =
+            _Meter.CreateCounter<long>("armada.stage_repairs", null, "Stage output format repairs");
+
+        /// <summary>Stage re-runs Armada started instead of failing the stage, by persona and reason (exported as armada_stage_escalations_total).</summary>
+        public static readonly Counter<long> StageEscalations =
+            _Meter.CreateCounter<long>("armada.stage_escalations", null, "Stage escalations to a re-run");
+
+        /// <summary>Closed stage attempts, by persona and outcome (exported as armada_stage_outcomes_total).</summary>
+        public static readonly Counter<long> StageOutcomes =
+            _Meter.CreateCounter<long>("armada.stage_outcomes", null, "Closed stage attempts by outcome");
 
         /// <summary>
         /// Measurements a listener refused by throwing. The measured operation continued each time.
@@ -417,6 +484,64 @@ namespace Armada.Core
             AddOne(DocksReclaimed);
         }
 
+        /// <summary>
+        /// The persona label of a stage: a built-in persona name in snake case, Worker for none, and
+        /// <see cref="PersonaOther"/> for any persona outside the built-in catalog, so an operator-named persona
+        /// never becomes a label value.
+        /// </summary>
+        /// <param name="persona">Mission persona.</param>
+        /// <returns>The closed-vocabulary label value.</returns>
+        public static string StagePersonaLabel(string? persona)
+        {
+            string normalized = PersonaCatalog.NormalizeName(String.IsNullOrWhiteSpace(persona) ? PersonaCatalog.Worker : persona);
+            foreach (string known in _StagePersonas)
+            {
+                if (String.Equals(known, normalized, StringComparison.OrdinalIgnoreCase))
+                    return known.Replace(' ', '_').ToLowerInvariant();
+            }
+            return PersonaOther;
+        }
+
+        /// <summary>
+        /// Record one closed stage attempt: its duration and its outcome.
+        /// </summary>
+        /// <param name="persona">Mission persona.</param>
+        /// <param name="outcome">How the attempt ended, in snake case.</param>
+        /// <param name="elapsed">Duration from launch to close.</param>
+        public static void RecordStageAttempt(string? persona, string outcome, TimeSpan elapsed)
+        {
+            KeyValuePair<string, object?> personaTag = new KeyValuePair<string, object?>(TagPersona, StagePersonaLabel(persona));
+            KeyValuePair<string, object?> outcomeTag = new KeyValuePair<string, object?>(TagOutcome, outcome);
+            Record(StageAttemptDuration, elapsed, personaTag, outcomeTag);
+            AddOne(StageOutcomes, personaTag, outcomeTag);
+        }
+
+        /// <summary>
+        /// Count one format repair.
+        /// </summary>
+        /// <param name="kind">One of the Repair* kind values.</param>
+        /// <param name="outcome">One of the Repair* outcome values.</param>
+        public static void RecordStageRepair(string kind, string outcome)
+        {
+            AddOne(
+                StageRepairs,
+                new KeyValuePair<string, object?>(TagKind, kind),
+                new KeyValuePair<string, object?>(TagOutcome, outcome));
+        }
+
+        /// <summary>
+        /// Count one stage escalation to a re-run.
+        /// </summary>
+        /// <param name="persona">Mission persona.</param>
+        /// <param name="reason">One of the Escalation* values.</param>
+        public static void RecordStageEscalation(string? persona, string reason)
+        {
+            AddOne(
+                StageEscalations,
+                new KeyValuePair<string, object?>(TagPersona, StagePersonaLabel(persona)),
+                new KeyValuePair<string, object?>(TagReason, reason));
+        }
+
         #endregion
 
         #region Private-Methods
@@ -494,6 +619,19 @@ namespace Armada.Core
             try
             {
                 counter.Add(1, tag);
+            }
+            catch (Exception)
+            {
+                Interlocked.Increment(ref _RecordingFailures);
+            }
+        }
+
+        private static void AddOne(Counter<long> counter, KeyValuePair<string, object?> first, KeyValuePair<string, object?> second)
+        {
+            if (!counter.Enabled) return;
+            try
+            {
+                counter.Add(1, first, second);
             }
             catch (Exception)
             {

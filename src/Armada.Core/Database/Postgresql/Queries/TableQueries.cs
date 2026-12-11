@@ -1264,7 +1264,9 @@ $convert$;"),
                 new SchemaMigration(156, "Persist typed mission notes", MissionNoteSchema.PostgresqlStatements),
                 new SchemaMigration(157, "Persist escalation rule cooldowns", EscalationRuleCooldownSchema.PostgresqlStatements),
                 new SchemaMigration(158, "Persist durable mission launch intents", MissionLaunchIntentSchema.PostgresqlStatements),
-                new SchemaMigration(159, "Persist per-incident auto-close holds", IncidentAutoCloseHoldSchema.PostgresqlStatements)
+                new SchemaMigration(159, "Persist per-incident auto-close holds", IncidentAutoCloseHoldSchema.PostgresqlStatements),
+                new SchemaMigration(160, "Persist configured and discovered context windows on model endpoints", ModelEndpointContextSchema.PostgresqlStatements),
+                new SchemaMigration(161, "Persist typed stage submissions", StageSubmissionSchema.PostgresqlStatements)
             };
         }
 

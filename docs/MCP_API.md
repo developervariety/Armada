@@ -739,7 +739,7 @@ What a caller may use:
 | Global administrator (admiral API key, or a global-admin user credential) | The whole catalog |
 | Tenant administrator | The caller-scoped tools below, plus `create_persona`, `update_persona`, `delete_persona`, `create_pipeline`, `update_pipeline` and `delete_pipeline`, as on REST. Each change finds the record through the caller scope and applies `OwnershipPolicy.CanEdit`, so it changes only the caller's own tenant's records; another tenant's record reads as not found |
 | Mission captain (a mission session token), whatever its owner's role | The caller-scoped tools below, plus the read-only voyage tools `armada_enumerate`, `armada_mission_status`, `armada_get_mission_log`, `armada_voyage_status`, `armada_mission_output` and `get_objective`. An administrator owner's mission still reaches no operator tool, and its model is sent only these definitions with each request |
-| Any other authenticated user | Only caller-scoped tools: `get_persona`, `get_pipeline`, `get_prompt_template`, `list_prompt_templates`, `create_memory`, `get_memory`, `search_memory`, `update_memory`, `delete_memory`, `armada_typed_decision`, `armada_score_items`, `armada_check_premise`, `armada_check_prior_art`, `armada_memory_triage`, `armada_change_quality`, `armada_corpus_prelabel`, `armada_run_custom_decision`, `armada_search_context`, `armada_mission_change_summary`, `armada_mission_attempts`, `armada_suite_lease`, and while Harbor is enabled `armada_harbor_jobs`, `armada_harbor_job`, `armada_harbor_job_stop` |
+| Any other authenticated user | Only caller-scoped tools: `get_persona`, `get_pipeline`, `get_prompt_template`, `list_prompt_templates`, `create_memory`, `get_memory`, `search_memory`, `update_memory`, `delete_memory`, `armada_typed_decision`, `armada_score_items`, `armada_check_premise`, `armada_check_prior_art`, `armada_memory_triage`, `armada_change_quality`, `armada_corpus_prelabel`, `armada_run_custom_decision`, `armada_search_context`, `armada_mission_change_summary`, `armada_mission_attempts`, `armada_suite_lease`, `armada_submit_plan`, `armada_submit_verdict`, `armada_submit_result`, `get_mission_submissions`, and while Harbor is enabled `armada_harbor_jobs`, `armada_harbor_job`, `armada_harbor_job_stop` |
 
 The Harbor job tools apply the runner authority rule that Harbor enrollment
 uses: a caller sees a job when it is the runner owner or has authority over the
@@ -1517,6 +1517,34 @@ provider records one `typed_decision.gated`, `typed_decision.rule_kept`, or
 A `MissionDiff` decision also runs by itself when a Worker stage hands off,
 on the vessels its `vessels` list names (every vessel when empty). A call by
 name through this tool ignores that scope.
+
+### armada_submit_plan, armada_submit_verdict, armada_submit_result, get_mission_submissions
+
+A captain submits its stage output as a typed payload instead of relying only on the markers in its printed output.
+Each submit tool takes the text in the stage's own format and stores it in `stage_submissions`:
+
+| Tool | Persona | Args | Validation |
+| --- | --- | --- | --- |
+| `armada_submit_plan` | Architect | `plan` (the plan with its `armada-plan` fence) | The plan parser, including the final-integration barrier rules; the plan must parse `Valid` |
+| `armada_submit_verdict` | Judge | `verdict` (`PASS`, `FAIL`, `NEEDS_REVISION`), `report` | Any `[ARMADA:VERDICT]` line in the report must agree with `verdict`; a `PASS` report must hold the acceptance walk for the brief's criteria |
+| `armada_submit_result` | Every other persona | `report` | Every report section the persona's template requires |
+
+Each tool also takes an optional `missionId`, which must be the caller's own. Only a mission session token may
+submit, only for its own mission while it is `Assigned` or `InProgress` and has a captain, and only the kind its
+persona produces; any other call is refused with `Code` `mission_credential_required`, `mission_mismatch`,
+`mission_not_found`, `mission_not_running`, `no_captain`, `persona_mismatch` or `payload_too_large` and stores nothing.
+A payload the parser rejects is stored with `Valid` false, and the answer lists its `Errors`, so the captain fixes
+them and submits again. The answer carries `SubmissionId`, `Kind`, `Valid` and `Errors`.
+
+When the captain finishes, completion reads the latest valid submission stored since the current attempt started and
+appends it after the printed output, so the stage parsers read it first. The printed markers stay as the fallback,
+and every later gate (the Judge evidence rules, the Check gate and its wait holds) runs unchanged. An API-endpoint
+captain that finishes without a valid submission gets up to two submit-only turns that offer only these tools; those
+turns never change the run's exit code or final message.
+
+`get_mission_submissions` lists a mission's submissions newest first (args: `missionId`). It reads through the
+caller's scope, a mission session token reads only its own mission, and it writes no record. The REST route
+`GET /api/v1/missions/{id}/submissions` returns the same answer.
 
 ## Retained Preflight Samples
 

@@ -283,6 +283,11 @@ namespace Armada.Core
         public static readonly string MissionAttemptProvenanceIdPrefix = "mat_";
 
         /// <summary>
+        /// ID prefix for typed stage submissions.
+        /// </summary>
+        public static readonly string StageSubmissionIdPrefix = "ssb_";
+
+        /// <summary>
         /// ID prefix for fixture battery runs.
         /// </summary>
         public static readonly string BatteryRunIdPrefix = "bat_";

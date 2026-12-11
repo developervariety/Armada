@@ -58,11 +58,35 @@ namespace Armada.Core.Services
         private const int MaxMissionDescriptionChars = 3500;
 
         /// <summary>
+        /// Native override instruction filename. Codex loads one context file per directory:
+        /// AGENTS.override.md when present, else AGENTS.md. Only the override is always read, so a
+        /// repository AGENTS.md cannot hide the mission brief, and the repository's AGENTS.md is never
+        /// overwritten. The generated override carries the repository's project instructions instead.
+        /// </summary>
+        public const string NativeOverrideInstructionsFileName = "AGENTS.override.md";
+
+        /// <summary>
+        /// Repository instruction files a generated native override carries, in order of preference: the
+        /// first one present is inlined, because the override hides it from the runtime.
+        /// </summary>
+        public static readonly IReadOnlyList<string> NativeOverrideProjectInstructionFiles = new List<string> { "AGENTS.md", "CLAUDE.md" }.AsReadOnly();
+
+        /// <summary>
+        /// Whether an instruction filename is a native override file, which hides the repository's own
+        /// instruction file of the same directory from the runtime.
+        /// </summary>
+        /// <param name="fileName">Instruction filename.</param>
+        /// <returns>True for <see cref="NativeOverrideInstructionsFileName"/>.</returns>
+        public static bool IsNativeOverrideInstructionsFile(string? fileName)
+        {
+            return String.Equals(fileName, NativeOverrideInstructionsFileName, StringComparison.Ordinal);
+        }
+
+        /// <summary>
         /// Resolve the runtime-specific mission instructions filename. Every runtime in
-        /// AgentRuntimeEnum must be listed explicitly: OpenCode was previously absent and fell through
-        /// to CLAUDE.md, which is why no OPENCODE-named instruction snapshot has ever existed.
-        /// OpenCode is mapped to AGENTS.md, the file it loads natively, so the mission brief arrives
-        /// without a separate read step.
+        /// AgentRuntimeEnum must be listed explicitly, so none falls through to another runtime's file.
+        /// OpenCode is mapped to AGENTS.md and Codex to AGENTS.override.md, the files they load
+        /// natively, so the mission brief arrives without a separate read step.
         /// </summary>
         public static string GetInstructionsFileName(string? runtime)
         {
@@ -71,7 +95,7 @@ namespace Armada.Core.Services
             return runtime.Trim() switch
             {
                 "ClaudeCode" => "CLAUDE.md",
-                "Codex" => "CODEX.md",
+                "Codex" => NativeOverrideInstructionsFileName,
                 "Cursor" => "CURSOR.md",
                 "Gemini" => "GEMINI.md",
                 "Mux" => "MUX.md",
@@ -83,11 +107,11 @@ namespace Armada.Core.Services
         /// <summary>
         /// Reports whether the runtime loads its Armada instruction filename by itself, with no prompt
         /// instruction to read it. True only when the filename Armada writes is also the runtime's own
-        /// convention: CLAUDE.md for Claude Code, AGENTS.md for OpenCode, GEMINI.md for Gemini.
+        /// convention: CLAUDE.md for Claude Code, AGENTS.md for OpenCode, GEMINI.md for Gemini, and
+        /// AGENTS.override.md for Codex.
         ///
         /// It is false for Cursor and Mux, whose Armada filenames (CURSOR.md, MUX.md) are Armada
-        /// conventions that no runtime reads on its own, and false for Codex, which writes CODEX.md
-        /// while Codex natively reads AGENTS.md. Those cases still need the read instruction, and
+        /// conventions that no runtime reads on its own. Those cases still need the read instruction, and
         /// still need an existing root file inlined, because nothing else would surface it.
         ///
         /// Callers use this to avoid paying twice for the same text: when the runtime already
@@ -102,6 +126,7 @@ namespace Armada.Core.Services
             return runtime.Trim() switch
             {
                 "ClaudeCode" => true,
+                "Codex" => true,
                 "OpenCode" => true,
                 "Gemini" => true,
                 _ => false

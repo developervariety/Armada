@@ -1713,7 +1713,9 @@ namespace Armada.Core.Database.Sqlite.Queries
                 new SchemaMigration(156, "Persist typed mission notes", MissionNoteSchema.SqliteStatements),
                 new SchemaMigration(157, "Persist escalation rule cooldowns", EscalationRuleCooldownSchema.SqliteStatements),
                 new SchemaMigration(158, "Persist durable mission launch intents", MissionLaunchIntentSchema.SqliteStatements),
-                new SchemaMigration(159, "Persist per-incident auto-close holds", IncidentAutoCloseHoldSchema.SqliteStatements)
+                new SchemaMigration(159, "Persist per-incident auto-close holds", IncidentAutoCloseHoldSchema.SqliteStatements),
+                new SchemaMigration(160, "Persist configured and discovered context windows on model endpoints", ModelEndpointContextSchema.SqliteStatements),
+                new SchemaMigration(161, "Persist typed stage submissions", StageSubmissionSchema.SqliteStatements)
             };
         }
 

@@ -100,6 +100,8 @@ namespace Armada.Core.Database.SqlServer
                 { "model_endpoints.created_utc", StoredTimestampEnum.Timestamp },
                 { "model_endpoints.last_health_check_utc", StoredTimestampEnum.Timestamp },
                 { "model_endpoints.last_update_utc", StoredTimestampEnum.Timestamp },
+                { "model_endpoints.discovered_context_utc", StoredTimestampEnum.Timestamp },
+                { "stage_submissions.created_utc", StoredTimestampEnum.Timestamp },
                 { "planning_session_messages.created_utc", StoredTimestampEnum.Timestamp },
                 { "planning_session_messages.last_update_utc", StoredTimestampEnum.Timestamp },
                 { "planning_sessions.completed_utc", StoredTimestampEnum.Timestamp },
@@ -206,6 +208,7 @@ namespace Armada.Core.Database.SqlServer
             CoordinationLeases = new CoordinationLeaseMethods(this, _Settings, _Logging);
             TokenUsage = new TokenUsageMethods(_Stored);
             ModelEndpoints = new ModelEndpointMethods(_Stored);
+            StageSubmissions = new StageSubmissionMethods(_Stored);
         }
 
         #endregion

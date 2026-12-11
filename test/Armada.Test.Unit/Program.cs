@@ -199,6 +199,11 @@ namespace Armada.Test.Unit
             runner.AddSuite(new OpenCodeProviderConfigBuilderTests());
             runner.AddSuite(new ClaudeCodeProviderRoutingTests());
             runner.AddSuite(new ResourcePressureAdmissionTests());
+            // Wave 3B-1
+            runner.AddSuite(new EndpointContextWindowTests());
+            runner.AddSuite(new ServedContextPromptTests());
+            runner.AddSuite(new StageSubmissionTests());
+            runner.AddSuite(new OutputRepairServiceTests());
             runner.AddSuite(new DatabaseValidationModeTests());
             runner.AddSuite(new CaptainQuarantineTests());
             runner.AddSuite(new ProviderQuotaLimitDetectorTests());
