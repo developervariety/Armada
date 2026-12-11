@@ -16,10 +16,12 @@ namespace Armada.Test.Unit.Suites.Services
     using Armada.Core.Enums;
     using Armada.Core.Models;
     using Armada.Core.Services;
+    using Armada.Core.Services.Pricing;
     using Armada.Core.Settings;
     using Armada.Helm.Commands;
     using Armada.Server;
     using Armada.Server.Mcp;
+    using Armada.Server.Mcp.Tools;
     using Armada.Test.Common;
     using Armada.Test.Unit.TestHelpers;
     using SyslogLogging;
@@ -565,9 +567,38 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertFalse(wakeJson.Contains("Remote trigger service not configured", StringComparison.Ordinal), "the stdio host supplies the remote trigger service: " + wakeJson);
                 }
             }).ConfigureAwait(false);
+
+            await RunTest("RegisterTools uses an injected started WeathertopPricingService and defaults to non-started when omitted", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                using (WeathertopPricingTests.StubWeathertopHandler stub = new WeathertopPricingTests.StubWeathertopHandler())
+                using (WeathertopPricingService pricing = new WeathertopPricingService(WeathertopPricingTests.StubSettings(true), CreateQuietLogging(), stub))
+                {
+                    UsagePricingStatus refreshed = await pricing.RefreshNowAsync().ConfigureAwait(false);
+                    AssertEqual("Ready", refreshed.State, "refreshed pricing catalog should be Ready");
+
+                    Dictionary<string, Func<JsonElement?, Task<object>>> injectedTools = RegisterStdioTools(testDb, pricing);
+                    object injectedObj = await McpTestCaller.Wrap(injectedTools[McpWeathertopTools.StatusToolName])(JsonSerializer.SerializeToElement(new { })).ConfigureAwait(false);
+                    UsagePricingStatus? injectedStatus = injectedObj as UsagePricingStatus;
+                    AssertNotNull(injectedStatus, "injected status result must be UsagePricingStatus");
+                    AssertEqual("Ready", injectedStatus!.State, "stdio status must read injected started pricing service");
+                    AssertTrue(injectedStatus.Enabled, "injected pricing service must report Enabled");
+                    AssertEqual(6, injectedStatus.ModelCount, "injected pricing service must expose stub rate catalog models");
+                    AssertEqual(1, stub.RequestCount, "status check makes no extra HTTP request");
+
+                    Dictionary<string, Func<JsonElement?, Task<object>>> defaultTools = RegisterStdioTools(testDb);
+                    object defaultObj = await McpTestCaller.Wrap(defaultTools[McpWeathertopTools.StatusToolName])(JsonSerializer.SerializeToElement(new { })).ConfigureAwait(false);
+                    UsagePricingStatus? defaultStatus = defaultObj as UsagePricingStatus;
+                    AssertNotNull(defaultStatus, "omitted status result must be UsagePricingStatus");
+                    AssertEqual("Disabled", defaultStatus!.State, "omitted weathertopPricing defaults to local non-started disabled service");
+                    AssertFalse(defaultStatus.Enabled, "default omitted pricing service must stay disabled");
+                }
+            }).ConfigureAwait(false);
         }
 
-        private static Dictionary<string, Func<JsonElement?, Task<object>>> RegisterStdioTools(TestDatabase testDb)
+        private static Dictionary<string, Func<JsonElement?, Task<object>>> RegisterStdioTools(
+            TestDatabase testDb,
+            WeathertopPricingService? weathertopPricing = null)
         {
             LoggingModule logging = new LoggingModule();
             logging.Settings.EnableConsole = false;
@@ -584,7 +615,8 @@ namespace Armada.Test.Unit.Suites.Services
                 settings,
                 logging,
                 new GitService(logging, database: testDb.Driver),
-                null);
+                null,
+                weathertopPricing);
             return tools;
         }
 

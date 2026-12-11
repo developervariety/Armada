@@ -643,6 +643,7 @@ namespace Armada.Server
         /// </summary>
         private async Task ExecuteTurnAsync(string sessionId, string assistantMessageId, TurnState turn)
         {
+            IDisposable? claudeHomeLease = null;
             try
             {
                 ObjectiveRefinementSession session = await RequireSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
@@ -698,6 +699,7 @@ namespace Armada.Server
                     return;
 
                 CaptainLaunchIsolationPlan accountPlan = RefinementAccountPlan(captain);
+                claudeHomeLease = ClaudeHomeLeases.AcquireSharedForLaunch(captain.Runtime, accountPlan);
                 int processId = await runtime.StartAsync(
                     ResolveWorkingDirectory(vessel),
                     prompt,
@@ -821,6 +823,7 @@ namespace Armada.Server
             }
             finally
             {
+                claudeHomeLease?.Dispose();
                 ReleaseTurn(sessionId, turn);
             }
         }
@@ -978,6 +981,7 @@ namespace Armada.Server
             StringBuilder output = new StringBuilder();
             object outputLock = new object();
             int? processId = null;
+            IDisposable? claudeHomeLease = null;
 
             runtime.OnOutputReceived += (runtimeProcessId, line) =>
             {
@@ -991,6 +995,7 @@ namespace Armada.Server
             try
             {
                 CaptainLaunchIsolationPlan accountPlan = RefinementAccountPlan(captain);
+                claudeHomeLease = ClaudeHomeLeases.AcquireSharedForLaunch(captain.Runtime, accountPlan);
                 processId = await runtime.StartAsync(
                     ResolveWorkingDirectory(vessel),
                     prompt,
@@ -1077,6 +1082,8 @@ namespace Armada.Server
                         _Logging.Warn(_Header + "objective refinement summary captain cleanup failed for " + captain.Id + ": " + ex.Message);
                     }
                 }
+
+                claudeHomeLease?.Dispose();
             }
         }
 

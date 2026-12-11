@@ -60,11 +60,13 @@ namespace Armada.Helm.Commands
             IEmbeddingClient embeddingClient = await EmbeddingClientFactory.CreateAsync(armadaSettings, database, logging, codeIndexHttpClient, cancellationToken).ConfigureAwait(false);
             OpenCodeServerLauncher openCodeServerLauncher = new OpenCodeServerLauncher(armadaSettings, logging, codeIndexHttpClient);
             IInferenceClient inferenceClient = CodeIndexInferenceClientFactory.Create(armadaSettings, logging, codeIndexHttpClient);
+            Armada.Core.Services.Pricing.WeathertopPricingService weathertopPricing = new Armada.Core.Services.Pricing.WeathertopPricingService(armadaSettings.Weathertop, logging);
             try
             {
                 await openCodeServerLauncher.StartAsync(cancellationToken).ConfigureAwait(false);
+                weathertopPricing.Start();
                 ICodeIndexService codeIndexService = new CodeIndexService(logging, database, armadaSettings, git, embeddingClient, inferenceClient);
-                RegisterTools(WithRequiredArgumentGuard(mcpServer.RegisterTool), database, armadaSettings, logging, git, codeIndexService);
+                RegisterTools(WithRequiredArgumentGuard(mcpServer.RegisterTool), database, armadaSettings, logging, git, codeIndexService, weathertopPricing);
 
                 // Run until stdin closes or process is killed
                 using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -92,6 +94,7 @@ namespace Armada.Helm.Commands
             }
             finally
             {
+                weathertopPricing.Dispose();
                 openCodeServerLauncher.Dispose();
             }
 
@@ -144,13 +147,15 @@ namespace Armada.Helm.Commands
         /// <param name="logging">Logging module.</param>
         /// <param name="git">Git service shared with the code index.</param>
         /// <param name="codeIndexService">Optional code index service.</param>
+        /// <param name="weathertopPricing">Optional started Weathertop pricing service; when omitted, a non-started local instance is registered.</param>
         public static void RegisterTools(
             RegisterToolDelegate register,
             DatabaseDriver database,
             ArmadaSettings armadaSettings,
             LoggingModule logging,
             IGitService git,
-            ICodeIndexService? codeIndexService)
+            ICodeIndexService? codeIndexService,
+            Armada.Core.Services.Pricing.WeathertopPricingService? weathertopPricing = null)
         {
             if (register == null) throw new ArgumentNullException(nameof(register));
             if (database == null) throw new ArgumentNullException(nameof(database));
@@ -253,7 +258,8 @@ namespace Armada.Helm.Commands
                 : null;
             TerminalVoyageMissionReconciler terminalVoyageMissions = new TerminalVoyageMissionReconciler(logging, database, git);
             DiskLifecycleService diskLifecycle = new DiskLifecycleService(database, armadaSettings, logging);
-            Armada.Core.Services.Pricing.WeathertopPricingService weathertopPricing = new Armada.Core.Services.Pricing.WeathertopPricingService(armadaSettings.Weathertop, logging);
+            Armada.Core.Services.Pricing.WeathertopPricingService resolvedWeathertopPricing = weathertopPricing
+                ?? new Armada.Core.Services.Pricing.WeathertopPricingService(armadaSettings.Weathertop, logging);
             Armada.Core.Database.ReliabilityAttemptProjection reliabilityProjection = Armada.Core.Database.ReliabilityAttemptProjection.Create(database);
             ModelReliabilityScorecardService modelReliabilityScorecard = new ModelReliabilityScorecardService(reliabilityProjection);
             PipelineReliabilityService pipelineReliability = new PipelineReliabilityService(reliabilityProjection);
@@ -296,7 +302,7 @@ namespace Armada.Helm.Commands
                 objectiveDispatchPreviewService: objectiveDispatchPreviewService,
                 statusTransitions: statusTransitions,
                 missionService: missionService,
-                weathertopPricing: weathertopPricing,
+                weathertopPricing: resolvedWeathertopPricing,
                 modelReliabilityScorecard: modelReliabilityScorecard,
                 pipelineReliability: pipelineReliability,
                 voyageBlockers: voyageBlockers,

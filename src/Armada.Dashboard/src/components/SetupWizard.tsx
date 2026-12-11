@@ -922,6 +922,7 @@ export default function SetupWizard({ onClose, onHighlightChange }: SetupWizardP
                 <option value="Cursor">Cursor</option>
                 <option value="OpenCode">OpenCode</option>
                 <option value="Mux">Mux</option>
+                <option value="Antigravity">Antigravity</option>
               </select>
             </div>
           </div>

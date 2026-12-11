@@ -261,7 +261,7 @@ namespace Armada.Server
                         if (admissionError != null)
                             return Fail(admissionError);
                         ModelEndpoint effectiveEndpoint = toollessRepair
-                            ? endpoint!.CopyWithLaunchOptions(new EndpointLaunchOptions { ToolsEnabled = false })
+                            ? CreateToollessRepairEndpoint(endpoint!)
                             : endpoint!;
                         runtime = _RuntimeFactory.Create(effectiveEndpoint);
                         if (runtime is ApiAgentRuntime apiRuntime)
@@ -303,11 +303,7 @@ namespace Armada.Server
                         claudeRuntime.PermissionPromptTimeoutSeconds = _Settings.Ask.ToolApprovalTimeoutSeconds;
                     }
 
-                    if (isolationPlan.EnvironmentOverrides.TryGetValue(Armada.Core.Services.CaptainAccountLaunch.ClaudeConfigDirVariable, out string? claudeHomeDir)
-                        && !String.IsNullOrWhiteSpace(claudeHomeDir))
-                    {
-                        claudeHomeLease = Armada.Core.Services.ClaudeHomeLeases.Shared.AcquireShared(claudeHomeDir);
-                    }
+                    claudeHomeLease = Armada.Core.Services.ClaudeHomeLeases.AcquireSharedForLaunch(captain.Runtime, isolationPlan);
                 }
 
                 TaskCompletionSource<int?> exitSource = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -782,6 +778,18 @@ namespace Armada.Server
 
             reply = stripped;
             return collected.ToString().Trim();
+        }
+
+        internal static ModelEndpoint CreateToollessRepairEndpoint(ModelEndpoint endpoint)
+        {
+            if (endpoint == null) throw new ArgumentNullException(nameof(endpoint));
+            EndpointLaunchOptions baseOptions = endpoint.LaunchOptions != null
+                ? endpoint.LaunchOptions.Copy()
+                : new EndpointLaunchOptions();
+            baseOptions.ToolsEnabled = false;
+            baseOptions.AllowedTools = new List<string>();
+            baseOptions.MaxIterations = 1;
+            return endpoint.CopyWithLaunchOptions(baseOptions);
         }
 
         private void EmitChunk(string? turnId, Armada.Server.WebSocket.WebSocketDeliveryScope turnScope, string delta)

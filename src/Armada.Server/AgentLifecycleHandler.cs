@@ -701,6 +701,7 @@ namespace Armada.Server
             runtime.OnProcessExited += (processId, exitCode) => exitSource.TrySetResult(exitCode);
 
             int? processId = null;
+            IDisposable? claudeHomeLease = null;
 
             try
             {
@@ -713,6 +714,7 @@ namespace Armada.Server
                     ApplyCaptainAccountLogin(accountPlan, captain, enforceRequiredLogin: false);
                 }
 
+                claudeHomeLease = ClaudeHomeLeases.AcquireSharedForLaunch(runtimeType, accountPlan);
                 await InitializeValidationWorkspaceAsync(runtimeType, validationDirectory, token).ConfigureAwait(false);
 
                 processId = await runtime.StartAsync(
@@ -794,6 +796,8 @@ namespace Armada.Server
 
                 try { Directory.Delete(validationDirectory, true); }
                 catch (Exception deleteEx) { _Logging.Warn(_Header + "could not delete model-validation directory " + validationDirectory + ": " + deleteEx.Message); }
+
+                claudeHomeLease?.Dispose();
             }
         }
 
@@ -933,13 +937,9 @@ namespace Armada.Server
                         dock).ConfigureAwait(false);
 
                     string workingDirectory = dock.WorktreePath ?? throw new InvalidOperationException("Dock worktree path is null");
-                    if (captain.Runtime == AgentRuntimeEnum.ClaudeCode
-                        && launchIsolation != null
-                        && launchIsolation.EnvironmentOverrides.TryGetValue(CaptainAccountLaunch.ClaudeConfigDirVariable, out string? claudeHomeDir)
-                        && !String.IsNullOrWhiteSpace(claudeHomeDir))
-                    {
-                        _ClaudeHomeLeases[stateOwner] = ClaudeHomeLeases.Shared.AcquireShared(claudeHomeDir);
-                    }
+                    IDisposable? claudeHomeLease = ClaudeHomeLeases.AcquireSharedForLaunch(captain.Runtime, launchIsolation);
+                    if (claudeHomeLease != null)
+                        _ClaudeHomeLeases[stateOwner] = claudeHomeLease;
                     launchIntent = await launchIntents.RecordAsync(mission, captain, workingDirectory).ConfigureAwait(false);
                     processId = await runtime.StartAsync(
                         workingDirectory,
@@ -963,13 +963,37 @@ namespace Armada.Server
                 throw;
             }
 
-            bool pidPersisted = await PersistStartedProcessIdAsync(processId, launchKey, stateOwner).ConfigureAwait(false);
-            if (pidPersisted)
-                await launchIntents.MarkStartedAsync(launchIntent, processId).ConfigureAwait(false);
+            try
+            {
+                bool pidPersisted = await PersistStartedProcessIdAsync(processId, launchKey, stateOwner).ConfigureAwait(false);
+                if (pidPersisted)
+                    await launchIntents.MarkStartedAsync(launchIntent, processId).ConfigureAwait(false);
 
-            RegisterMissionProcess(processId, captain.Id, mission.Id, stateOwner);
-            _PendingLaunches.TryRemove(launchKey, out _);
-            _PendingLaunchOwners.TryRemove(launchKey, out _);
+                RegisterMissionProcess(processId, captain.Id, mission.Id, stateOwner);
+                _PendingLaunches.TryRemove(launchKey, out _);
+                _PendingLaunchOwners.TryRemove(launchKey, out _);
+            }
+            catch (Exception registrationException)
+            {
+                bool stoppedOrNotRefused = true;
+                try
+                {
+                    AgentStopResult stop = await runtime.StopAsync(processId).ConfigureAwait(false);
+                    stoppedOrNotRefused = !stop.IsRefused;
+                }
+                catch
+                {
+                    stoppedOrNotRefused = false;
+                }
+
+                _PendingLaunches.TryRemove(launchKey, out _);
+                _PendingLaunchOwners.TryRemove(launchKey, out _);
+                if (stoppedOrNotRefused)
+                    ReleaseMissionState(stateOwner, mission.Id);
+                try { await launchIntents.MarkFailedAsync(launchIntent, registrationException.Message).ConfigureAwait(false); }
+                catch { }
+                throw;
+            }
 
             // A Harbor launch runs the runtime on another host, so the local executable's version would be wrong.
             string? runtimeVersion = null;
@@ -2203,6 +2227,11 @@ namespace Armada.Server
 
             if (String.IsNullOrEmpty(captainId) || String.IsNullOrEmpty(missionId))
             {
+                if (errorStateOwner.HasValue)
+                {
+                    ReleaseClaudeHomeLease(errorStateOwner.Value);
+                    RemoveProviderErrorsForOwner(errorStateOwner.Value);
+                }
                 RuntimeExitDiagnostics.Try(() => _Logging.Warn(_Header + "process " + processId + " exited (code " + (exitCode?.ToString() ?? "unknown") + ") but no captain/mission mapping found after retries -- exit may be lost"));
                 completion?.TrySetException(new InvalidOperationException("harbor_process_exit_mapping_missing"));
                 return;
@@ -2401,6 +2430,7 @@ namespace Armada.Server
 
             CloseProviderErrorSource(expectedStateOwner.Value);
             RemoveProviderErrorsForOwner(expectedStateOwner.Value);
+            ReleaseClaudeHomeLease(expectedStateOwner.Value);
             RuntimeExitDiagnostics.Try(() => _Logging.Info(_Header + "ignoring stale process exit callback for process " + processId + " from launch owner " + expectedStateOwner.Value
                 + "; current owner is " + currentStateOwner));
             return true;

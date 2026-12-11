@@ -3319,6 +3319,226 @@ namespace Armada.Test.Unit.Suites.Services
                     }
                 }
             });
+
+            await RunTest("ValidateModelAsync holds a shared Claude home lease while running and releases it on exit and failure", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    string claudeHome = Path.Combine(Path.GetTempPath(), "armada_validate_claude_home_" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(claudeHome);
+                    File.WriteAllText(
+                        Path.Combine(claudeHome, ".credentials.json"),
+                        "{\"claudeAiOauth\":{\"accessToken\":\"fake\",\"refreshToken\":\"fake\",\"expiresAt\":4102444800000}}");
+
+                    LoggingModule logging = CreateLogging();
+                    ProcessEventStubRuntime runtime = new ProcessEventStubRuntime();
+                    AgentLifecycleHandler handler = CreateHandler(
+                        testDb.Driver,
+                        out ArmadaSettings settings,
+                        modelValidationTimeout: TimeSpan.FromSeconds(5),
+                        runtimeFactoryOverride: new StopRecordingRuntimeFactory(logging, runtime),
+                        loggingOverride: logging);
+
+                    try
+                    {
+                        Captain captain = new Captain("claude-validate-lease", AgentRuntimeEnum.ClaudeCode)
+                        {
+                            Model = "claude-opus-4-5"
+                        };
+                        settings.ModelTier.UsageRouting.Accounts.Add(new UsageAccountSettings
+                        {
+                            Id = "claude-val-acct",
+                            Runtime = AgentRuntimeEnum.ClaudeCode,
+                            HomeDirectory = claudeHome,
+                            CaptainIds = new List<string> { captain.Id }
+                        });
+
+                        bool heldDuringSuccess = false;
+                        bool exclusiveBlockedDuringSuccess = false;
+                        runtime.OnStartAsync = (_) =>
+                        {
+                            heldDuringSuccess = ClaudeHomeLeases.Shared.IsHeld(claudeHome);
+                            exclusiveBlockedDuringSuccess = !ClaudeHomeLeases.Shared.TryAcquireExclusive(claudeHome, out IDisposable? blocked);
+                            blocked?.Dispose();
+                            Action<int, int?> handlerDelegate = runtime.ExitHandlers[runtime.ExitHandlers.Count - 1];
+                            handlerDelegate(989910, 0);
+                            return Task.FromResult(989910);
+                        };
+
+                        string? successResult = await handler.ValidateModelAsync(AgentRuntimeEnum.ClaudeCode, "claude-opus-4-5", captain).ConfigureAwait(false);
+                        AssertNull(successResult, "model validation with exit code 0 should succeed");
+                        AssertTrue(heldDuringSuccess, "ValidateModelAsync should hold a shared Claude home lease during execution");
+                        AssertTrue(exclusiveBlockedDuringSuccess, "exclusive renewal lease should be blocked while model validation runs");
+                        AssertFalse(ClaudeHomeLeases.Shared.IsHeld(claudeHome), "Claude home lease should be released after model validation succeeds");
+                        AssertTrue(ClaudeHomeLeases.Shared.TryAcquireExclusive(claudeHome, out IDisposable? probeAfterSuccess), "exclusive lease should succeed after model validation exits");
+                        probeAfterSuccess?.Dispose();
+
+                        bool heldDuringFailure = false;
+                        runtime.OnStartAsync = (_) =>
+                        {
+                            heldDuringFailure = ClaudeHomeLeases.Shared.IsHeld(claudeHome);
+                            throw new InvalidOperationException("probe start failed");
+                        };
+
+                        string? failureResult = await handler.ValidateModelAsync(AgentRuntimeEnum.ClaudeCode, "claude-opus-4-5", captain).ConfigureAwait(false);
+                        AssertNotNull(failureResult, "model validation failure should return an error message");
+                        AssertTrue(heldDuringFailure, "ValidateModelAsync should hold a shared lease before failing start");
+                        AssertFalse(ClaudeHomeLeases.Shared.IsHeld(claudeHome), "Claude home lease should be released when model validation start throws");
+                        AssertTrue(ClaudeHomeLeases.Shared.TryAcquireExclusive(claudeHome, out IDisposable? probeAfterFailure), "exclusive lease should succeed after failed model validation");
+                        probeAfterFailure?.Dispose();
+                    }
+                    finally
+                    {
+                        try { Directory.Delete(claudeHome, true); } catch { }
+                        try { if (Directory.Exists(settings.LogDirectory)) Directory.Delete(settings.LogDirectory, true); } catch { }
+                    }
+                }
+            });
+
+            await RunTest("Stale PID-reused exits and unmapped exits release their Claude home leases", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    string home1 = Path.Combine(Path.GetTempPath(), "armada_stale_home1_" + Guid.NewGuid().ToString("N"));
+                    string home2 = Path.Combine(Path.GetTempPath(), "armada_stale_home2_" + Guid.NewGuid().ToString("N"));
+                    string worktreePath = Path.Combine(Path.GetTempPath(), "armada_stale_worktree_" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(home1);
+                    Directory.CreateDirectory(home2);
+                    Directory.CreateDirectory(worktreePath);
+                    File.WriteAllText(
+                        Path.Combine(home1, ".credentials.json"),
+                        "{\"claudeAiOauth\":{\"accessToken\":\"fake1\",\"refreshToken\":\"fake1\",\"expiresAt\":4102444800000}}");
+                    File.WriteAllText(
+                        Path.Combine(home2, ".credentials.json"),
+                        "{\"claudeAiOauth\":{\"accessToken\":\"fake2\",\"refreshToken\":\"fake2\",\"expiresAt\":4102444800000}}");
+
+                    LoggingModule logging = CreateLogging();
+                    ProcessEventStubRuntime runtime = new ProcessEventStubRuntime();
+                    AgentLifecycleHandler handler = CreateHandler(
+                        testDb.Driver,
+                        out ArmadaSettings settings,
+                        runtimeFactoryOverride: new StopRecordingRuntimeFactory(logging, runtime),
+                        loggingOverride: logging);
+
+                    try
+                    {
+                        Mission mission1 = new Mission("Stale exit mission 1")
+                        {
+                            Persona = "Worker",
+                            BranchName = "feature/stale-lease-1",
+                            Status = MissionStatusEnum.InProgress
+                        };
+                        Mission mission2 = new Mission("Stale exit mission 2")
+                        {
+                            Persona = "Worker",
+                            BranchName = "feature/stale-lease-2",
+                            Status = MissionStatusEnum.InProgress
+                        };
+                        Mission mission3 = new Mission("Unmapped exit mission 3")
+                        {
+                            Persona = "Worker",
+                            BranchName = "feature/unmapped-lease-3",
+                            Status = MissionStatusEnum.InProgress
+                        };
+
+                        Captain captain1 = new Captain("claude-lease-1", AgentRuntimeEnum.ClaudeCode)
+                        {
+                            Model = "claude-opus-4-5",
+                            State = CaptainStateEnum.Working,
+                            CurrentMissionId = mission1.Id
+                        };
+                        Captain captain2 = new Captain("claude-lease-2", AgentRuntimeEnum.ClaudeCode)
+                        {
+                            Model = "claude-opus-4-5",
+                            State = CaptainStateEnum.Working,
+                            CurrentMissionId = mission2.Id
+                        };
+                        mission1.CaptainId = captain1.Id;
+                        mission2.CaptainId = captain2.Id;
+                        mission3.CaptainId = captain1.Id;
+
+                        await testDb.Driver.Captains.CreateAsync(captain1).ConfigureAwait(false);
+                        await testDb.Driver.Captains.CreateAsync(captain2).ConfigureAwait(false);
+                        await testDb.Driver.Missions.CreateAsync(mission1).ConfigureAwait(false);
+                        await testDb.Driver.Missions.CreateAsync(mission2).ConfigureAwait(false);
+                        await testDb.Driver.Missions.CreateAsync(mission3).ConfigureAwait(false);
+
+                        settings.ModelTier.UsageRouting.Accounts.Add(new UsageAccountSettings
+                        {
+                            Id = "acct-home-1",
+                            Runtime = AgentRuntimeEnum.ClaudeCode,
+                            HomeDirectory = home1,
+                            CaptainIds = new List<string> { captain1.Id }
+                        });
+                        settings.ModelTier.UsageRouting.Accounts.Add(new UsageAccountSettings
+                        {
+                            Id = "acct-home-2",
+                            Runtime = AgentRuntimeEnum.ClaudeCode,
+                            HomeDirectory = home2,
+                            CaptainIds = new List<string> { captain2.Id }
+                        });
+
+                        Dock dock1 = new Dock { BranchName = "feature/stale-lease-1", WorktreePath = worktreePath };
+                        Dock dock2 = new Dock { BranchName = "feature/stale-lease-2", WorktreePath = worktreePath };
+                        Dock dock3 = new Dock { BranchName = "feature/unmapped-lease-3", WorktreePath = worktreePath };
+
+                        runtime.OnStartAsync = (_) => Task.FromResult(989901);
+                        await handler.HandleLaunchAgentAsync(captain1, mission1, dock1).ConfigureAwait(false);
+                        AssertTrue(ClaudeHomeLeases.Shared.IsHeld(home1), "first launch should hold home1 lease");
+
+                        await handler.HandleLaunchAgentAsync(captain2, mission2, dock2).ConfigureAwait(false);
+                        AssertTrue(ClaudeHomeLeases.Shared.IsHeld(home1), "home1 lease remains held until stale exit");
+                        AssertTrue(ClaudeHomeLeases.Shared.IsHeld(home2), "second launch should hold home2 lease");
+
+                        // Simulate Launch 1's delayed exit arriving after PID 989901 was reassigned to Launch 2.
+                        runtime.ExitHandlers[0](989901, 0);
+                        AssertFalse(ClaudeHomeLeases.Shared.IsHeld(home1), "RejectStaleProcessExit must release home1 lease");
+                        AssertTrue(ClaudeHomeLeases.Shared.TryAcquireExclusive(home1, out IDisposable? probe1), "exclusive lease on home1 succeeds after stale exit");
+                        probe1?.Dispose();
+                        AssertTrue(ClaudeHomeLeases.Shared.IsHeld(home2), "current PID owner home2 lease must stay held");
+
+                        // Now finish Launch 2 cleanly.
+                        runtime.ExitHandlers[1](989901, 0);
+                        await WaitForProcessExitCompletedAsync(handler, 989901).ConfigureAwait(false);
+                        AssertTrue(ClaudeHomeLeases.Shared.TryAcquireExclusive(home2, out IDisposable? probe2), "exclusive lease on home2 succeeds after active exit completes");
+                        probe2?.Dispose();
+
+                        // Unmapped early-return path in HandleAgentProcessExited: launch acquires lease on home1,
+                        // unmapped PID exit fires before mapping exists, and must release errorStateOwner's lease
+                        // even before HandleLaunchAgentAsync's catch block executes.
+                        bool releasedByUnmappedExit = false;
+                        runtime.OnStartAsync = (_) =>
+                        {
+                            Action<int, int?> launch3Exit = runtime.ExitHandlers[runtime.ExitHandlers.Count - 1];
+                            launch3Exit(989999, 1);
+                            releasedByUnmappedExit = ClaudeHomeLeases.Shared.TryAcquireExclusive(home1, out IDisposable? probe3);
+                            probe3?.Dispose();
+                            throw new InvalidOperationException("abort-after-unmapped-exit");
+                        };
+
+                        bool launchThrew = false;
+                        try
+                        {
+                            await handler.HandleLaunchAgentAsync(captain1, mission3, dock3).ConfigureAwait(false);
+                        }
+                        catch (InvalidOperationException ex) when (ex.Message == "abort-after-unmapped-exit")
+                        {
+                            launchThrew = true;
+                        }
+
+                        AssertTrue(launchThrew, "unmapped-exit test expects start abort exception");
+                        AssertTrue(releasedByUnmappedExit, "missing-mapping early return in HandleAgentProcessExited must release errorStateOwner lease");
+                        AssertFalse(ClaudeHomeLeases.Shared.IsHeld(home1), "home1 lease remains released after failed start");
+                    }
+                    finally
+                    {
+                        try { Directory.Delete(home1, true); } catch { }
+                        try { Directory.Delete(home2, true); } catch { }
+                        try { Directory.Delete(worktreePath, true); } catch { }
+                        try { if (Directory.Exists(settings.LogDirectory)) Directory.Delete(settings.LogDirectory, true); } catch { }
+                    }
+                }
+            });
         }
 
         private AgentLifecycleHandler CreateHandler(DatabaseDriver database, out ArmadaSettings settings, TimeSpan? modelValidationTimeout = null, IAdmiralService? admiralOverride = null, AgentRuntimeFactory? runtimeFactoryOverride = null, ISessionTokenService? sessionTokens = null, List<string>? emittedEventTypes = null, LoggingModule? loggingOverride = null)
@@ -3471,6 +3691,55 @@ namespace Armada.Test.Unit.Suites.Services
                 lock (StopCalls) StopCalls.Add(processId);
                 return Task.FromResult(NextStopResult);
             }
+
+            public Task<bool> IsRunningAsync(int processId, CancellationToken token = default) => Task.FromResult(true);
+        }
+
+        private sealed class ProcessEventStubRuntime : Armada.Runtimes.Interfaces.IAgentRuntime
+        {
+            public List<Action<int, int?>> ExitHandlers { get; } = new List<Action<int, int?>>();
+
+            public Func<CaptainLaunchIsolationPlan?, Task<int>>? OnStartAsync { get; set; }
+
+            public string Name => "ProcessEventStub";
+
+            public bool SupportsResume => false;
+
+            public bool SupportsPlanningSessions => false;
+
+            public event Action<int, string>? OnOutputReceived { add { } remove { } }
+
+            public event Action<int, string>? OnStdoutReceived { add { } remove { } }
+
+            public event Action<int, RuntimeTokenUsage>? OnTokenUsageReceived { add { } remove { } }
+
+            public event Action<int, RuntimeTokenUsage>? OnProviderProgressReceived { add { } remove { } }
+
+            public event Action<int>? OnProcessStarted { add { } remove { } }
+
+            public event Action<int, int?>? OnProcessExited
+            {
+                add { if (value != null) lock (ExitHandlers) ExitHandlers.Add(value); }
+                remove { if (value != null) lock (ExitHandlers) ExitHandlers.Remove(value); }
+            }
+
+            public Task<int> StartAsync(
+                string workingDirectory,
+                string prompt,
+                Dictionary<string, string>? environment = null,
+                string? logFilePath = null,
+                string? finalMessageFilePath = null,
+                string? model = null,
+                Captain? captain = null,
+                bool showThinking = false,
+                CancellationToken token = default,
+                CaptainLaunchIsolationPlan? isolationPlan = null)
+            {
+                if (OnStartAsync != null) return OnStartAsync(isolationPlan);
+                return Task.FromResult(989900);
+            }
+
+            public Task<AgentStopResult> StopAsync(int processId, CancellationToken token = default) => Task.FromResult(AgentStopResult.Stopped());
 
             public Task<bool> IsRunningAsync(int processId, CancellationToken token = default) => Task.FromResult(true);
         }

@@ -26,7 +26,7 @@ namespace Armada.Core.Services
         #region Internal-Members
 
         /// <summary>
-        /// Stage speed reader. Tests set it; by default it is created from the database settings.
+        /// Stage speed reader. Tests set it; by default it is bound to the active database driver.
         /// </summary>
         internal StageSpeedStatistics? StageSpeedStatisticsOverride { get; set; } = null;
 
@@ -44,7 +44,7 @@ namespace Armada.Core.Services
                 if (_StageSpeedUnavailable) return null;
                 try
                 {
-                    if (_StageSpeedStatistics == null) _StageSpeedStatistics = StageSpeedStatistics.Create(_Settings.Database);
+                    if (_StageSpeedStatistics == null) _StageSpeedStatistics = StageSpeedStatistics.Create(_Database);
                     statistics = _StageSpeedStatistics;
                 }
                 catch (Exception ex)

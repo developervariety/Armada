@@ -103,7 +103,7 @@ describe('Captains', () => {
     const form = await openCreateForm();
     const runtime = within(form).getByRole('combobox', { name: 'Runtime' }) as HTMLSelectElement;
     expect(Array.from(runtime.options).map((option) => option.value)).toEqual(
-      ['', 'ClaudeCode', 'Codex', 'Gemini', 'Cursor', 'Mux', 'OpenCode', 'ApiEndpoint'],
+      ['', 'ClaudeCode', 'Codex', 'Gemini', 'Cursor', 'Mux', 'OpenCode', 'Antigravity', 'ApiEndpoint'],
     );
 
     fireEvent.change(runtime, { target: { value: 'ApiEndpoint' } });

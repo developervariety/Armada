@@ -978,6 +978,38 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertEqual("src/B.cs", third.Arguments, "The detail is the card argument");
                 return Task.CompletedTask;
             }).ConfigureAwait(false);
+
+            await RunTest("CreateToollessRepairEndpoint disables tools while preserving endpoint launch options", () =>
+            {
+                ModelEndpoint source = new ModelEndpoint
+                {
+                    Name = "repair-source",
+                    BaseUrl = "http://127.0.0.1:11434",
+                    Provider = ModelProviderEnum.Ollama,
+                    Kind = ModelEndpointKindEnum.Inference,
+                    Model = "qwen3-coder",
+                    LaunchOptions = new EndpointLaunchOptions
+                    {
+                        MaxTokens = 4096,
+                        ToolsEnabled = true,
+                        AllowedTools = new List<string> { "read_file" },
+                        MaxIterations = 8
+                    }
+                };
+
+                ModelEndpoint repair = CaptainChatService.CreateToollessRepairEndpoint(source);
+
+                AssertNotNull(repair.LaunchOptions, "Repair copy preserves non-null LaunchOptions");
+                AssertFalse(repair.LaunchOptions.ToolsEnabled, "Repair copy disables tools");
+                AssertEqual(0, repair.LaunchOptions.AllowedTools?.Count ?? -1, "Repair copy clears AllowedTools");
+                AssertEqual(1, repair.LaunchOptions.MaxIterations, "Repair copy bounds MaxIterations to 1");
+                AssertEqual(4096, repair.LaunchOptions.MaxTokens, "Repair copy preserves MaxTokens");
+
+                AssertTrue(source.LaunchOptions.ToolsEnabled, "Source LaunchOptions.ToolsEnabled remains unchanged");
+                AssertEqual(1, source.LaunchOptions.AllowedTools?.Count ?? -1, "Source AllowedTools remains unchanged");
+                AssertEqual(8, source.LaunchOptions.MaxIterations, "Source MaxIterations remains unchanged");
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
         }
 
         private static void RegisterAdminCatalog(

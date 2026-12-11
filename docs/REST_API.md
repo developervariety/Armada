@@ -6575,8 +6575,8 @@ Response from `GET /api/v1/captains/{id}/log`.
 | 114 | GET | `/api/v1/captains/{id}/stage-speed` | Read-only p50 and p95 stage durations for one captain | Yes |
 | 115 | GET | `/api/v1/captains/{id}/first-response` | First-response latency metrics and timeouts for one captain | Yes |
 | 116 | GET | `/api/v1/model-endpoints/{id}/first-response` | First-response latency metrics and timeouts for one model endpoint | Yes |
-| 117 | POST | `/api/v1/incidents/{id}/auto-close-hold` | Hold one active incident open against automatic lifecycle closure | Yes |
-| 118 | DELETE | `/api/v1/incidents/{id}/auto-close-hold` | Clear an incident's auto-close hold | Yes |
+| 117 | POST | `/api/v1/incidents/{id}/auto-close-hold` | Hold one active incident open against automatic lifecycle closure | TenantAdmin |
+| 118 | DELETE | `/api/v1/incidents/{id}/auto-close-hold` | Clear an incident's auto-close hold | TenantAdmin |
 | 119 | GET | `/api/v1/usage/pricing` | Optional Weathertop public rate-card pricing status | Yes |
 | 120 | GET | `/api/v1/usage/pricing/estimate` | Local pay-as-you-go API-equivalent token usage cost estimate | Yes |
 | 121 | POST | `/api/v1/usage/pricing/refresh` | Fetch public Weathertop rate cards now | Admin |

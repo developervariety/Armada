@@ -474,6 +474,46 @@ namespace Armada.Test.Unit.Suites.Services
                     Directory.Delete(home, true);
                 }
             });
+
+            await RunTest("AcquireSharedForLaunch holds a shared lease only for ClaudeCode with CLAUDE_CONFIG_DIR", async () =>
+            {
+                string home = TempHome();
+                try
+                {
+                    CaptainLaunchIsolationPlan plan = new CaptainLaunchIsolationPlan();
+                    plan.EnvironmentOverrides[CaptainAccountLaunch.ClaudeConfigDirVariable] = home;
+
+                    AssertNull(ClaudeHomeLeases.AcquireSharedForLaunch(AgentRuntimeEnum.ClaudeCode, null), "null isolation plan takes no lease");
+                    AssertNull(ClaudeHomeLeases.AcquireSharedForLaunch(AgentRuntimeEnum.Codex, plan), "non-Claude runtime takes no Claude home lease");
+
+                    CaptainLaunchIsolationPlan blankPlan = new CaptainLaunchIsolationPlan();
+                    blankPlan.EnvironmentOverrides[CaptainAccountLaunch.ClaudeConfigDirVariable] = "   ";
+                    AssertNull(ClaudeHomeLeases.AcquireSharedForLaunch(AgentRuntimeEnum.ClaudeCode, blankPlan), "blank CLAUDE_CONFIG_DIR takes no lease");
+
+                    IDisposable? shared = ClaudeHomeLeases.AcquireSharedForLaunch(AgentRuntimeEnum.ClaudeCode, plan);
+                    AssertNotNull(shared, "ClaudeCode launch with CLAUDE_CONFIG_DIR takes a shared lease");
+                    try
+                    {
+                        AssertTrue(ClaudeHomeLeases.Shared.IsHeld(home), "home is marked held while shared lease is active");
+                        AssertFalse(ClaudeHomeLeases.Shared.TryAcquireExclusive(home, out IDisposable? blocked), "exclusive lease is refused while shared lease is active");
+                        blocked?.Dispose();
+                    }
+                    finally
+                    {
+                        shared!.Dispose();
+                    }
+
+                    AssertFalse(ClaudeHomeLeases.Shared.IsHeld(home), "home is released once shared lease is disposed");
+                    AssertTrue(ClaudeHomeLeases.Shared.TryAcquireExclusive(home, out IDisposable? probe), "exclusive lease succeeds after shared lease is disposed");
+                    probe?.Dispose();
+                }
+                finally
+                {
+                    try { Directory.Delete(home, true); } catch { }
+                }
+
+                await Task.CompletedTask.ConfigureAwait(false);
+            });
         }
     }
 }

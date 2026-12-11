@@ -4,6 +4,7 @@ namespace Armada.Core.Services
     using System.Collections.Generic;
     using System.IO;
     using System.Threading;
+    using Armada.Core.Enums;
 
     /// <summary>
     /// Shared and exclusive leases on a Claude Code login home, within this process. A running captain holds a shared
@@ -83,6 +84,23 @@ namespace Armada.Core.Services
             }
 
             return new Lease(this, key, false);
+        }
+
+        /// <summary>
+        /// Acquire a shared lease on a Claude Code login home when <paramref name="runtime"/> is
+        /// <see cref="AgentRuntimeEnum.ClaudeCode"/> and <paramref name="isolationPlan"/> supplies a non-empty
+        /// <see cref="CaptainAccountLaunch.ClaudeConfigDirVariable"/> directory; returns null otherwise.
+        /// </summary>
+        /// <param name="runtime">Captain runtime being launched.</param>
+        /// <param name="isolationPlan">Isolation plan for the launch, or null.</param>
+        /// <returns>The lease to dispose when the launch ends, or null when no Claude login home applies.</returns>
+        public static IDisposable? AcquireSharedForLaunch(AgentRuntimeEnum runtime, CaptainLaunchIsolationPlan? isolationPlan)
+        {
+            if (runtime != AgentRuntimeEnum.ClaudeCode || isolationPlan == null) return null;
+            if (!isolationPlan.EnvironmentOverrides.TryGetValue(CaptainAccountLaunch.ClaudeConfigDirVariable, out string? claudeHomeDir))
+                return null;
+            if (String.IsNullOrWhiteSpace(claudeHomeDir)) return null;
+            return Shared.AcquireShared(claudeHomeDir);
         }
 
         /// <summary>

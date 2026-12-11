@@ -776,6 +776,7 @@ namespace Armada.Server
 
         private async Task ExecuteTurnAsync(string sessionId, string assistantMessageId)
         {
+            IDisposable? claudeHomeLease = null;
             try
             {
                 PlanningSession session = await RequireSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
@@ -846,6 +847,7 @@ namespace Armada.Server
                     return;
 
                 CaptainLaunchIsolationPlan accountPlan = PlanningAccountPlan(captain);
+                claudeHomeLease = ClaudeHomeLeases.AcquireSharedForLaunch(captain.Runtime, accountPlan);
                 int processId = await runtime.StartAsync(
                     dock.WorktreePath ?? vessel.WorkingDirectory ?? vessel.LocalPath ?? Directory.GetCurrentDirectory(),
                     prompt,
@@ -967,6 +969,7 @@ namespace Armada.Server
             }
             finally
             {
+                claudeHomeLease?.Dispose();
                 _ActiveTurns.TryRemove(sessionId, out _);
             }
         }
@@ -1172,6 +1175,7 @@ namespace Armada.Server
             StringBuilder output = new StringBuilder();
             object outputLock = new object();
             int? processId = null;
+            IDisposable? claudeHomeLease = null;
 
             List<RuntimeTokenUsage> usageSamples = new List<RuntimeTokenUsage>();
             runtime.OnTokenUsageReceived += (processId, sample) =>
@@ -1192,6 +1196,7 @@ namespace Armada.Server
             try
             {
                 CaptainLaunchIsolationPlan accountPlan = PlanningAccountPlan(captain);
+                claudeHomeLease = ClaudeHomeLeases.AcquireSharedForLaunch(captain.Runtime, accountPlan);
                 processId = await runtime.StartAsync(
                     session.DockId != null
                         ? (await RequireDockAsync(session.DockId, token).ConfigureAwait(false)).WorktreePath ?? vessel.WorkingDirectory ?? vessel.LocalPath ?? Directory.GetCurrentDirectory()
@@ -1281,6 +1286,8 @@ namespace Armada.Server
                         _Logging.Warn(_Header + "planning summary captain cleanup failed for " + captain.Id + ": " + ex.Message);
                     }
                 }
+
+                claudeHomeLease?.Dispose();
             }
         }
 
