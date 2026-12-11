@@ -8,6 +8,8 @@ namespace Armada.Core.Models
     /// </summary>
     public interface IStageTimeWriteRequest
     {
+        #region Public-Members
+
         /// <summary>Requested first-response timeout in milliseconds.</summary>
         int? FirstResponseTimeoutMs { get; }
 
@@ -25,5 +27,7 @@ namespace Armada.Core.Models
 
         /// <summary>True when the request named the overrun action, including an explicit null.</summary>
         bool OverrunActionSupplied { get; }
+
+        #endregion
     }
 }

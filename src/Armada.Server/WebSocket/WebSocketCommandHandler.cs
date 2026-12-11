@@ -869,7 +869,8 @@ namespace Armada.Server.WebSocket
                     ? await Operations.RestartMissionAsync(rmMission, rmData?.Title, rmData?.Description,
                         new MissionRestartOptions { StageBudgetMinutes = rmData?.StageBudgetMinutes, RequestedCaptainId = rmData?.RequestedCaptainId }).ConfigureAwait(false)
                     : await Operations.ConsumeAdministrativeRestartAsync(caller, _Admiral, _Git, rmMission,
-                        rmData.AdministrativeRestartPermitId, rmData.Title, rmData.Description).ConfigureAwait(false);
+                        rmData.AdministrativeRestartPermitId, rmData.Title, rmData.Description,
+                        new MissionRestartOptions { StageBudgetMinutes = rmData?.StageBudgetMinutes, RequestedCaptainId = rmData?.RequestedCaptainId }).ConfigureAwait(false);
             }
             catch (FleetCapacityAdmissionException capacity)
             {

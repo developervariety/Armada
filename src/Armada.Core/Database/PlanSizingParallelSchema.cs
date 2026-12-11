@@ -6,6 +6,8 @@ namespace Armada.Core.Database
     /// </summary>
     internal static class PlanSizingParallelSchema
     {
+        #region Internal-Members
+
         /// <summary>Pipeline column holding the Architect slice cap.</summary>
         internal const string MaxArchitectSlicesColumn = "max_architect_slices";
 
@@ -53,5 +55,7 @@ namespace Armada.Core.Database
             @"IF COL_LENGTH('missions', 'owned_paths_json') IS NULL ALTER TABLE missions ADD owned_paths_json NVARCHAR(MAX) NULL;",
             @"IF COL_LENGTH('missions', 'reads_paths_json') IS NULL ALTER TABLE missions ADD reads_paths_json NVARCHAR(MAX) NULL;"
         };
+
+        #endregion
     }
 }

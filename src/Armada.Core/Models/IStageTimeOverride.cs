@@ -9,6 +9,8 @@ namespace Armada.Core.Models
     /// </summary>
     public interface IStageTimeOverride
     {
+        #region Public-Members
+
         /// <summary>Milliseconds a run may take before its first output, or null to inherit.</summary>
         int? FirstResponseTimeoutMs { get; set; }
 
@@ -17,5 +19,7 @@ namespace Armada.Core.Models
 
         /// <summary>What happens when the budget or the first-response timeout is exceeded, or null to inherit.</summary>
         OverrunActionEnum? OverrunAction { get; set; }
+
+        #endregion
     }
 }

@@ -84,12 +84,34 @@ namespace Armada.Core.Services
         public static bool IsOrchestrationPath(string normalizedPath)
         {
             if (String.IsNullOrEmpty(normalizedPath)) return false;
-            // A leading "**" names files at any depth and is not read as owning the orchestration folder; a first
-            // segment that names or matches the folder is.
-            string first = normalizedPath.Split('/')[0];
-            if (first == "**") return false;
-            if (HasGlob(first)) return Matches(first, OrchestrationFolder, true);
-            return String.Equals(first, OrchestrationFolder, StringComparison.OrdinalIgnoreCase);
+            string[] segments = normalizedPath.Split('/');
+            int firstNonWildcard = 0;
+            while (firstNonWildcard < segments.Length && segments[firstNonWildcard] == "**")
+                firstNonWildcard++;
+
+            if (firstNonWildcard >= segments.Length) return false;
+
+            if (firstNonWildcard == 0)
+            {
+                string first = segments[0];
+                if (HasGlob(first)) return Matches(first, OrchestrationFolder, true);
+                return String.Equals(first, OrchestrationFolder, StringComparison.OrdinalIgnoreCase);
+            }
+
+            // A leading "**" matches zero or more directories, so an explicit ".armada" segment (or a non-bare-wildcard
+            // glob right after "**" matching ".armada") targets ".armada/" at depth 0, while "**/*.cs" and "**/*" do not.
+            for (int i = firstNonWildcard; i < segments.Length; i++)
+            {
+                string segment = segments[i];
+                if (String.Equals(segment, OrchestrationFolder, StringComparison.OrdinalIgnoreCase)) return true;
+                if (i == firstNonWildcard && HasGlob(segment) && segment != "*" && segment != "**"
+                    && Matches(segment, OrchestrationFolder, true))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>

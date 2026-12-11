@@ -69,6 +69,16 @@ namespace Armada.Core.Services
         public const string ArchitectSizedEventType = "mission.architect_sized";
 
         /// <summary>
+        /// Strip any appended Architect slice-cap correction section so correction reruns measure only the original request.
+        /// </summary>
+        internal static string StripArchitectSliceCapCorrection(string? description)
+        {
+            if (String.IsNullOrEmpty(description)) return String.Empty;
+            int idx = description!.IndexOf(ArchitectSliceCapCorrectionHeading, StringComparison.Ordinal);
+            return idx < 0 ? description : description.Substring(0, idx).TrimEnd();
+        }
+
+        /// <summary>
         /// The Sizing block of an Architect brief. The probe measures the request against the dock checkout without a
         /// model call, the cap comes from the voyage's pipeline or the server setting for the size class, and the
         /// decision is recorded as a <c>mission.architect_sized</c> event so the plan is checked against the same cap.
@@ -80,11 +90,28 @@ namespace Armada.Core.Services
             try
             {
                 string? localRoot = HarborCheckoutAddress.IsHarbor(worktreePath) ? null : worktreePath;
-                ArchitectSizeProbeResult probe = await ArchitectSizeProbe.MeasureAsync(mission.Description, localRoot, token).ConfigureAwait(false);
-                Pipeline? pipeline = await ReadVoyagePipelineAsync(mission.VoyageId, token).ConfigureAwait(false);
-                int cap = ArchitectSizeProbe.ResolveSliceCap(_Settings, pipeline, probe.Size, out string source);
+                bool isCorrectionRerun = !String.IsNullOrEmpty(mission.Description)
+                    && mission.Description.Contains(ArchitectSliceCapCorrectionHeading, StringComparison.Ordinal);
+                string sizingDescription = StripArchitectSliceCapCorrection(mission.Description);
+                ArchitectSizeProbeResult probe = await ArchitectSizeProbe.MeasureAsync(sizingDescription, localRoot, token).ConfigureAwait(false);
+                int cap;
+                string source;
+                ArchitectSliceCapDecision? recorded = isCorrectionRerun
+                    ? await TryReadRecordedArchitectSizingAsync(mission.Id, token).ConfigureAwait(false)
+                    : null;
+                if (recorded != null)
+                {
+                    cap = recorded.Cap;
+                    source = recorded.Source;
+                    probe.Size = recorded.Size;
+                }
+                else
+                {
+                    Pipeline? pipeline = await ReadVoyagePipelineAsync(mission.VoyageId, token).ConfigureAwait(false);
+                    cap = ArchitectSizeProbe.ResolveSliceCap(_Settings, pipeline, probe.Size, out source);
+                    await RecordArchitectSizedAsync(mission, probe, cap, source, token).ConfigureAwait(false);
+                }
                 int maxMissions = ResolveArchitectMissionLimit(vessel);
-                await RecordArchitectSizedAsync(mission, probe, cap, source, token).ConfigureAwait(false);
                 return ArchitectSizeProbe.RenderSection(probe, cap, source, maxMissions);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)

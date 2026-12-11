@@ -4,13 +4,13 @@ namespace Armada.Test.Unit.Suites.Database
     using System.Collections.Generic;
     using System.Linq;
     using System.Threading.Tasks;
+    using Microsoft.Data.Sqlite;
     using Armada.Core.Database;
     using Armada.Core.Database.Mysql;
     using Armada.Core.Enums;
     using Armada.Core.Models;
     using Armada.Test.Common;
     using Armada.Test.Unit.TestHelpers;
-    using Microsoft.Data.Sqlite;
     using PostgresqlTableQueries = Armada.Core.Database.Postgresql.Queries.TableQueries;
     using SqliteTableQueries = Armada.Core.Database.Sqlite.Queries.TableQueries;
     using SqlServerTableQueries = Armada.Core.Database.SqlServer.Queries.TableQueries;

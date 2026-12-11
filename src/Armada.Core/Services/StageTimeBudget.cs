@@ -38,8 +38,9 @@ namespace Armada.Core.Services
         /// <param name="mission">The running mission.</param>
         /// <param name="lastOutputUtc">Time of the captain's latest output, or null when it has produced none.</param>
         /// <param name="nowUtc">Evaluation time.</param>
+        /// <param name="includeFirstResponseTimeout">When false, skip the first-response timeout check so an already-reported silent captain can still be evaluated against its stage budget.</param>
         /// <returns>The verdict.</returns>
-        public static StageTimeVerdict Evaluate(StageTimeResolution resolution, Mission mission, DateTime? lastOutputUtc, DateTime nowUtc)
+        public static StageTimeVerdict Evaluate(StageTimeResolution resolution, Mission mission, DateTime? lastOutputUtc, DateTime nowUtc, bool includeFirstResponseTimeout = true)
         {
             if (resolution == null) throw new ArgumentNullException(nameof(resolution));
             if (mission == null) throw new ArgumentNullException(nameof(mission));
@@ -52,7 +53,7 @@ namespace Armada.Core.Services
             verdict.StageElapsedMs = mission.StageRunMs + currentRunMs;
             verdict.HasFirstResponse = lastOutputUtc.HasValue && lastOutputUtc.Value > runStart.Value;
 
-            if (resolution.FirstResponseTimeoutMs.HasValue && !verdict.HasFirstResponse
+            if (includeFirstResponseTimeout && resolution.FirstResponseTimeoutMs.HasValue && !verdict.HasFirstResponse
                 && currentRunMs > resolution.FirstResponseTimeoutMs.Value)
             {
                 verdict.Kind = StageTimeOverrunKindEnum.FirstResponseTimeout;

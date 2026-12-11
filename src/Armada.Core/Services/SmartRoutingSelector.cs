@@ -236,12 +236,27 @@ namespace Armada.Core.Services
             if (decision.Candidates.Count > 0)
             {
                 Captain first = decision.Candidates[0];
-                decision.SpeedExplanation = LegacyCaptainSelector.ExplainSpeed(request.Tiers, mission, decision.Candidates, first, request.Speed);
+                bool firstDemoted = demoted.Contains(first);
+                bool firstCursorApi = cursorApiAvailable.Contains(first.Id);
+                HashSet<string>? firstGroupCaptainIds = null;
+                if (decision.Groups.Count > 0)
+                {
+                    SmartRoutingModelGroup? firstGroup = decision.Groups.FirstOrDefault(g => g.CaptainIds.Contains(first.Id));
+                    if (firstGroup != null)
+                        firstGroupCaptainIds = new HashSet<string>(firstGroup.CaptainIds, StringComparer.Ordinal);
+                }
+
+                List<Captain> speedPeers = decision.Candidates
+                    .Where(c => demoted.Contains(c) == firstDemoted
+                        && cursorApiAvailable.Contains(c.Id) == firstCursorApi
+                        && (firstGroupCaptainIds == null || firstGroupCaptainIds.Contains(c.Id)))
+                    .ToList();
+                decision.SpeedExplanation = LegacyCaptainSelector.ExplainSpeed(request.Tiers, mission, speedPeers, first, request.Speed);
                 if (decision.SpeedExplanation != null)
                 {
                     foreach (string slower in decision.SpeedExplanation.SlowerCaptainIds)
                     {
-                        Captain? lost = decision.Candidates.FirstOrDefault(c => c.Id == slower);
+                        Captain? lost = speedPeers.FirstOrDefault(c => c.Id == slower);
                         decision.Verdicts.Add(new SmartRoutingCaptainVerdict
                         {
                             CaptainId = slower,
@@ -252,7 +267,6 @@ namespace Armada.Core.Services
                         });
                     }
                 }
-                bool firstDemoted = demoted.Contains(first);
                 if (decision.ListsDeadFallback)
                     decision.Reason = PersonaModelListHealth.ReasonDeadFallbackPrefix + first.Id;
                 else if (decision.MatchedNothing)

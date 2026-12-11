@@ -52,9 +52,9 @@ namespace Armada.Core.Services
         }
 
         // The cap the brief was sized with; with no sizing record the pipeline cap or the server's Medium cap applies.
-        private async Task<ArchitectSliceCapDecision> ResolveArchitectSliceCapAsync(Mission architect, CancellationToken token)
+        private async Task<ArchitectSliceCapDecision?> TryReadRecordedArchitectSizingAsync(string missionId, CancellationToken token)
         {
-            List<ArmadaEvent> events = await _Database.Events.EnumerateByMissionAsync(architect.Id, 200, token).ConfigureAwait(false);
+            List<ArmadaEvent> events = await _Database.Events.EnumerateByMissionAsync(missionId, 200, token).ConfigureAwait(false);
             ArmadaEvent? sized = events
                 .Where(item => String.Equals(item.EventType, ArchitectSizedEventType, StringComparison.Ordinal))
                 .OrderByDescending(item => item.CreatedUtc)
@@ -71,6 +71,14 @@ namespace Armada.Core.Services
                     _Logging.Warn(_Header + "unreadable " + ArchitectSizedEventType + " event " + sized.Id + ": " + ex.Message);
                 }
             }
+
+            return null;
+        }
+
+        private async Task<ArchitectSliceCapDecision> ResolveArchitectSliceCapAsync(Mission architect, CancellationToken token)
+        {
+            ArchitectSliceCapDecision? recorded = await TryReadRecordedArchitectSizingAsync(architect.Id, token).ConfigureAwait(false);
+            if (recorded != null) return recorded;
 
             Pipeline? pipeline = await ReadVoyagePipelineAsync(architect.VoyageId, token).ConfigureAwait(false);
             int cap = ArchitectSizeProbe.ResolveSliceCap(_Settings, pipeline, ArchitectPlanSizeEnum.Medium, out string source);
@@ -135,20 +143,35 @@ namespace Armada.Core.Services
         }
 
         /// <summary>
-        /// Hold a contract-version-4 slice that may not start yet. Returns true when the mission was held. A mission
-        /// that is not such a slice, or a final integration slice, is never held here.
+        /// Evaluate whether a contract-version-4 slice may start now or must be held by the slice ownership gate. A
+        /// slice that is not such a slice, or a final integration slice, returns <see cref="SliceGateOutcome.NotApplicable"/>.
+        /// An admitted slice holds an in-memory reservation that the caller must release if downstream assignment fails.
         /// </summary>
-        private async Task<bool> HoldForSliceGateAsync(Mission mission, CancellationToken token)
+        private async Task<SliceGateOutcome> EvaluateSliceGateAsync(Mission mission, CancellationToken token)
         {
-            if (mission.OwnedPaths == null || String.IsNullOrWhiteSpace(mission.VoyageId) || HasIntegrationBarrierRecord(mission)) return false;
+            if (mission.OwnedPaths == null || String.IsNullOrWhiteSpace(mission.VoyageId) || HasIntegrationBarrierRecord(mission))
+                return SliceGateOutcome.NotApplicable;
             List<Mission> voyageMissions = await _Database.Missions.EnumerateByVoyageAsync(mission.VoyageId!, token).ConfigureAwait(false);
             Pipeline? pipeline = await ReadVoyagePipelineAsync(mission.VoyageId, token).ConfigureAwait(false);
             int parallelLimit = pipeline?.MaxParallelSlices ?? 0;
 
             SliceGateDecision decision = DecideSliceGate(mission, voyageMissions, parallelLimit, DateTime.UtcNow);
-            if (decision.Admitted) return false;
+            if (decision.Admitted) return SliceGateOutcome.Reserved;
             await HoldForAssignmentAsync(mission, decision.HoldReason!, decision.EntityId, decision.Detail, token).ConfigureAwait(false);
-            return true;
+            return SliceGateOutcome.Held;
+        }
+
+        /// <summary>
+        /// Release an in-process slice reservation once assignment fails or the mission finishes, so sibling slices
+        /// do not wait for the reservation lifetime to expire.
+        /// </summary>
+        internal void ReleaseSliceReservation(string missionId)
+        {
+            if (String.IsNullOrEmpty(missionId)) return;
+            lock (_SliceGateLock)
+            {
+                _SliceReservations.TryRemove(missionId, out _);
+            }
         }
 
         /// <summary>
@@ -199,6 +222,21 @@ namespace Armada.Core.Services
         #endregion
 
         #region Internal-Classes
+
+        /// <summary>
+        /// Result of evaluating the slice ownership gate for one assignment pass.
+        /// </summary>
+        internal enum SliceGateOutcome
+        {
+            /// <summary>The mission is not a contract-version-4 parallel slice.</summary>
+            NotApplicable,
+
+            /// <summary>The slice was admitted and holds an active reservation that must be released if assignment fails.</summary>
+            Reserved,
+
+            /// <summary>The slice could not run beside active slices and was held.</summary>
+            Held
+        }
 
         /// <summary>
         /// Outcome of the slice ownership gate for one slice.

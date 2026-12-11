@@ -138,8 +138,17 @@ namespace Armada.Core.Services
             mission.Description = String.IsNullOrEmpty(mission.Description)
                 ? note
                 : mission.Description!.TrimEnd() + Environment.NewLine + Environment.NewLine + note;
+            if (String.IsNullOrWhiteSpace(mission.BranchName) && !String.IsNullOrWhiteSpace(entry.BranchName))
+                mission.BranchName = entry.BranchName;
             mission.Status = MissionStatusEnum.Pending;
+            mission.AssignmentState = MissionAssignmentStateEnum.Pending;
+            mission.CaptainId = null;
+            mission.DockId = null;
+            mission.ProcessId = null;
+            mission.StartedUtc = null;
+            mission.ProcessStartedUtc = null;
             mission.CompletedUtc = null;
+            mission.AgentOutput = null;
             mission.LastUpdateUtc = DateTime.UtcNow;
             try
             {

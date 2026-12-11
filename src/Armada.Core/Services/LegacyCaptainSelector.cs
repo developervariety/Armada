@@ -281,15 +281,38 @@ namespace Armada.Core.Services
             if (mission == null) throw new ArgumentNullException(nameof(mission));
             if (candidates == null || chosen == null || speed == null || !speed.IsActive) return null;
             if (!speed.TryGetP50(chosen.Id, out long chosenP50)) return null;
+
+            Dictionary<string, string> excluded = ExplainExclusions(tiers, mission, candidates);
+            if (excluded.ContainsKey(chosen.Id)) return null;
+
             CaptainTierEnum tier = CaptainTierSelector.EffectiveTier(chosen);
+            bool chosenSkipped = MissionService.IsCaptainOnRetrySkipList(mission.RetrySkipCaptainIds, chosen.Id);
+            List<Captain> tierPeers = new List<Captain>();
+            foreach (Captain candidate in candidates)
+            {
+                if (candidate == null) continue;
+                if (excluded.ContainsKey(candidate.Id)) continue;
+                if (CaptainTierSelector.EffectiveTier(candidate) != tier) continue;
+                if (!chosenSkipped && MissionService.IsCaptainOnRetrySkipList(mission.RetrySkipCaptainIds, candidate.Id)) continue;
+                tierPeers.Add(candidate);
+            }
+
             List<long> chosenKey = RankKey(tiers, mission, chosen);
+            if (speed.Strategy != StageSpeedStrategyEnum.Fastest)
+            {
+                // Under TieBreak, Pick uses speed only when every equal-ranked peer in the tier has figures.
+                foreach (Captain peer in tierPeers)
+                {
+                    if (Compare(RankKey(tiers, mission, peer), chosenKey) == 0 && !speed.TryGetP50(peer.Id, out _))
+                        return null;
+                }
+            }
+
             StageSpeedExplanation explanation = new StageSpeedExplanation { ChosenCaptainId = chosen.Id };
             string? runnerUpText = null;
-            foreach (Captain other in candidates)
+            foreach (Captain other in tierPeers)
             {
-                if (other == null || other.Id == chosen.Id) continue;
-                if (CaptainTierSelector.EffectiveTier(other) != tier) continue;
-                if (MissionService.IsCaptainOnRetrySkipList(mission.RetrySkipCaptainIds, other.Id)) continue;
+                if (other.Id == chosen.Id) continue;
                 bool known = speed.TryGetP50(other.Id, out long otherP50);
                 if (speed.Strategy == StageSpeedStrategyEnum.Fastest)
                 {

@@ -2,6 +2,7 @@ namespace Armada.Core.Services
 {
     using System.Collections.Concurrent;
     using System.Linq;
+    using Armada.Core.Authorization;
     using Armada.Core.Database;
     using Armada.Core.Enums;
     using Armada.Core.Models;
@@ -88,6 +89,26 @@ namespace Armada.Core.Services
             }
         }
 
+        /// <summary>
+        /// Give the stage to another captain. The running process is stopped as superseded, the dock and branch stay
+        /// with the mission, the captain is added to the mission's retry skip list and released (never quarantined),
+        /// and the next captain starts with a full budget. With a tier selector the mission's tier floor is raised first.
+        /// Returns false without running downstream side effects if the mission moved out of InProgress concurrently.
+        /// </summary>
+        internal Task<bool> RerouteForStageTimeAsync(Mission mission, Captain captain, string description, string? tierSelector, CancellationToken token = default)
+        {
+            return RerouteForStageTimeAsync(mission, captain, description, tierSelector, null, token);
+        }
+
+        /// <summary>
+        /// Fail an active stage for stage time overrun. Returns false without recording a failed attempt, cancelling
+        /// dependents, reclaiming the dock or releasing the captain when the mission concurrently moved out of InProgress.
+        /// </summary>
+        internal Task<bool> FailForStageTimeAsync(Mission mission, Captain captain, string description, CancellationToken token = default)
+        {
+            return FailForStageTimeAsync(mission, captain, description, null, token);
+        }
+
         #endregion
 
         #region Private-Methods
@@ -109,10 +130,20 @@ namespace Armada.Core.Services
                 return;
             }
 
-            // A first-response timeout belongs to one run; a budget overrun belongs to the stage on this captain.
-            string actedKey = mission.Id + "|" + captain.Id + "|" + verdict.Kind
-                + (verdict.Kind == StageTimeOverrunKindEnum.FirstResponseTimeout ? "|" + runStart.Value.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) : String.Empty);
-            if (!_StageTimeActed.TryAdd(actedKey, 0)) return;
+            // A first-response timeout belongs to one run; a budget overrun belongs to the stage on this captain. If a
+            // silent captain stayed past its first-response timeout (already reported under WarnOnly/ReportOnly) and
+            // now crosses its stage budget, evaluate and surface OverBudget too.
+            string actedKey = BuildStageTimeActedKey(mission.Id, captain.Id, verdict.Kind, runStart.Value);
+            if (!_StageTimeActed.TryAdd(actedKey, 0))
+            {
+                if (verdict.Kind != StageTimeOverrunKindEnum.FirstResponseTimeout) return;
+                StageTimeVerdict budgetVerdict = StageTimeBudget.Evaluate(
+                    context.Resolution, mission, captain.LastHeartbeatUtc, nowUtc, includeFirstResponseTimeout: false);
+                if (budgetVerdict.Kind != StageTimeOverrunKindEnum.OverBudget) return;
+                string budgetActedKey = BuildStageTimeActedKey(mission.Id, captain.Id, budgetVerdict.Kind, runStart.Value);
+                if (!_StageTimeActed.TryAdd(budgetActedKey, 0)) return;
+                verdict = budgetVerdict;
+            }
 
             if (verdict.Kind == StageTimeOverrunKindEnum.FirstResponseTimeout)
                 StageTimeObservations.RecordTimeout(captain.Id, context.EndpointId);
@@ -121,26 +152,32 @@ namespace Armada.Core.Services
             StageOverrunDecisionEnum decision = StageTimeBudget.Decide(context.Resolution.OverrunAction, mission, tier,
                 context.ReroutesSoFar, _Settings.StageTime.MaxReroutesPerStage);
             string description = DescribeOverrun(verdict, context.Resolution);
-
-            await EmitEventAsync(StageTimeBudget.OverBudgetEventType,
-                "Mission " + mission.Id + " " + description + "; action " + decision + ": " + mission.Title,
-                entityType: "mission", entityId: mission.Id, captainId: captain.Id, missionId: mission.Id,
-                vesselId: mission.VesselId, voyageId: mission.VoyageId, token: token).ConfigureAwait(false);
-            _Logging.Warn(_Header + "mission " + mission.Id + " on captain " + captain.Id + " " + description + "; action " + decision);
+            string overBudgetMessage = "Mission " + mission.Id + " " + description + "; action " + decision + ": " + mission.Title;
 
             switch (decision)
             {
                 case StageOverrunDecisionEnum.Reroute:
-                    await RerouteForStageTimeAsync(mission, captain, description, null, token).ConfigureAwait(false);
+                    await RerouteForStageTimeAsync(mission, captain, description, null, overBudgetMessage, token).ConfigureAwait(false);
                     return;
                 case StageOverrunDecisionEnum.Escalate:
                     string? selector = StageTimeBudget.NextTierSelector(tier, mission.PreferredModel);
-                    await RerouteForStageTimeAsync(mission, captain, description, selector, token).ConfigureAwait(false);
+                    await RerouteForStageTimeAsync(mission, captain, description, selector, overBudgetMessage, token).ConfigureAwait(false);
                     return;
                 case StageOverrunDecisionEnum.Fail:
-                    await FailForStageTimeAsync(mission, captain, description, token).ConfigureAwait(false);
+                    await FailForStageTimeAsync(mission, captain, description, overBudgetMessage, token).ConfigureAwait(false);
                     return;
                 default:
+                    Mission? fresh = await _Database.Missions.ReadAsync(mission.Id, token).ConfigureAwait(false);
+                    if (fresh == null || fresh.Status != MissionStatusEnum.InProgress
+                        || !String.Equals(fresh.CaptainId, captain.Id, StringComparison.Ordinal))
+                    {
+                        return;
+                    }
+
+                    await EmitEventAsync(StageTimeBudget.OverBudgetEventType, overBudgetMessage,
+                        entityType: "mission", entityId: mission.Id, captainId: captain.Id, missionId: mission.Id,
+                        vesselId: mission.VesselId, voyageId: mission.VoyageId, token: token).ConfigureAwait(false);
+                    _Logging.Warn(_Header + "mission " + mission.Id + " on captain " + captain.Id + " " + description + "; action " + decision);
                     if (verdict.Kind == StageTimeOverrunKindEnum.OverBudget)
                     {
                         string reason = decision == StageOverrunDecisionEnum.ReportOnly
@@ -246,88 +283,185 @@ namespace Armada.Core.Services
             }
         }
 
-        /// <summary>
-        /// Give the stage to another captain. The running process is stopped as superseded, the dock and branch stay
-        /// with the mission, the captain is added to the mission's retry skip list and released (never quarantined),
-        /// and the next captain starts with a full budget. With a tier selector the mission's tier floor is raised first.
-        /// </summary>
-        private async Task RerouteForStageTimeAsync(Mission mission, Captain captain, string description, string? tierSelector, CancellationToken token)
+        private async Task<bool> RerouteForStageTimeAsync(Mission mission, Captain captain, string description, string? tierSelector, string? overBudgetMessage, CancellationToken token)
         {
+            Mission? current = await _Database.Missions.ReadAsync(mission.Id, token).ConfigureAwait(false);
+            if (current == null || current.Status != MissionStatusEnum.InProgress
+                || !String.Equals(current.CaptainId, captain.Id, StringComparison.Ordinal))
+            {
+                _Logging.Info(_Header + "stage time reroute skipped for mission " + mission.Id
+                    + ": stored state is " + (current?.Status.ToString() ?? "missing"));
+                return false;
+            }
+
+            Dock? matchingDock = await FindMatchingRetryDockAsync(captain, current, token).ConfigureAwait(false);
+
             if (captain.ProcessId.HasValue)
                 await StopSupersededProcessAsync(captain, captain.ProcessId.Value, "for a stage time reroute", token).ConfigureAwait(false);
             _ProviderProgress?.Clear(captain.Id);
 
-            string? previousPreferred = mission.PreferredModel;
-            if (!String.IsNullOrWhiteSpace(tierSelector)) mission.PreferredModel = tierSelector;
+            string? previousPreferred = current.PreferredModel;
+            if (!String.IsNullOrWhiteSpace(tierSelector)) current.PreferredModel = tierSelector;
+            current.DockId = matchingDock?.Id;
+            AppendStageTimeSkipCaptain(current, captain.Id);
+            current.Status = MissionStatusEnum.Pending;
+            current.AssignmentState = MissionAssignmentStateEnum.Pending;
+            current.CaptainId = null;
+            current.ProcessId = null;
+            current.StartedUtc = null;
+            current.ProcessStartedUtc = null;
+            current.CompletedUtc = null;
+            current.LastUpdateUtc = DateTime.UtcNow;
 
-            await RetainRetryDockAsync(captain, mission, token).ConfigureAwait(false);
-            AppendStageTimeSkipCaptain(mission, captain.Id);
-            mission.Status = MissionStatusEnum.Pending;
-            mission.AssignmentState = MissionAssignmentStateEnum.Pending;
+            if (!await MissionStatusWrites.TryWriteAsync(_Database.Missions, current, token).ConfigureAwait(false))
+            {
+                mission.Status = current.Status;
+                mission.StoredStatus = current.StoredStatus;
+                _Logging.Info(_Header + "stage time reroute skipped for mission " + mission.Id
+                    + ": its status moved to " + current.Status + " after it was read");
+                return false;
+            }
+
+            mission.Status = current.Status;
+            mission.StoredStatus = current.StoredStatus;
+            mission.PreferredModel = current.PreferredModel;
+            mission.DockId = current.DockId;
             mission.CaptainId = null;
-            mission.ProcessId = null;
-            mission.StartedUtc = null;
-            mission.CompletedUtc = null;
-            mission.LastUpdateUtc = DateTime.UtcNow;
-            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
-            await ResetStageRunAsync(mission, token).ConfigureAwait(false);
-            _StageRunTracks.TryRemove(mission.Id, out _);
-            StageTimeObservations.ClearOverBudget(mission.Id);
+
+            if (matchingDock != null)
+            {
+                matchingDock.CaptainId = null;
+                matchingDock.LastUpdateUtc = DateTime.UtcNow;
+                await _Database.Docks.UpdateAsync(matchingDock, token).ConfigureAwait(false);
+            }
+
+            await ResetStageRunAsync(current, token).ConfigureAwait(false);
+            _StageRunTracks.TryRemove(current.Id, out _);
+            StageTimeObservations.ClearOverBudget(current.Id);
             await _Captains.ReleaseAsync(captain, token).ConfigureAwait(false);
+
+            if (!String.IsNullOrEmpty(overBudgetMessage))
+            {
+                await EmitEventAsync(StageTimeBudget.OverBudgetEventType, overBudgetMessage,
+                    entityType: "mission", entityId: current.Id, captainId: captain.Id, missionId: current.Id,
+                    vesselId: current.VesselId, voyageId: current.VoyageId, token: token).ConfigureAwait(false);
+                _Logging.Warn(_Header + "mission " + current.Id + " on captain " + captain.Id + " " + description
+                    + "; action " + (!String.IsNullOrWhiteSpace(tierSelector) ? StageOverrunDecisionEnum.Escalate : StageOverrunDecisionEnum.Reroute));
+            }
 
             if (!String.IsNullOrWhiteSpace(tierSelector))
             {
                 await EmitEventAsync(StageTimeBudget.EscalatedEventType,
-                    "Mission " + mission.Id + " tier floor raised from " + (previousPreferred ?? "none") + " to " + tierSelector
-                    + " after " + description + ": " + mission.Title,
-                    entityType: "mission", entityId: mission.Id, captainId: captain.Id, missionId: mission.Id,
-                    vesselId: mission.VesselId, voyageId: mission.VoyageId, token: token).ConfigureAwait(false);
+                    "Mission " + current.Id + " tier floor raised from " + (previousPreferred ?? "none") + " to " + tierSelector
+                    + " after " + description + ": " + current.Title,
+                    entityType: "mission", entityId: current.Id, captainId: captain.Id, missionId: current.Id,
+                    vesselId: current.VesselId, voyageId: current.VoyageId, token: token).ConfigureAwait(false);
             }
             else
             {
                 await EmitEventAsync(StageTimeBudget.ReroutedEventType,
-                    "Mission " + mission.Id + " rerouted from captain " + captain.Id + " after " + description + ": " + mission.Title,
-                    entityType: "mission", entityId: mission.Id, captainId: captain.Id, missionId: mission.Id,
-                    vesselId: mission.VesselId, voyageId: mission.VoyageId, token: token).ConfigureAwait(false);
+                    "Mission " + current.Id + " rerouted from captain " + captain.Id + " after " + description + ": " + current.Title,
+                    entityType: "mission", entityId: current.Id, captainId: captain.Id, missionId: current.Id,
+                    vesselId: current.VesselId, voyageId: current.VoyageId, token: token).ConfigureAwait(false);
             }
 
-            if (!String.IsNullOrEmpty(mission.VesselId))
-                QueueVoyageAssignments(mission.VoyageId, mission.VesselId!, new List<string> { mission.Id });
+            if (!String.IsNullOrEmpty(current.VesselId))
+                QueueVoyageAssignments(current.VoyageId, current.VesselId!, new List<string> { current.Id });
             else
                 _RetryDispatchNeeded = true;
+
+            return true;
         }
 
-        private async Task FailForStageTimeAsync(Mission mission, Captain captain, string description, CancellationToken token)
+        private async Task<bool> FailForStageTimeAsync(Mission mission, Captain captain, string description, string? overBudgetMessage, CancellationToken token)
         {
+            Mission? current = await _Database.Missions.ReadAsync(mission.Id, token).ConfigureAwait(false);
+            if (current == null || current.Status != MissionStatusEnum.InProgress
+                || !String.Equals(current.CaptainId, captain.Id, StringComparison.Ordinal))
+            {
+                _Logging.Info(_Header + "stage time failure skipped for mission " + mission.Id
+                    + ": stored state is " + (current?.Status.ToString() ?? "missing"));
+                return false;
+            }
+
             if (captain.ProcessId.HasValue)
                 await StopSupersededProcessAsync(captain, captain.ProcessId.Value, "for a stage time failure", token).ConfigureAwait(false);
             _ProviderProgress?.Clear(captain.Id);
 
-            mission.Status = MissionStatusEnum.Failed;
-            mission.FailureReason = "stage_time_exceeded: " + description;
-            mission.ProcessId = null;
-            mission.CompletedUtc = DateTime.UtcNow;
-            mission.LastUpdateUtc = DateTime.UtcNow;
-            await MissionStatusWrites.WriteAsync(_Database.Missions, mission, _Logging, token).ConfigureAwait(false);
-            StageTimeObservations.ClearOverBudget(mission.Id);
-            _StageRunTracks.TryRemove(mission.Id, out _);
-
-            await MissionAttemptFactRecorder.RecordAsync(_Database, mission, MissionAttemptFactTypeEnum.Failed, "stage_time_exceeded", _Logging, token).ConfigureAwait(false);
-            await EmitEventAsync("mission.failed", "Mission failed: " + mission.Title + " (" + description + ")",
-                entityType: "mission", entityId: mission.Id, captainId: captain.Id, missionId: mission.Id,
-                vesselId: mission.VesselId, voyageId: mission.VoyageId, token: token).ConfigureAwait(false);
-            await CancelDirectDependentsAsync(mission, mission.FailureReason, token).ConfigureAwait(false);
-
-            DockWorkSnapshot? snapshot = await SnapshotStalledDockWorkAsync(captain, mission, "a stage time failure", token).ConfigureAwait(false);
-            if (snapshot != null && snapshot.Status == DockWorkSnapshotStatusEnum.Failed)
+            current.Status = MissionStatusEnum.Failed;
+            current.FailureReason = "stage_time_exceeded: " + description;
+            current.ProcessId = null;
+            current.CompletedUtc = DateTime.UtcNow;
+            current.LastUpdateUtc = DateTime.UtcNow;
+            if (!await MissionStatusWrites.TryWriteAsync(_Database.Missions, current, token).ConfigureAwait(false))
             {
-                _Logging.Warn(_Header + "keeping the dock of mission " + mission.Id + " after a stage time failure: its uncommitted work was not saved (" + snapshot.Message + ")");
-                await _Captains.ReleaseAsync(captain, token).ConfigureAwait(false);
-                return;
+                mission.Status = current.Status;
+                mission.StoredStatus = current.StoredStatus;
+                _Logging.Info(_Header + "stage time failure skipped for mission " + mission.Id
+                    + ": its status moved to " + current.Status + " after it was read");
+                return false;
             }
 
-            await ReclaimDockAsync(captain, mission, token).ConfigureAwait(false);
+            mission.Status = current.Status;
+            mission.StoredStatus = current.StoredStatus;
+            mission.FailureReason = current.FailureReason;
+            mission.ProcessId = null;
+            mission.CompletedUtc = current.CompletedUtc;
+
+            StageTimeObservations.ClearOverBudget(current.Id);
+            _StageRunTracks.TryRemove(current.Id, out _);
+
+            if (!String.IsNullOrEmpty(overBudgetMessage))
+            {
+                await EmitEventAsync(StageTimeBudget.OverBudgetEventType, overBudgetMessage,
+                    entityType: "mission", entityId: current.Id, captainId: captain.Id, missionId: current.Id,
+                    vesselId: current.VesselId, voyageId: current.VoyageId, token: token).ConfigureAwait(false);
+                _Logging.Warn(_Header + "mission " + current.Id + " on captain " + captain.Id + " " + description + "; action " + StageOverrunDecisionEnum.Fail);
+            }
+
+            await MissionAttemptFactRecorder.RecordAsync(_Database, current, MissionAttemptFactTypeEnum.Failed, "stage_time_exceeded", _Logging, token).ConfigureAwait(false);
+            await EmitEventAsync("mission.failed", "Mission failed: " + current.Title + " (" + description + ")",
+                entityType: "mission", entityId: current.Id, captainId: captain.Id, missionId: current.Id,
+                vesselId: current.VesselId, voyageId: current.VoyageId, token: token).ConfigureAwait(false);
+            await CancelDirectDependentsAsync(current, current.FailureReason, token).ConfigureAwait(false);
+
+            DockWorkSnapshot? snapshot = await SnapshotStalledDockWorkAsync(captain, current, "a stage time failure", token).ConfigureAwait(false);
+            if (snapshot != null && snapshot.Status == DockWorkSnapshotStatusEnum.Failed)
+            {
+                _Logging.Warn(_Header + "keeping the dock of mission " + current.Id + " after a stage time failure: its uncommitted work was not saved (" + snapshot.Message + ")");
+                await _Captains.ReleaseAsync(captain, token).ConfigureAwait(false);
+                return true;
+            }
+
+            await ReclaimDockAsync(captain, current, token).ConfigureAwait(false);
             await _Captains.ReleaseAsync(captain, token).ConfigureAwait(false);
+            return true;
+        }
+
+        private async Task<Dock?> FindMatchingRetryDockAsync(Captain captain, Mission mission, CancellationToken token)
+        {
+            string? retainedDockId = mission.DockId ?? captain.CurrentDockId;
+            if (String.IsNullOrEmpty(retainedDockId)) return null;
+            Dock? retainedDock = await _Database.Docks.ReadAsync(retainedDockId, token).ConfigureAwait(false);
+            if (retainedDock != null && retainedDock.Active
+                && retainedDock.VesselId == mission.VesselId
+                && OwnershipPolicy.SameTenant(retainedDock.TenantId, mission.TenantId)
+                && OwnershipPolicy.UserOfRecord(retainedDock.UserId) == OwnershipPolicy.UserOfRecord(mission.UserId)
+                && retainedDock.BranchName == mission.BranchName
+                && retainedDock.CaptainId == captain.Id)
+            {
+                return retainedDock;
+            }
+
+            return null;
+        }
+
+        private static string BuildStageTimeActedKey(string missionId, string captainId, StageTimeOverrunKindEnum kind, DateTime runStartUtc)
+        {
+            return missionId + "|" + captainId + "|" + kind
+                + (kind == StageTimeOverrunKindEnum.FirstResponseTimeout
+                    ? "|" + runStartUtc.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : String.Empty);
         }
 
         private static string DescribeOverrun(StageTimeVerdict verdict, StageTimeResolution resolution)

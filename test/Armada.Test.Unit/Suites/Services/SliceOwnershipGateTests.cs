@@ -5,6 +5,7 @@ namespace Armada.Test.Unit.Suites.Services
     using System.IO;
     using System.Linq;
     using System.Threading.Tasks;
+    using SyslogLogging;
     using Armada.Core.Enums;
     using Armada.Core.Models;
     using Armada.Core.Services;
@@ -12,7 +13,6 @@ namespace Armada.Test.Unit.Suites.Services
     using Armada.Core.Settings;
     using Armada.Test.Common;
     using Armada.Test.Unit.TestHelpers;
-    using SyslogLogging;
     using StubGitService = global::Test.Shared.Infrastructure.StubGitService;
     using TestResourcePressure = global::Test.Shared.Infrastructure.TestResourcePressure;
 
@@ -55,8 +55,12 @@ namespace Armada.Test.Unit.Suites.Services
             {
                 AssertTrue(SliceOwnershipGate.IsOrchestrationPath(".armada/brief.md"));
                 AssertTrue(SliceOwnershipGate.IsOrchestrationPath(".armada"));
+                AssertTrue(SliceOwnershipGate.IsOrchestrationPath("**/.armada/instructions.md"));
+                AssertTrue(SliceOwnershipGate.IsOrchestrationPath("**/.armada/**"));
+                AssertTrue(SliceOwnershipGate.IsOrchestrationPath("**/.armada*"));
                 AssertFalse(SliceOwnershipGate.IsOrchestrationPath("src/.armada.cs"));
                 AssertFalse(SliceOwnershipGate.IsOrchestrationPath("**/*.cs"), "a broad glob is not an attempt to own .armada");
+                AssertFalse(SliceOwnershipGate.IsOrchestrationPath("**/*"), "a trailing single-star glob is not an attempt to own .armada");
                 return Task.CompletedTask;
             }).ConfigureAwait(false);
 
@@ -167,6 +171,58 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertEqual(VoyageBlockerReasonEnum.WaitingForCapacity, limit.Reason);
                 AssertEqual(VoyageBlockerActionEnum.Wait, limit.NextAction);
                 return Task.CompletedTask;
+            }).ConfigureAwait(false);
+
+            await RunTest("TryAssignAsync_ReleasesSliceReservationWhenAssignmentFails", async () =>
+            {
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    MissionService service = CreateMissionService(testDb, out ArmadaSettings settings);
+                    try
+                    {
+                        Vessel vessel = await testDb.Driver.Vessels.CreateAsync(new Vessel("slice-release-vessel", "https://github.com/example/repo.git")
+                        {
+                            AllowConcurrentMissions = true
+                        }).ConfigureAwait(false);
+
+                        Pipeline pipeline = new Pipeline("Parallel Cap 1") { MaxParallelSlices = 1 };
+                        Voyage voyage = await testDb.Driver.Voyages.CreateAsync(new Voyage("Slice Release Voyage")
+                        {
+                            Status = VoyageStatusEnum.InProgress
+                        }).ConfigureAwait(false);
+                        await VoyagePipelineRecord.RecordAsync(testDb.Driver, null, voyage, pipeline).ConfigureAwait(false);
+
+                        Mission sliceA = await testDb.Driver.Missions.CreateAsync(new Mission("Slice A", "d")
+                        {
+                            Persona = "Worker",
+                            VesselId = vessel.Id,
+                            VoyageId = voyage.Id,
+                            OwnedPaths = new List<string> { "src/a/**" },
+                            Status = MissionStatusEnum.Pending
+                        }).ConfigureAwait(false);
+                        Mission sliceB = await testDb.Driver.Missions.CreateAsync(new Mission("Slice B", "d")
+                        {
+                            Persona = "Worker",
+                            VesselId = vessel.Id,
+                            VoyageId = voyage.Id,
+                            OwnedPaths = new List<string> { "src/b/**" },
+                            Status = MissionStatusEnum.Pending
+                        }).ConfigureAwait(false);
+
+                        // With no idle captains, sliceA passes EvaluateSliceGateAsync and then fails downstream.
+                        bool assigned = await service.TryAssignAsync(sliceA, vessel).ConfigureAwait(false);
+                        AssertFalse(assigned);
+
+                        // Sibling sliceB must not be starved for 2 minutes by sliceA's failed assignment reservation.
+                        List<Mission> voyageMissions = await testDb.Driver.Missions.EnumerateByVoyageAsync(voyage.Id).ConfigureAwait(false);
+                        MissionService.SliceGateDecision immediateDecision = service.DecideSliceGate(sliceB, voyageMissions, 1, DateTime.UtcNow);
+                        AssertTrue(immediateDecision.Admitted, "a failed TryAssignAsync immediately releases the slice gate reservation");
+                    }
+                    finally
+                    {
+                        Cleanup(settings);
+                    }
+                }
             }).ConfigureAwait(false);
         }
 

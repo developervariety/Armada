@@ -37,6 +37,22 @@ namespace Armada.Core.Settings
 
         #endregion
 
+        #region Public-Methods
+
+        /// <summary>
+        /// Copy runtime-tunable settings in place so live holders observe updated values on hot reload.
+        /// </summary>
+        /// <param name="source">Source settings, or null to restore defaults.</param>
+        public void CopyFrom(StageSpeedSettings? source)
+        {
+            StageSpeedSettings resolved = source ?? new StageSpeedSettings();
+            Strategy = resolved.Strategy;
+            ObservationWindow = resolved.ObservationWindow;
+            MinimumSamples = resolved.MinimumSamples;
+        }
+
+        #endregion
+
         #region Private-Members
 
         private int _ObservationWindow = 50;

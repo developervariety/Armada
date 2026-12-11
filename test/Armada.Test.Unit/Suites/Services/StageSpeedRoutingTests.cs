@@ -113,6 +113,78 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertEqual("cpt_unknown", LegacyCaptainSelector.Select(tiers, mission, pool, false, n => 0, null)!.Id, "without figures preference rank decides");
                 return Task.CompletedTask;
             }).ConfigureAwait(false);
+
+            await RunTest("ExplainSpeed_SkipsPartialTieBreakAndLaterSmartRoutingCohorts", async () =>
+            {
+                ModelTierSettings tiers = new ModelTierSettings();
+                Mission mission = new Mission { Persona = "Worker" };
+                Captain fast = NewCaptain("cpt_fast", "model-a");
+                Captain slow = NewCaptain("cpt_slow", "model-b");
+                Captain unmeasured = NewCaptain("cpt_unmeasured", "model-c");
+                List<Captain> pool = new List<Captain> { fast, slow, unmeasured };
+                StageSpeedSnapshot partialTieBreak = Snapshot(StageSpeedStrategyEnum.TieBreak, new Dictionary<string, long> { { "cpt_fast", 20000L }, { "cpt_slow", 60000L } });
+
+                AssertNull(LegacyCaptainSelector.ExplainSpeed(tiers, mission, pool, fast, partialTieBreak),
+                    "under TieBreak speed does not decide when an equal peer lacks speed figures");
+
+                UsageRoutingSettings policy = new UsageRoutingSettings
+                {
+                    Enabled = true,
+                    Accounts = new List<UsageAccountSettings>
+                    {
+                        new UsageAccountSettings
+                        {
+                            Id = "acct_full",
+                            CaptainIds = new List<string> { fast.Id },
+                            ManualSnapshot = new ProviderUsageSnapshot
+                            {
+                                ObservedUtc = DateTime.UtcNow,
+                                Source = "test",
+                                Windows = new List<ProviderUsageWindow> { new ProviderUsageWindow { Name = "weekly", RemainingPercent = 90, ResetsUtc = DateTime.UtcNow.AddDays(1) } }
+                            }
+                        },
+                        new UsageAccountSettings
+                        {
+                            Id = "acct_low",
+                            CaptainIds = new List<string> { slow.Id },
+                            ManualSnapshot = new ProviderUsageSnapshot
+                            {
+                                ObservedUtc = DateTime.UtcNow,
+                                Source = "test",
+                                Windows = new List<ProviderUsageWindow> { new ProviderUsageWindow { Name = "weekly", RemainingPercent = 2, ResetsUtc = DateTime.UtcNow.AddDays(1) } }
+                            }
+                        }
+                    }
+                };
+                policy.PersonaModels["Worker"] = new PersonaModelSettings
+                {
+                    Default = new List<string> { "model-a" },
+                    Stronger = new List<string> { "model-d" }
+                };
+                Captain otherGroupSlow = NewCaptain("cpt_stronger_slow", "model-d");
+                List<Captain> roster = new List<Captain> { fast, slow, otherGroupSlow };
+                StageSpeedSnapshot fastest = Snapshot(StageSpeedStrategyEnum.Fastest, new Dictionary<string, long>
+                {
+                    { fast.Id, 20000L },
+                    { slow.Id, 80000L },
+                    { otherGroupSlow.Id, 90000L }
+                });
+                UsageRoutingDecision decision = await SmartRoutingSelector.SelectAsync(new SmartRoutingRequest
+                {
+                    Tiers = tiers,
+                    Policy = policy,
+                    Usage = new UsageRoutingService(),
+                    Mission = mission,
+                    Pool = roster,
+                    Roster = roster,
+                    Speed = fastest,
+                    NowUtc = DateTime.UtcNow,
+                    RandomPick = _ => 0
+                }).ConfigureAwait(false);
+
+                AssertNull(decision.SpeedExplanation, "captains that lost on usage demotion or a later persona model group are not reported as slower-stage losers");
+                AssertFalse(decision.Verdicts.Any(v => v.Reason == LegacyCaptainSelector.ReasonSlowerStageDuration));
+            }).ConfigureAwait(false);
         }
 
         #endregion

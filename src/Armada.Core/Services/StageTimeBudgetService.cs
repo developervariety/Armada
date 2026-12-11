@@ -6,10 +6,10 @@ namespace Armada.Core.Services
     using System.Text.Json;
     using System.Threading;
     using System.Threading.Tasks;
+    using SyslogLogging;
     using Armada.Core.Database;
     using Armada.Core.Models;
     using Armada.Core.Settings;
-    using SyslogLogging;
 
     /// <summary>
     /// Reads the records a running mission's stage time limits come from and resolves them: the dispatch-time
@@ -67,7 +67,7 @@ namespace Armada.Core.Services
 
             List<ArmadaEvent> events = await _Database.Events.EnumerateByMissionAsync(mission.Id, _EventSearchLimit, token).ConfigureAwait(false);
             int? restartBudget = LatestRestartBudget(events);
-            int reroutes = events.Count(item => String.Equals(item.EventType, StageTimeBudget.ReroutedEventType, StringComparison.Ordinal));
+            int reroutes = CountReroutesSinceLatestRestart(events);
 
             return new StageTimeContext
             {
@@ -75,6 +75,27 @@ namespace Armada.Core.Services
                 ReroutesSoFar = reroutes,
                 EndpointId = endpoint?.Id
             };
+        }
+
+        /// <summary>
+        /// Count the stage-time reroutes recorded for a mission after its latest manual restart, so a manual restart
+        /// resets the reroute allowance for the new attempt.
+        /// </summary>
+        /// <param name="events">The mission's events.</param>
+        /// <returns>Reroute count since the latest restart.</returns>
+        public static int CountReroutesSinceLatestRestart(List<ArmadaEvent> events)
+        {
+            if (events == null || events.Count == 0) return 0;
+            ArmadaEvent? latestRestart = events
+                .Where(item => String.Equals(item.EventType, "mission.restarted", StringComparison.Ordinal))
+                .OrderByDescending(item => item.CreatedUtc)
+                .FirstOrDefault();
+            if (latestRestart == null)
+                return events.Count(item => String.Equals(item.EventType, StageTimeBudget.ReroutedEventType, StringComparison.Ordinal));
+
+            return events.Count(item =>
+                String.Equals(item.EventType, StageTimeBudget.ReroutedEventType, StringComparison.Ordinal)
+                && item.CreatedUtc > latestRestart.CreatedUtc);
         }
 
         /// <summary>

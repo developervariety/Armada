@@ -470,7 +470,8 @@ namespace Armada.Server.Mcp.Tools
                             ? await missionOperations.RestartMissionAsync(mission, request.Title, request.Description,
                                 new MissionRestartOptions { StageBudgetMinutes = request.StageBudgetMinutes, RequestedCaptainId = request.RequestedCaptainId }).ConfigureAwait(false)
                             : await missionOperations.ConsumeAdministrativeRestartAsync(McpCallerContext.Require(), admiral, git,
-                                mission, request.AdministrativeRestartPermitId, request.Title, request.Description).ConfigureAwait(false);
+                                mission, request.AdministrativeRestartPermitId, request.Title, request.Description,
+                                new MissionRestartOptions { StageBudgetMinutes = request.StageBudgetMinutes, RequestedCaptainId = request.RequestedCaptainId }).ConfigureAwait(false);
                     }
                     catch (FleetCapacityAdmissionException capacity)
                     {

@@ -8,6 +8,8 @@ namespace Armada.Core.Database
     /// </summary>
     internal static class StageTimeSchema
     {
+        #region Internal-Members
+
         /// <summary>First-response timeout column, in milliseconds.</summary>
         internal const string FirstResponseTimeoutColumn = "first_response_timeout_ms";
 
@@ -83,5 +85,7 @@ namespace Armada.Core.Database
             @"IF COL_LENGTH('model_endpoints', 'first_response_timeout_ms') IS NULL ALTER TABLE model_endpoints ADD first_response_timeout_ms INT NULL;",
             @"IF COL_LENGTH('missions', 'stage_run_ms') IS NULL ALTER TABLE missions ADD stage_run_ms BIGINT NOT NULL CONSTRAINT df_missions_stage_run_ms DEFAULT 0;"
         };
+
+        #endregion
     }
 }

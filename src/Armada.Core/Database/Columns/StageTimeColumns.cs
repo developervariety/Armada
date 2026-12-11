@@ -4,20 +4,12 @@ namespace Armada.Core.Database
     using Armada.Core.Models;
 
     /// <summary>
-    /// The three stage time columns shared by the pipeline_stages, personas and captains rows. Each provider's insert
-    /// and update statement for those tables names them with the fragments below, and the column mappers read and bind
-    /// them here, so the three tables cannot drift apart.
+    /// Maps the three stage time columns shared by the <c>pipeline_stages</c>, <c>personas</c> and <c>captains</c>
+    /// tables so all four providers read and bind them identically.
     /// </summary>
     internal static class StageTimeColumns
     {
-        /// <summary>Column names appended to an insert column list, starting with a comma.</summary>
-        internal const string InsertNames = ", first_response_timeout_ms, stage_budget_minutes, overrun_action";
-
-        /// <summary>Parameter names appended to an insert value list, starting with a comma.</summary>
-        internal const string InsertValues = ", @first_response_timeout_ms, @stage_budget_minutes, @overrun_action";
-
-        /// <summary>Assignments placed in an update set list, ending with a comma and a space.</summary>
-        internal const string UpdateAssignments = "first_response_timeout_ms = @first_response_timeout_ms, stage_budget_minutes = @stage_budget_minutes, overrun_action = @overrun_action, ";
+        #region Internal-Methods
 
         /// <summary>
         /// Read the three columns into a record. An overrun action the code does not know reads as inherit.
@@ -44,5 +36,7 @@ namespace Armada.Core.Database
                 .Int(StageTimeSchema.StageBudgetColumn, source.StageBudgetMinutes)
                 .Text(StageTimeSchema.OverrunActionColumn, source.OverrunAction?.ToString());
         }
+
+        #endregion
     }
 }

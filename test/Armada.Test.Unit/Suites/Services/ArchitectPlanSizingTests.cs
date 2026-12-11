@@ -141,6 +141,21 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertFalse(result.Missions[0].Description.Contains("Slice path ownership"));
                 return Task.CompletedTask;
             }).ConfigureAwait(false);
+
+            await RunTest("StripArchitectSliceCapCorrection_PreservesOriginalRequestSizeOnRerun", () =>
+            {
+                string original = new string('x', 1100);
+                string withCorrection = original + "\n\n" + MissionService.ArchitectSliceCapCorrectionHeading + "\n\n"
+                    + "Your plan has 3 slice(s); the cap is 1. Write the plan again with at most 1 slice(s), not counting "
+                    + "the final integration mission. Merge related changes into one slice. This is the only correction: a second plan over the cap is accepted as written.\n";
+                AssertEqual(ArchitectPlanSizeEnum.Medium, Classified(new List<string>(), withCorrection.Length, 0, null, null),
+                    "without stripping, the correction block would bump a 1100-char request above SmallRequestCharacters");
+                string stripped = MissionService.StripArchitectSliceCapCorrection(withCorrection);
+                AssertEqual(original, stripped);
+                AssertEqual(ArchitectPlanSizeEnum.Small, Classified(new List<string>(), stripped.Length, 0, null, null),
+                    "stripping preserves the original Small classification");
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
         }
 
         #endregion

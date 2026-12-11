@@ -2,13 +2,22 @@ namespace Armada.Test.Unit.Suites.Services
 {
     using System;
     using System.Collections.Generic;
+    using System.IO;
     using System.Linq;
+    using System.Threading;
     using System.Threading.Tasks;
+    using Microsoft.Data.Sqlite;
+    using SyslogLogging;
+    using Armada.Core.Database;
     using Armada.Core.Enums;
     using Armada.Core.Models;
     using Armada.Core.Services;
+    using Armada.Core.Services.Interfaces;
     using Armada.Core.Settings;
     using Armada.Test.Common;
+    using Armada.Test.Unit.TestHelpers;
+    using StubGitService = global::Test.Shared.Infrastructure.StubGitService;
+    using TestResourcePressure = global::Test.Shared.Infrastructure.TestResourcePressure;
 
     /// <summary>
     /// Stage time budgets and the first-response timeout: value precedence, the overrun verdict, the reroute and
@@ -217,6 +226,360 @@ namespace Armada.Test.Unit.Suites.Services
                 }
                 return Task.CompletedTask;
             }).ConfigureAwait(false);
+
+            await RunTest("FailForStageTime_SkipsSideEffectsWhenStatusMovedConcurrently", async () =>
+            {
+                StageTimeObservations.Reset();
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    ArmadaSettings settings = CreateTestSettings();
+                    try
+                    {
+                        AdmiralService admiral = CreateAdmiral(testDb, settings, out ICaptainService captains, out _);
+                        Vessel vessel = await testDb.Driver.Vessels.CreateAsync(new Vessel("stage-fail-race", "https://github.com/example/repo.git")).ConfigureAwait(false);
+                        Voyage voyage = await testDb.Driver.Voyages.CreateAsync(new Voyage("Fail Race Voyage") { Status = VoyageStatusEnum.InProgress }).ConfigureAwait(false);
+
+                        // 1. Pre-check catches transition before stopping any process.
+                        Captain captainPre = await testDb.Driver.Captains.CreateAsync(new Captain("cpt_fail_pre")
+                        {
+                            State = CaptainStateEnum.Working,
+                            ProcessId = 8122
+                        }).ConfigureAwait(false);
+                        Dock dockPre = await testDb.Driver.Docks.CreateAsync(new Dock
+                        {
+                            VesselId = vessel.Id,
+                            CaptainId = captainPre.Id,
+                            BranchName = "armada/cpt/fail-pre",
+                            Active = true
+                        }).ConfigureAwait(false);
+                        Mission missionPre = await testDb.Driver.Missions.CreateAsync(new Mission("Pre fail stage", "d")
+                        {
+                            Persona = "Worker",
+                            VesselId = vessel.Id,
+                            VoyageId = voyage.Id,
+                            CaptainId = captainPre.Id,
+                            DockId = dockPre.Id,
+                            BranchName = "armada/cpt/fail-pre",
+                            Status = MissionStatusEnum.InProgress,
+                            StartedUtc = DateTime.UtcNow.AddHours(-2)
+                        }).ConfigureAwait(false);
+                        captainPre.CurrentMissionId = missionPre.Id;
+                        captainPre.CurrentDockId = dockPre.Id;
+                        await testDb.Driver.Captains.UpdateAsync(captainPre).ConfigureAwait(false);
+
+                        int stopCalls = 0;
+                        captains.OnStopAgent = _ =>
+                        {
+                            stopCalls++;
+                            return Task.CompletedTask;
+                        };
+
+                        Mission stalePre = (await testDb.Driver.Missions.ReadAsync(missionPre.Id).ConfigureAwait(false))!;
+                        Mission movedPre = (await testDb.Driver.Missions.ReadAsync(missionPre.Id).ConfigureAwait(false))!;
+                        movedPre.Status = MissionStatusEnum.WorkProduced;
+                        await testDb.Driver.Missions.UpdateAsync(movedPre).ConfigureAwait(false);
+
+                        bool preFailed = await admiral.FailForStageTimeAsync(stalePre, captainPre, "used 2 h of 10 min", CancellationToken.None).ConfigureAwait(false);
+                        AssertFalse(preFailed, "pre-check refuses stage-time failure when already moved to WorkProduced");
+                        AssertEqual(0, stopCalls, "pre-check returns before stopping the process");
+
+                        // 2. Mid-stop race: DB moves to WorkProduced while stopping -> TryWriteAsync refuses and skips all side effects.
+                        Captain captain = await testDb.Driver.Captains.CreateAsync(new Captain("cpt_fail_race")
+                        {
+                            State = CaptainStateEnum.Working,
+                            ProcessId = 8123
+                        }).ConfigureAwait(false);
+                        Dock dock = await testDb.Driver.Docks.CreateAsync(new Dock
+                        {
+                            VesselId = vessel.Id,
+                            CaptainId = captain.Id,
+                            BranchName = "armada/cpt/fail-race",
+                            Active = true
+                        }).ConfigureAwait(false);
+                        Mission mission = await testDb.Driver.Missions.CreateAsync(new Mission("Running stage", "d")
+                        {
+                            Persona = "Worker",
+                            VesselId = vessel.Id,
+                            VoyageId = voyage.Id,
+                            CaptainId = captain.Id,
+                            DockId = dock.Id,
+                            BranchName = "armada/cpt/fail-race",
+                            Status = MissionStatusEnum.InProgress,
+                            StartedUtc = DateTime.UtcNow.AddHours(-2)
+                        }).ConfigureAwait(false);
+                        captain.CurrentMissionId = mission.Id;
+                        captain.CurrentDockId = dock.Id;
+                        await testDb.Driver.Captains.UpdateAsync(captain).ConfigureAwait(false);
+
+                        Mission dependent = await testDb.Driver.Missions.CreateAsync(new Mission("Judge stage", "d")
+                        {
+                            Persona = "Judge",
+                            VesselId = vessel.Id,
+                            VoyageId = voyage.Id,
+                            DependsOnMissionId = mission.Id,
+                            Status = MissionStatusEnum.Pending
+                        }).ConfigureAwait(false);
+
+                        captains.OnStopAgent = async _ =>
+                        {
+                            Mission raced = (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!;
+                            raced.Status = MissionStatusEnum.WorkProduced;
+                            await testDb.Driver.Missions.UpdateAsync(raced).ConfigureAwait(false);
+                        };
+
+                        Mission staleCopy = (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!;
+                        bool failed = await admiral.FailForStageTimeAsync(staleCopy, captain, "used 2 h of 10 min", CancellationToken.None).ConfigureAwait(false);
+                        AssertFalse(failed, "concurrent transition to WorkProduced refuses stage-time failure");
+
+                        Mission stored = (await testDb.Driver.Missions.ReadAsync(mission.Id).ConfigureAwait(false))!;
+                        AssertEqual(MissionStatusEnum.WorkProduced, stored.Status);
+                        AssertEqual(MissionStatusEnum.Pending, (await testDb.Driver.Missions.ReadAsync(dependent.Id).ConfigureAwait(false))!.Status, "dependents are not cancelled");
+                        AssertTrue((await testDb.Driver.Docks.ReadAsync(dock.Id).ConfigureAwait(false))!.Active, "dock is not reclaimed");
+                        AssertEqual(CaptainStateEnum.Working, (await testDb.Driver.Captains.ReadAsync(captain.Id).ConfigureAwait(false))!.State, "captain is not released");
+                        List<ArmadaEvent> events = await testDb.Driver.Events.EnumerateByMissionAsync(mission.Id, 20).ConfigureAwait(false);
+                        AssertEqual(0, events.Count(e => e.EventType == "mission.failed" || e.EventType == StageTimeBudget.OverBudgetEventType));
+                        ProductionFactPage<MissionAttemptFact> facts = await testDb.Driver.MissionAttemptFacts.EnumerateAsync(
+                            new ProductionFactQuery()).ConfigureAwait(false);
+                        AssertEqual(0, facts.Items.Count(f => f.MissionId == mission.Id));
+                    }
+                    finally
+                    {
+                        StageTimeObservations.Reset();
+                        CleanupSettingsDirs(settings);
+                    }
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("RerouteForStageTime_SkipsSideEffectsWhenStatusMovedConcurrently", async () =>
+            {
+                StageTimeObservations.Reset();
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    ArmadaSettings settings = CreateTestSettings();
+                    try
+                    {
+                        AdmiralService admiral = CreateAdmiral(testDb, settings, out ICaptainService captains, out _);
+                        admiral.StageRunStoreOverride = new StageRunStore(() => new SqliteConnection(testDb.ConnectionString), DatabaseTypeEnum.Sqlite);
+                        Vessel vessel = await testDb.Driver.Vessels.CreateAsync(new Vessel("stage-reroute-race", "https://github.com/example/repo.git")).ConfigureAwait(false);
+                        Voyage voyage = await testDb.Driver.Voyages.CreateAsync(new Voyage("Reroute Race Voyage") { Status = VoyageStatusEnum.InProgress }).ConfigureAwait(false);
+
+                        // 1. Pre-check catches transition before stopping any process.
+                        Captain c1 = await testDb.Driver.Captains.CreateAsync(new Captain("cpt_reroute_pre")
+                        {
+                            State = CaptainStateEnum.Working,
+                            ProcessId = 9001
+                        }).ConfigureAwait(false);
+                        Dock d1 = await testDb.Driver.Docks.CreateAsync(new Dock
+                        {
+                            VesselId = vessel.Id,
+                            CaptainId = c1.Id,
+                            BranchName = "armada/cpt/r1",
+                            Active = true
+                        }).ConfigureAwait(false);
+                        Mission m1 = await testDb.Driver.Missions.CreateAsync(new Mission("Pre-check race", "d")
+                        {
+                            VesselId = vessel.Id,
+                            VoyageId = voyage.Id,
+                            CaptainId = c1.Id,
+                            DockId = d1.Id,
+                            BranchName = "armada/cpt/r1",
+                            Status = MissionStatusEnum.InProgress
+                        }).ConfigureAwait(false);
+                        c1.CurrentMissionId = m1.Id;
+                        c1.CurrentDockId = d1.Id;
+                        await testDb.Driver.Captains.UpdateAsync(c1).ConfigureAwait(false);
+
+                        int stopCalls = 0;
+                        captains.OnStopAgent = _ =>
+                        {
+                            stopCalls++;
+                            return Task.CompletedTask;
+                        };
+
+                        Mission stale1 = (await testDb.Driver.Missions.ReadAsync(m1.Id).ConfigureAwait(false))!;
+                        Mission moved1 = (await testDb.Driver.Missions.ReadAsync(m1.Id).ConfigureAwait(false))!;
+                        moved1.Status = MissionStatusEnum.WorkProduced;
+                        await testDb.Driver.Missions.UpdateAsync(moved1).ConfigureAwait(false);
+
+                        bool reroutedPre = await admiral.RerouteForStageTimeAsync(stale1, c1, "over", null, CancellationToken.None).ConfigureAwait(false);
+                        AssertFalse(reroutedPre);
+                        AssertEqual(0, stopCalls, "pre-check returns before stopping the process");
+
+                        // 2. Mid-stop race: DB moves to WorkProduced while stopping the process -> TryWriteAsync refuses.
+                        Captain c2 = await testDb.Driver.Captains.CreateAsync(new Captain("cpt_reroute_mid")
+                        {
+                            State = CaptainStateEnum.Working,
+                            ProcessId = 9002
+                        }).ConfigureAwait(false);
+                        Dock d2 = await testDb.Driver.Docks.CreateAsync(new Dock
+                        {
+                            VesselId = vessel.Id,
+                            CaptainId = c2.Id,
+                            BranchName = "armada/cpt/r2",
+                            Active = true
+                        }).ConfigureAwait(false);
+                        Mission m2 = await testDb.Driver.Missions.CreateAsync(new Mission("Mid-stop race", "d")
+                        {
+                            VesselId = vessel.Id,
+                            VoyageId = voyage.Id,
+                            CaptainId = c2.Id,
+                            DockId = d2.Id,
+                            BranchName = "armada/cpt/r2",
+                            Status = MissionStatusEnum.InProgress
+                        }).ConfigureAwait(false);
+                        c2.CurrentMissionId = m2.Id;
+                        c2.CurrentDockId = d2.Id;
+                        await testDb.Driver.Captains.UpdateAsync(c2).ConfigureAwait(false);
+                        await admiral.StageRunStoreOverride.AddAsync(m2.Id, 12345).ConfigureAwait(false);
+
+                        captains.OnStopAgent = async _ =>
+                        {
+                            Mission raced = (await testDb.Driver.Missions.ReadAsync(m2.Id).ConfigureAwait(false))!;
+                            raced.Status = MissionStatusEnum.WorkProduced;
+                            await testDb.Driver.Missions.UpdateAsync(raced).ConfigureAwait(false);
+                        };
+
+                        Mission stale2 = (await testDb.Driver.Missions.ReadAsync(m2.Id).ConfigureAwait(false))!;
+                        bool reroutedMid = await admiral.RerouteForStageTimeAsync(stale2, c2, "over", "mid", CancellationToken.None).ConfigureAwait(false);
+                        AssertFalse(reroutedMid, "mid-stop transition refuses reroute on TryWriteAsync");
+
+                        Mission stored2 = (await testDb.Driver.Missions.ReadAsync(m2.Id).ConfigureAwait(false))!;
+                        AssertEqual(MissionStatusEnum.WorkProduced, stored2.Status);
+                        AssertEqual(12345L, stored2.StageRunMs, "stage run time is preserved when reroute is refused");
+                        AssertEqual(c2.Id, (await testDb.Driver.Docks.ReadAsync(d2.Id).ConfigureAwait(false))!.CaptainId, "dock captain binding is untouched");
+                        AssertEqual(CaptainStateEnum.Working, (await testDb.Driver.Captains.ReadAsync(c2.Id).ConfigureAwait(false))!.State, "captain is not released");
+                        List<ArmadaEvent> events2 = await testDb.Driver.Events.EnumerateByMissionAsync(m2.Id, 20).ConfigureAwait(false);
+                        AssertEqual(0, events2.Count(e => e.EventType == StageTimeBudget.ReroutedEventType
+                            || e.EventType == StageTimeBudget.EscalatedEventType
+                            || e.EventType == StageTimeBudget.OverBudgetEventType));
+                    }
+                    finally
+                    {
+                        StageTimeObservations.Reset();
+                        CleanupSettingsDirs(settings);
+                    }
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("CheckStageTime_SilentCaptainUnderWarnOnlyStillTransitionsToOverBudget", async () =>
+            {
+                StageTimeObservations.Reset();
+                using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                {
+                    ArmadaSettings settings = CreateTestSettings();
+                    settings.StageTime = new StageTimeSettings
+                    {
+                        FirstResponseTimeoutMs = 1000,
+                        StageBudgetMinutes = 1,
+                        OverrunAction = OverrunActionEnum.WarnOnly
+                    };
+                    try
+                    {
+                        AdmiralService admiral = CreateAdmiral(testDb, settings, out _, out _);
+                        StageRunStore runStore = new StageRunStore(() => new SqliteConnection(testDb.ConnectionString), DatabaseTypeEnum.Sqlite);
+                        admiral.StageRunStoreOverride = runStore;
+                        Vessel vessel = await testDb.Driver.Vessels.CreateAsync(new Vessel("silent-warnonly", "https://github.com/example/repo.git")).ConfigureAwait(false);
+                        Voyage voyage = await testDb.Driver.Voyages.CreateAsync(new Voyage("Silent WarnOnly Voyage") { Status = VoyageStatusEnum.InProgress }).ConfigureAwait(false);
+                        Captain captain = await testDb.Driver.Captains.CreateAsync(new Captain("cpt_silent_warn")
+                        {
+                            State = CaptainStateEnum.Working,
+                            LastHeartbeatUtc = null
+                        }).ConfigureAwait(false);
+                        DateTime sameRunStart = DateTime.UtcNow.AddSeconds(-10);
+                        Mission mission = await testDb.Driver.Missions.CreateAsync(new Mission("Silent mission", "d")
+                        {
+                            Persona = "Worker",
+                            VesselId = vessel.Id,
+                            VoyageId = voyage.Id,
+                            CaptainId = captain.Id,
+                            Status = MissionStatusEnum.InProgress,
+                            StartedUtc = sameRunStart,
+                            ProcessStartedUtc = sameRunStart
+                        }).ConfigureAwait(false);
+                        captain.CurrentMissionId = mission.Id;
+                        await testDb.Driver.Captains.UpdateAsync(captain).ConfigureAwait(false);
+
+                        await admiral.CheckStageTimeBudgetsAsync().ConfigureAwait(false);
+                        AssertNull(StageTimeObservations.GetOverBudget(mission.Id), "first pass hits only FirstResponseTimeout while under budget");
+
+                        // Keep runStart unchanged so the second sweep sees the same silent run after prior stage run time pushes it over budget.
+                        await runStore.AddAsync(mission.Id, 5 * 60000L).ConfigureAwait(false);
+
+                        await admiral.CheckStageTimeBudgetsAsync().ConfigureAwait(false);
+                        StageOverBudgetEntry? entry = StageTimeObservations.GetOverBudget(mission.Id);
+                        AssertNotNull(entry, "a silent captain that stays past its stage budget under WarnOnly still surfaces OverBudget");
+                        AssertEqual(captain.Id, entry!.CaptainId);
+
+                        List<ArmadaEvent> events = await testDb.Driver.Events.EnumerateByMissionAsync(mission.Id, 20).ConfigureAwait(false);
+                        AssertEqual(2, events.Count(e => e.EventType == StageTimeBudget.OverBudgetEventType));
+                    }
+                    finally
+                    {
+                        StageTimeObservations.Reset();
+                        CleanupSettingsDirs(settings);
+                    }
+                }
+            }).ConfigureAwait(false);
+
+            await RunTest("CountReroutesSinceLatestRestart_IgnoresPreRestartReroutes", () =>
+            {
+                List<ArmadaEvent> events = new List<ArmadaEvent>
+                {
+                    new ArmadaEvent(StageTimeBudget.ReroutedEventType, "pre-1") { CreatedUtc = _Now },
+                    new ArmadaEvent(StageTimeBudget.ReroutedEventType, "pre-2") { CreatedUtc = _Now.AddMinutes(1) },
+                    new ArmadaEvent("mission.restarted", "manual restart") { CreatedUtc = _Now.AddMinutes(2) },
+                    new ArmadaEvent(StageTimeBudget.ReroutedEventType, "post-1") { CreatedUtc = _Now.AddMinutes(3) }
+                };
+                AssertEqual(1, StageTimeBudgetService.CountReroutesSinceLatestRestart(events));
+
+                events.RemoveAt(3);
+                AssertEqual(0, StageTimeBudgetService.CountReroutesSinceLatestRestart(events));
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
+
+            await RunTest("ApplyHotReloadableFrom_CopiesWave3B2StageTimeSpeedAndSliceCapsInPlace", () =>
+            {
+                ArmadaSettings live = new ArmadaSettings();
+                StageTimeSettings capturedStageTime = live.StageTime;
+                StageSpeedSettings capturedStageSpeed = live.StageSpeed;
+
+                ArmadaSettings edited = new ArmadaSettings
+                {
+                    StageTime = new StageTimeSettings
+                    {
+                        FirstResponseTimeoutMs = 45000,
+                        StageBudgetMinutes = 25,
+                        OverrunAction = OverrunActionEnum.Fail,
+                        MaxReroutesPerStage = 3,
+                        FirstResponseObservationWindow = 120
+                    },
+                    StageSpeed = new StageSpeedSettings
+                    {
+                        Strategy = StageSpeedStrategyEnum.Fastest,
+                        ObservationWindow = 80,
+                        MinimumSamples = 5
+                    },
+                    ArchitectSliceCapSmall = 2,
+                    ArchitectSliceCapMedium = 5,
+                    ArchitectSliceCapLarge = 9
+                };
+
+                live.ApplyHotReloadableFrom(edited);
+                AssertTrue(Object.ReferenceEquals(capturedStageTime, live.StageTime), "StageTime reference stays intact for live readers");
+                AssertTrue(Object.ReferenceEquals(capturedStageSpeed, live.StageSpeed), "StageSpeed reference stays intact for live readers");
+                AssertEqual(45000, live.StageTime.FirstResponseTimeoutMs!.Value);
+                AssertEqual(25, live.StageTime.StageBudgetMinutes!.Value);
+                AssertEqual(OverrunActionEnum.Fail, live.StageTime.OverrunAction);
+                AssertEqual(3, live.StageTime.MaxReroutesPerStage);
+                AssertEqual(120, live.StageTime.FirstResponseObservationWindow);
+                AssertEqual(StageSpeedStrategyEnum.Fastest, live.StageSpeed.Strategy);
+                AssertEqual(80, live.StageSpeed.ObservationWindow);
+                AssertEqual(5, live.StageSpeed.MinimumSamples);
+                AssertEqual(2, live.ArchitectSliceCapSmall);
+                AssertEqual(5, live.ArchitectSliceCapMedium);
+                AssertEqual(9, live.ArchitectSliceCapLarge);
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
         }
 
         #endregion
@@ -226,6 +589,41 @@ namespace Armada.Test.Unit.Suites.Services
         private static VoyageBlocker Explain(Voyage voyage, List<Mission> missions)
         {
             return VoyageBlockerService.Explain(voyage, missions, new List<CheckRun>(), null, new List<DispatchHoldSnapshot>(), false, _Now).Blockers.Single();
+        }
+
+        private static ArmadaSettings CreateTestSettings()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "armada_stagetime_test_" + Guid.NewGuid().ToString("N"));
+            return new ArmadaSettings
+            {
+                DataDirectory = root,
+                LogDirectory = Path.Combine(root, "logs"),
+                DocksDirectory = Path.Combine(root, "docks"),
+                ReposDirectory = Path.Combine(root, "repos"),
+                MinIdleCaptains = 0
+            };
+        }
+
+        private static AdmiralService CreateAdmiral(TestDatabase testDb, ArmadaSettings settings, out ICaptainService captains, out IMissionService missions)
+        {
+            LoggingModule logging = new LoggingModule();
+            logging.Settings.EnableConsole = false;
+            StubGitService git = new StubGitService();
+            IDockService docks = new DockService(logging, testDb.Driver, settings, git);
+            captains = new CaptainService(logging, testDb.Driver, settings, git, docks);
+            missions = new MissionService(logging, testDb.Driver, settings, docks, captains, git: git, resourcePressureAdmission: TestResourcePressure.Unconstrained(settings));
+            IVoyageService voyages = new VoyageService(logging, testDb.Driver);
+            return new AdmiralService(logging, testDb.Driver, settings, captains, missions, voyages, docks, git: git);
+        }
+
+        private static void CleanupSettingsDirs(ArmadaSettings settings)
+        {
+            foreach (string path in new[] { settings.DataDirectory, settings.DocksDirectory, settings.ReposDirectory })
+            {
+                try { if (Directory.Exists(path)) Directory.Delete(path, true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
 
         #endregion

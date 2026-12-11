@@ -1526,6 +1526,14 @@ namespace Armada.Core.Settings
             PromptVariantCompactMaxContextTokens = source.PromptVariantCompactMaxContextTokens;
             PromptVariantLeanMaxContextTokens = source.PromptVariantLeanMaxContextTokens;
             OutputRepairNormalizerCaptainId = source.OutputRepairNormalizerCaptainId;
+
+            // StageTimeBudgetService and StageSpeedService hold these nested sections directly on
+            // the live settings instance, so copy them in place along with the Architect slice caps.
+            StageTime.CopyFrom(source.StageTime);
+            StageSpeed.CopyFrom(source.StageSpeed);
+            ArchitectSliceCapSmall = source.ArchitectSliceCapSmall;
+            ArchitectSliceCapMedium = source.ArchitectSliceCapMedium;
+            ArchitectSliceCapLarge = source.ArchitectSliceCapLarge;
         }
 
         /// <summary>

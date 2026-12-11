@@ -2,18 +2,24 @@ namespace Armada.Test.Unit.Suites.Services
 {
     using System;
     using System.Collections.Generic;
+    using System.Diagnostics;
+    using System.IO;
     using System.Linq;
+    using System.Security.Cryptography;
+    using System.Text;
     using System.Text.Json;
     using System.Threading.Tasks;
+    using SyslogLogging;
     using Armada.Core.Enums;
     using Armada.Core.Models;
     using Armada.Core.Recovery;
     using Armada.Core.Services;
+    using Armada.Core.Services.Interfaces;
     using Armada.Core.Settings;
     using Armada.Test.Common;
     using Armada.Test.Unit.TestHelpers;
-    using SyslogLogging;
     using StubGitService = global::Test.Shared.Infrastructure.StubGitService;
+    using TestResourcePressure = global::Test.Shared.Infrastructure.TestResourcePressure;
 
     /// <summary>
     /// The bounded landing-conflict rework round for parallel slices: who qualifies, the one-round marker, and the
@@ -76,9 +82,30 @@ namespace Armada.Test.Unit.Suites.Services
                     logging.Settings.EnableConsole = false;
                     MergeQueueService service = new MergeQueueService(logging, testDb.Driver, new ArmadaSettings(), new StubGitService(), new MergeFailureClassifier());
 
+                    Vessel origVessel = await testDb.Driver.Vessels.CreateAsync(new Vessel("slice-a-vessel", "https://github.com/example/repo.git")).ConfigureAwait(false);
+                    Captain origCaptain = await testDb.Driver.Captains.CreateAsync(new Captain("cpt_orig")
+                    {
+                        State = CaptainStateEnum.Idle
+                    }).ConfigureAwait(false);
+                    Dock origDock = await testDb.Driver.Docks.CreateAsync(new Dock
+                    {
+                        VesselId = origVessel.Id,
+                        CaptainId = origCaptain.Id,
+                        BranchName = "armada/slice-a",
+                        Active = false
+                    }).ConfigureAwait(false);
+
                     Mission slice = Slice();
+                    slice.VesselId = origVessel.Id;
                     slice.Description = "Implement slice A.";
                     slice.BranchName = "armada/slice-a";
+                    slice.CaptainId = origCaptain.Id;
+                    slice.DockId = origDock.Id;
+                    slice.ProcessId = 43210;
+                    slice.StartedUtc = DateTime.UtcNow.AddMinutes(-5);
+                    slice.ProcessStartedUtc = DateTime.UtcNow.AddMinutes(-5);
+                    slice.AgentOutput = "stale output";
+                    slice.AssignmentState = MissionAssignmentStateEnum.Assigned;
                     slice = await testDb.Driver.Missions.CreateAsync(slice).ConfigureAwait(false);
                     MergeEntry entry = new MergeEntry
                     {
@@ -97,6 +124,13 @@ namespace Armada.Test.Unit.Suites.Services
 
                     Mission? requeued = await testDb.Driver.Missions.ReadAsync(slice.Id).ConfigureAwait(false);
                     AssertEqual(MissionStatusEnum.Pending, requeued!.Status);
+                    AssertEqual(MissionAssignmentStateEnum.Pending, requeued.AssignmentState);
+                    AssertNull(requeued.CaptainId, "rework clears the previous captain");
+                    AssertNull(requeued.DockId, "rework clears the previous dock");
+                    AssertNull(requeued.ProcessId, "rework clears the previous process id");
+                    AssertNull(requeued.StartedUtc, "rework clears the previous start time");
+                    AssertNull(requeued.ProcessStartedUtc, "rework clears the previous process start time");
+                    AssertNull(requeued.AgentOutput, "rework clears the previous output");
                     AssertEqual("armada/slice-a", requeued.BranchName, "the rework continues the slice's own branch");
                     AssertContains(MergeQueueService.LandingConflictReworkHeading, requeued.Description!);
                     AssertContains("src/shared/Registry.cs", requeued.Description!);
@@ -130,6 +164,201 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertEqual(MergeStatusEnum.Failed, stillFailed!.Status);
                 }
             }).ConfigureAwait(false);
+
+            await RunTest("TryAssign_ConflictReworkedFanOutAndRootSlices_PreserveSavedBranchAndCommits", async () =>
+            {
+                string rootDir = Path.Combine(Path.GetTempPath(), "armada_rework_assign_" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    Directory.CreateDirectory(rootDir);
+                    string sourceDir = Path.Combine(rootDir, "source");
+                    string remoteDir = Path.Combine(rootDir, "remote.git");
+                    string bareDir = Path.Combine(rootDir, "bare.git");
+
+                    await RunGitAsync(rootDir, "init", "-b", "main", sourceDir).ConfigureAwait(false);
+                    await RunGitAsync(sourceDir, "config", "user.name", "Armada Tests").ConfigureAwait(false);
+                    await RunGitAsync(sourceDir, "config", "user.email", "armada-tests@example.com").ConfigureAwait(false);
+                    await File.WriteAllTextAsync(Path.Combine(sourceDir, "README.md"), "# base\n").ConfigureAwait(false);
+                    await RunGitAsync(sourceDir, "add", "README.md").ConfigureAwait(false);
+                    await RunGitAsync(sourceDir, "commit", "-m", "Base commit").ConfigureAwait(false);
+                    string baseSha = (await RunGitAsync(sourceDir, "rev-parse", "HEAD").ConfigureAwait(false)).Trim();
+
+                    const string fanOutBranch = "armada/cpt-orig/slice-fanout";
+                    await RunGitAsync(sourceDir, "checkout", "-b", fanOutBranch).ConfigureAwait(false);
+                    await File.WriteAllTextAsync(Path.Combine(sourceDir, "fanout.txt"), "fanout work\n").ConfigureAwait(false);
+                    await RunGitAsync(sourceDir, "add", "fanout.txt").ConfigureAwait(false);
+                    await RunGitAsync(sourceDir, "commit", "-m", "Fan-out slice commit").ConfigureAwait(false);
+                    string fanOutSha = (await RunGitAsync(sourceDir, "rev-parse", "HEAD").ConfigureAwait(false)).Trim();
+
+                    const string rootBranch = "armada/cpt-orig/slice-root";
+                    await RunGitAsync(sourceDir, "checkout", "-b", rootBranch, "main").ConfigureAwait(false);
+                    await File.WriteAllTextAsync(Path.Combine(sourceDir, "root.txt"), "root work\n").ConfigureAwait(false);
+                    await RunGitAsync(sourceDir, "add", "root.txt").ConfigureAwait(false);
+                    await RunGitAsync(sourceDir, "commit", "-m", "Root slice commit").ConfigureAwait(false);
+                    string rootSha = (await RunGitAsync(sourceDir, "rev-parse", "HEAD").ConfigureAwait(false)).Trim();
+
+                    await RunGitAsync(sourceDir, "checkout", "main").ConfigureAwait(false);
+                    await RunGitAsync(rootDir, "clone", "--bare", sourceDir, remoteDir).ConfigureAwait(false);
+                    await RunGitAsync(sourceDir, "remote", "add", "origin", remoteDir).ConfigureAwait(false);
+                    await RunGitAsync(sourceDir, "push", "origin", "main", fanOutBranch, rootBranch).ConfigureAwait(false);
+                    await RunGitAsync(rootDir, "clone", "--bare", remoteDir, bareDir).ConfigureAwait(false);
+                    await RunGitAsync(bareDir, "config", "user.name", "Armada Tests").ConfigureAwait(false);
+                    await RunGitAsync(bareDir, "config", "user.email", "armada-tests@example.com").ConfigureAwait(false);
+
+                    using (TestDatabase testDb = await TestDatabaseHelper.CreateDatabaseAsync().ConfigureAwait(false))
+                    {
+                        LoggingModule logging = new LoggingModule();
+                        logging.Settings.EnableConsole = false;
+                        ArmadaSettings settings = new ArmadaSettings
+                        {
+                            DataDirectory = rootDir,
+                            LogDirectory = Path.Combine(rootDir, "logs"),
+                            DocksDirectory = Path.Combine(rootDir, "docks"),
+                            ReposDirectory = Path.Combine(rootDir, "repos"),
+                            MinIdleCaptains = 0,
+                            MaxConcurrentCaptainWorkloads = 0
+                        };
+                        GitService git = new GitService(logging);
+                        IDockService docks = new DockService(logging, testDb.Driver, settings, git);
+                        ICaptainService captains = new CaptainService(logging, testDb.Driver, settings, git, docks);
+                        captains.OnLaunchAgent = (_, _, _) => Task.FromResult(4242);
+                        MissionService missionService = new MissionService(logging, testDb.Driver, settings, docks, captains, git: git,
+                            resourcePressureAdmission: TestResourcePressure.Unconstrained(settings));
+                        MergeQueueService mergeQueue = new MergeQueueService(logging, testDb.Driver, settings, git, new MergeFailureClassifier());
+
+                        Vessel vessel = new Vessel("rework-vessel", remoteDir)
+                        {
+                            LocalPath = bareDir,
+                            DefaultBranch = "main",
+                            AllowConcurrentMissions = true
+                        };
+                        vessel = await testDb.Driver.Vessels.CreateAsync(vessel).ConfigureAwait(false);
+
+                        Voyage voyage = await testDb.Driver.Voyages.CreateAsync(new Voyage("Rework Voyage")
+                        {
+                            Status = VoyageStatusEnum.InProgress
+                        }).ConfigureAwait(false);
+
+                        string emptyPlanDigest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("[]"))).ToLowerInvariant();
+                        Mission architect = await testDb.Driver.Missions.CreateAsync(new Mission("Architect", "Plan\n\n<!-- armada:fanout-complete -->\n<!-- armada:fanout-plan:" + emptyPlanDigest + " -->")
+                        {
+                            Persona = "Architect",
+                            Status = MissionStatusEnum.Complete,
+                            VesselId = vessel.Id,
+                            VoyageId = voyage.Id,
+                            BranchName = "armada/cpt-arch/arch"
+                        }).ConfigureAwait(false);
+
+                        Captain origCaptain = await testDb.Driver.Captains.CreateAsync(new Captain("cpt_orig")
+                        {
+                            Id = "cpt_orig",
+                            State = CaptainStateEnum.Benched,
+                            AllowedPersonas = "[\"Worker\"]"
+                        }).ConfigureAwait(false);
+
+                        Mission fanOutSlice = await testDb.Driver.Missions.CreateAsync(new Mission("Fan-out slice", "<!-- ARMADA:ARCHITECT-HANDOFF -->\nImplement fan-out slice")
+                        {
+                            Persona = "Worker",
+                            DependsOnMissionId = architect.Id,
+                            StartFromRef = baseSha,
+                            BranchName = fanOutBranch,
+                            CommitHash = fanOutSha,
+                            CaptainId = origCaptain.Id,
+                            VesselId = vessel.Id,
+                            VoyageId = voyage.Id,
+                            OwnedPaths = new List<string> { "src/a/**" },
+                            Status = MissionStatusEnum.WorkProduced
+                        }).ConfigureAwait(false);
+
+                        MergeEntry fanOutEntry = await testDb.Driver.MergeEntries.CreateAsync(new MergeEntry
+                        {
+                            MissionId = fanOutSlice.Id,
+                            VesselId = vessel.Id,
+                            BranchName = fanOutBranch,
+                            TargetBranch = "main",
+                            Status = MergeStatusEnum.Failed,
+                            CreatedUtc = DateTime.UtcNow,
+                            LastUpdateUtc = DateTime.UtcNow
+                        }).ConfigureAwait(false);
+
+                        AssertTrue(await mergeQueue.TryLandingConflictReworkAsync(fanOutEntry, true, new List<string> { "src/shared.cs" }, default).ConfigureAwait(false));
+
+                        Captain replacementA = await testDb.Driver.Captains.CreateAsync(new Captain("cpt_rework_a")
+                        {
+                            Id = "cpt_rework_a",
+                            State = CaptainStateEnum.Idle,
+                            AllowedPersonas = "[\"Worker\"]"
+                        }).ConfigureAwait(false);
+
+                        Mission refreshedFanOut = (await testDb.Driver.Missions.ReadAsync(fanOutSlice.Id).ConfigureAwait(false))!;
+                        AssertTrue(await missionService.TryAssignAsync(refreshedFanOut, vessel).ConfigureAwait(false),
+                            "conflict-reworked Architect fan-out slice assigns cleanly to a replacement captain");
+
+                        Mission reassignedFanOut = (await testDb.Driver.Missions.ReadAsync(fanOutSlice.Id).ConfigureAwait(false))!;
+                        AssertEqual(fanOutBranch, reassignedFanOut.BranchName, "replacement captain keeps the slice's original branch");
+                        AssertEqual(replacementA.Id, reassignedFanOut.CaptainId);
+                        Dock fanOutDock = (await testDb.Driver.Docks.ReadAsync(reassignedFanOut.DockId!).ConfigureAwait(false))!;
+                        string? fanOutWorktreeHead = await git.GetHeadCommitHashAsync(fanOutDock.WorktreePath!).ConfigureAwait(false);
+                        AssertEqual(fanOutSha, fanOutWorktreeHead, "dock attaches to the slice's committed branch tip rather than cutting from StartFromRef");
+
+                        // Now exercise a standalone/root v4 slice whose original dock was already reclaimed (no active dock).
+                        reassignedFanOut.Status = MissionStatusEnum.Complete;
+                        await testDb.Driver.Missions.UpdateAsync(reassignedFanOut).ConfigureAwait(false);
+                        await docks.ReclaimAsync(fanOutDock.Id).ConfigureAwait(false);
+
+                        Mission rootSlice = await testDb.Driver.Missions.CreateAsync(new Mission("Root slice", "Implement root slice")
+                        {
+                            Persona = "Worker",
+                            DependsOnMissionId = null,
+                            BranchName = rootBranch,
+                            CommitHash = rootSha,
+                            CaptainId = origCaptain.Id,
+                            VesselId = vessel.Id,
+                            VoyageId = voyage.Id,
+                            OwnedPaths = new List<string> { "src/b/**" },
+                            Status = MissionStatusEnum.WorkProduced
+                        }).ConfigureAwait(false);
+
+                        MergeEntry rootEntry = await testDb.Driver.MergeEntries.CreateAsync(new MergeEntry
+                        {
+                            MissionId = rootSlice.Id,
+                            VesselId = vessel.Id,
+                            BranchName = rootBranch,
+                            TargetBranch = "main",
+                            Status = MergeStatusEnum.Failed,
+                            CreatedUtc = DateTime.UtcNow,
+                            LastUpdateUtc = DateTime.UtcNow
+                        }).ConfigureAwait(false);
+
+                        AssertTrue(await mergeQueue.TryLandingConflictReworkAsync(rootEntry, true, new List<string> { "src/shared.cs" }, default).ConfigureAwait(false));
+
+                        Captain replacementB = await testDb.Driver.Captains.CreateAsync(new Captain("cpt_rework_b")
+                        {
+                            Id = "cpt_rework_b",
+                            State = CaptainStateEnum.Idle,
+                            AllowedPersonas = "[\"Worker\"]"
+                        }).ConfigureAwait(false);
+
+                        Mission refreshedRoot = (await testDb.Driver.Missions.ReadAsync(rootSlice.Id).ConfigureAwait(false))!;
+                        AssertTrue(await missionService.TryAssignAsync(refreshedRoot, vessel).ConfigureAwait(false),
+                            "conflict-reworked root slice assigns cleanly even without an active retained dock");
+
+                        Mission reassignedRoot = (await testDb.Driver.Missions.ReadAsync(rootSlice.Id).ConfigureAwait(false))!;
+                        AssertEqual(rootBranch, reassignedRoot.BranchName, "root rework keeps its committed branch");
+                        AssertEqual(replacementB.Id, reassignedRoot.CaptainId);
+                        AssertNull(reassignedRoot.AssignmentHoldReason, "root rework must not hold with RootContinuationDockMissing");
+                        Dock rootDock = (await testDb.Driver.Docks.ReadAsync(reassignedRoot.DockId!).ConfigureAwait(false))!;
+                        string? rootWorktreeHead = await git.GetHeadCommitHashAsync(rootDock.WorktreePath!).ConfigureAwait(false);
+                        AssertEqual(rootSha, rootWorktreeHead, "root rework dock preserves prior slice commit");
+                    }
+                }
+                finally
+                {
+                    try { if (Directory.Exists(rootDir)) Directory.Delete(rootDir, true); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }).ConfigureAwait(false);
         }
 
         #endregion
@@ -143,6 +372,33 @@ namespace Armada.Test.Unit.Suites.Services
                 Status = MissionStatusEnum.WorkProduced,
                 OwnedPaths = new List<string> { "src/a/**" }
             };
+        }
+
+        private static async Task<string> RunGitAsync(string workingDirectory, params string[] args)
+        {
+            ProcessStartInfo startInfo = new ProcessStartInfo
+            {
+                FileName = "git",
+                WorkingDirectory = workingDirectory,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+
+            foreach (string arg in args)
+                startInfo.ArgumentList.Add(arg);
+
+            using (Process process = new Process { StartInfo = startInfo })
+            {
+                process.Start();
+                string stdout = await process.StandardOutput.ReadToEndAsync().ConfigureAwait(false);
+                string stderr = await process.StandardError.ReadToEndAsync().ConfigureAwait(false);
+                await process.WaitForExitAsync().ConfigureAwait(false);
+                if (process.ExitCode != 0)
+                    throw new InvalidOperationException("git failed (exit " + process.ExitCode + "): " + stderr.Trim());
+                return stdout;
+            }
         }
 
         #endregion

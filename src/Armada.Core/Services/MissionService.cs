@@ -574,6 +574,8 @@ namespace Armada.Core.Services
             Captain? reservedCaptain = null;
             FleetCapacityReservation? workloadReservation = null;
             IDisposable? architectGraphBoundary = null;
+            bool sliceReserved = false;
+            bool assignmentSucceeded = false;
             try
             {
                 Mission? latestMission = null;
@@ -982,7 +984,9 @@ namespace Armada.Core.Services
             }
 
             // A disjoint-slice plan slice starts only beside running slices whose paths it does not touch.
-            if (await HoldForSliceGateAsync(mission, token).ConfigureAwait(false)) return false;
+            SliceGateOutcome sliceGate = await EvaluateSliceGateAsync(mission, token).ConfigureAwait(false);
+            if (sliceGate == SliceGateOutcome.Held) return false;
+            sliceReserved = sliceGate == SliceGateOutcome.Reserved;
 
             // A runner-capacity hold is released only after its selected runner has been checked below.
             if (!IsHarborCapacityHold(mission) && !IsNoEligibleCaptainHold(mission)
@@ -1261,10 +1265,35 @@ namespace Armada.Core.Services
             // is cleared on that failure (a fresh branch is not preserved), so it never reaches here.
             HarborMissionRoute? checkoutRoute = HarborMissionRouting.ResolveConfigured(_Settings.Harbor, captain, mission);
             bool harborOwnedCheckout = checkoutRoute?.CheckoutMode == HarborCheckoutModeEnum.HarborOwned;
+            bool preserveConflictReworkBranch = false;
+            if (persistedHarborAttempt == null
+                && !preserveInheritedBranch
+                && !String.IsNullOrEmpty(mission.BranchName)
+                && MergeQueueService.ConflictReworkAlreadyUsed(mission, null))
+            {
+                string? reworkBranchHead = await ReadSavedMissionBranchAsync(mission, vessel, checkoutRoute, token).ConfigureAwait(false);
+                if (!String.IsNullOrEmpty(reworkBranchHead))
+                {
+                    preserveConflictReworkBranch = true;
+                    _Logging.Info(_Header + "mission " + mission.Id + " continues its conflict-rework branch " + mission.BranchName
+                        + " (head " + reworkBranchHead + ") under captain " + captain.Id);
+                }
+                else
+                {
+                    await HoldForAssignmentAsync(mission, MissionAssignmentHold.RootContinuationRefMissing, mission.BranchName,
+                        "This conflict-rework slice's branch " + mission.BranchName
+                        + " no longer resolves in the vessel repository; holding rather than cutting a fresh branch, which would discard its prior work.",
+                        token).ConfigureAwait(false);
+                    await ReleaseClaimIfHeldAsync(captain.Id, mission.Id).ConfigureAwait(false);
+                    return false;
+                }
+            }
+
             bool preserveReassignedRootBranch = false;
             // A barrier's dependency names its planner. Its own saved integration branch
             // uses the root continuation proof instead of inheriting that planner's branch.
             if (persistedHarborAttempt == null
+                && !preserveConflictReworkBranch
                 && (String.IsNullOrEmpty(mission.DependsOnMissionId) || integrationTargetSha != null)
                 && !String.IsNullOrEmpty(mission.BranchName))
             {
@@ -1311,8 +1340,8 @@ namespace Armada.Core.Services
             // attach the new worktree to an existing branch head rather than cutting from the default
             // branch. Branch-retention on a later failure/revert keys on this same combined flag.
             bool preserveHarborAttemptBranch = persistedHarborAttempt != null;
-            bool preserveSavedBranch = preserveInheritedBranch || preserveReassignedRootBranch || preserveHarborAttemptBranch
-                || mission.GeneratedArtifactReview != null;
+            bool preserveSavedBranch = preserveInheritedBranch || preserveReassignedRootBranch || preserveConflictReworkBranch
+                || preserveHarborAttemptBranch || mission.GeneratedArtifactReview != null;
             if (integrationTargetSha != null && !preserveSavedBranch) mission.StartFromRef = integrationTargetSha;
             string branchName = preserveHarborAttemptBranch
                 ? persistedHarborAttempt!.BranchName
@@ -1677,11 +1706,14 @@ namespace Armada.Core.Services
 
             _Logging.Info(_Header + "assigned mission " + mission.Id + " to captain " + captain.Id + " at " + dock.WorktreePath);
             await FollowMissionToCaptainAsync(mission, captain, previousCaptainId, reassignmentCause, token).ConfigureAwait(false);
+            assignmentSucceeded = true;
             return true;
             }
             finally
             {
                 architectGraphBoundary?.Dispose();
+                if (sliceReserved && !assignmentSucceeded)
+                    ReleaseSliceReservation(mission.Id);
                 if (workloadReservation != null)
                     await workloadReservation.DisposeAsync().ConfigureAwait(false);
                 if (reservedCaptain != null)
@@ -1726,6 +1758,7 @@ namespace Armada.Core.Services
                 {
                     _HandlingCompletionOf.Value = missionId;
                     await HandleCompletionCoreAsync(captain, missionId, token).ConfigureAwait(false);
+                    ReleaseSliceReservation(missionId);
                     handledSuccessfully = true;
                 }
                 finally

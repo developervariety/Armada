@@ -57,6 +57,24 @@ namespace Armada.Core.Settings
 
         #endregion
 
+        #region Public-Methods
+
+        /// <summary>
+        /// Copy runtime-tunable settings in place so live holders observe updated values on hot reload.
+        /// </summary>
+        /// <param name="source">Source settings, or null to restore defaults.</param>
+        public void CopyFrom(StageTimeSettings? source)
+        {
+            StageTimeSettings resolved = source ?? new StageTimeSettings();
+            FirstResponseTimeoutMs = resolved.FirstResponseTimeoutMs;
+            StageBudgetMinutes = resolved.StageBudgetMinutes;
+            OverrunAction = resolved.OverrunAction;
+            MaxReroutesPerStage = resolved.MaxReroutesPerStage;
+            FirstResponseObservationWindow = resolved.FirstResponseObservationWindow;
+        }
+
+        #endregion
+
         #region Private-Members
 
         private int? _FirstResponseTimeoutMs = null;

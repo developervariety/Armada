@@ -1038,7 +1038,7 @@ namespace Armada.Server.Routes
                     restart = String.IsNullOrWhiteSpace(administrativePermitId)
                         ? await _operations.RestartMissionAsync(mission, title, description, restartOptions).ConfigureAwait(false)
                         : await _operations.ConsumeAdministrativeRestartAsync(ctx, _admiral,
-                            new GitService(_logging, database: _database), mission, administrativePermitId, title, description).ConfigureAwait(false);
+                            new GitService(_logging, database: _database), mission, administrativePermitId, title, description, restartOptions).ConfigureAwait(false);
                 }
                 catch (FleetCapacityAdmissionException capacity)
                 {

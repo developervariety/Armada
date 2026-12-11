@@ -384,10 +384,15 @@ namespace Armada.Server
         private async Task<string?> ValidateRequestedCaptainAsync(Mission mission, string requestedCaptainId, CancellationToken token)
         {
             if (String.IsNullOrWhiteSpace(requestedCaptainId)) return null;
-            Captain? captain = await _Database.Captains.ReadAsync(requestedCaptainId.Trim(), token).ConfigureAwait(false);
-            if (captain == null || !OwnershipPolicy.SameTenant(captain.TenantId, mission.TenantId))
-                return "Requested captain " + requestedCaptainId.Trim() + " was not found in the mission's tenant.";
-            return null;
+            string captainId = requestedCaptainId.Trim();
+            Captain? captain = await _Database.Captains.ReadAsync(captainId, token).ConfigureAwait(false);
+            if (captain != null && !OwnershipPolicy.SameTenant(captain.TenantId, mission.TenantId))
+                captain = null;
+
+            CaptainEligibilityFinding? finding = RequestedCaptainAssignmentRule.EvaluateAssignment(
+                captain, mission.Persona, mission.TenantId, _Settings.ModelTier);
+            if (finding == null) return null;
+            return "Requested captain " + captainId + " is " + finding.Reason + ".";
         }
 
         private async Task RestoreRequestedCaptainAsync(string missionId, string? previousRequested, CancellationToken token)
@@ -434,22 +439,61 @@ namespace Armada.Server
         }
 
         /// <summary>Explicitly consume an issued source-bound administrative permit through the shared restart surfaces.</summary>
-        public async Task<MissionRestartResult> ConsumeAdministrativeRestartAsync(AuthContext caller, IAdmiralService admiral,
+        public Task<MissionRestartResult> ConsumeAdministrativeRestartAsync(AuthContext caller, IAdmiralService admiral,
             IGitService? git, Mission mission, string permitId, string? title, string? description, CancellationToken token = default)
         {
+            return ConsumeAdministrativeRestartAsync(caller, admiral, git, mission, permitId, title, description, null, token);
+        }
+
+        /// <summary>Explicitly consume an issued source-bound administrative permit through the shared restart surfaces with restart options.</summary>
+        public async Task<MissionRestartResult> ConsumeAdministrativeRestartAsync(AuthContext caller, IAdmiralService admiral,
+            IGitService? git, Mission mission, string permitId, string? title, string? description, MissionRestartOptions? options, CancellationToken token = default)
+        {
+            if (mission == null) throw new ArgumentNullException(nameof(mission));
             if (git == null) return MissionRestartResult.Refused(mission, "administrative_restart_unavailable", "A source verifier is required.");
+            if (options != null && options.RequestedCaptainId != null)
+            {
+                string? captainRefusal = await ValidateRequestedCaptainAsync(mission, options.RequestedCaptainId, token).ConfigureAwait(false);
+                if (captainRefusal != null) return MissionRestartResult.Refused(mission, "requested_captain_invalid", captainRefusal);
+            }
+
+            string? previousRequested = mission.RequestedCaptainId;
+            bool requestedWritten = false;
+            if (options != null && options.RequestedCaptainId != null)
+            {
+                string? requested = String.IsNullOrWhiteSpace(options.RequestedCaptainId) ? null : options.RequestedCaptainId.Trim();
+                if (!String.Equals(requested, mission.RequestedCaptainId, StringComparison.Ordinal))
+                {
+                    mission.RequestedCaptainId = requested;
+                    await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                    requestedWritten = true;
+                }
+            }
+
             try
             {
                 AdministrativeVoyageRecoveryService service = new AdministrativeVoyageRecoveryService(_Database, admiral, git, _Settings, Notifier);
                 Mission restarted = await service.ConsumeRestartPermitAsync(caller, mission.Id, permitId, title, description, token).ConfigureAwait(false);
+                await ApplyStageTimeRestartAsync(restarted, options, token).ConfigureAwait(false);
                 await Notifier.EmitAsync("mission.restarted", "Same mission restarted by one-use administrative permit",
                     "mission", restarted.Id, null, restarted.Id, restarted.VesselId, restarted.VoyageId).ConfigureAwait(false);
                 return MissionRestartResult.Restarted(restarted);
             }
             catch (UnauthorizedAccessException)
-            { return MissionRestartResult.Refused(mission, "administrative_restart_forbidden", "Current exact-owner global operator authority is required."); }
+            {
+                if (requestedWritten) await RestoreRequestedCaptainAsync(mission.Id, previousRequested, token).ConfigureAwait(false);
+                return MissionRestartResult.Refused(mission, "administrative_restart_forbidden", "Current exact-owner global operator authority is required.");
+            }
             catch (InvalidOperationException ex) when (ex is not FleetCapacityAdmissionException)
-            { return MissionRestartResult.Refused(mission, "administrative_restart_refused", ex.Message); }
+            {
+                if (requestedWritten) await RestoreRequestedCaptainAsync(mission.Id, previousRequested, token).ConfigureAwait(false);
+                return MissionRestartResult.Refused(mission, "administrative_restart_refused", ex.Message);
+            }
+            catch
+            {
+                if (requestedWritten) await RestoreRequestedCaptainAsync(mission.Id, previousRequested, token).ConfigureAwait(false);
+                throw;
+            }
         }
 
         /// <summary>
