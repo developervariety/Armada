@@ -40,7 +40,10 @@ namespace Armada.Core.Services
             nameof(Captain.RuntimeOptionsJson),
             nameof(Captain.Tier),
             nameof(Captain.PreferenceRank),
-            nameof(Captain.DefaultPlaybooks)
+            nameof(Captain.DefaultPlaybooks),
+            nameof(Captain.FirstResponseTimeoutMs),
+            nameof(Captain.StageBudgetMinutes),
+            nameof(Captain.OverrunAction)
         };
 
         /// <summary>
@@ -209,6 +212,7 @@ namespace Armada.Core.Services
             target.Tier = source.Tier;
             target.PreferenceRank = source.PreferenceRank;
             target.DefaultPlaybooks = source.DefaultPlaybooks;
+            StageTimeWrite.Copy(source, target);
         }
 
         private static void AddIfStringWrite(List<string> refused, string field, string? submitted, string? baseline)

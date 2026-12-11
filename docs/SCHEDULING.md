@@ -79,6 +79,48 @@ and genuine later-commit supersession stay unchanged.
 
 The model-endpoint health loop runs beside the heartbeat loop and waits `HeartbeatIntervalSeconds` between sweeps. It reads the interval after each sweep, so a reloaded heartbeat interval applies to these independent loops without a restart.
 
+## Stage Time Budgets
+
+A running stage has two time limits, checked by the health loop's
+`stage time budget` step. Neither is the stall rule: a stage can be making
+progress and still cross a time limit, and the stall rule above runs unchanged.
+
+- **First-response timeout** (`FirstResponseTimeoutMs`, clamped to
+  1000-3600000). The current run crossed it when no output arrived between its
+  process start and the limit.
+- **Stage budget** (`StageBudgetMinutes`, clamped to 1-1440). It counts every
+  run one captain makes on the stage: a relaunch on the same captain keeps the
+  time already spent (stored on the mission as `StageRunMs`), and a stage given
+  to another captain starts with a full budget.
+
+Each value comes from the first level that sets it: the pipeline stage, the
+persona, the captain, the captain's model endpoint (first-response timeout
+only), then the server `StageTime` settings. A restart's `stageBudgetMinutes`
+wins over every level for that stage. With no value at any level the limit is
+off, which is the default.
+
+When a stage crosses a limit, Armada records `mission.stage_over_budget` once
+for that captain and limit, then applies the resolved `OverrunAction`:
+
+| `OverrunAction` | Result |
+| --- | --- |
+| `RerouteThenEscalate` (default) | The captain's process is stopped, the captain goes on the stage's retry skip list, and the stage returns to `Pending` for another captain (`mission.stage_rerouted`). After `StageTime.MaxReroutesPerStage` reroutes (default 1, clamped to 0-5), the stage's tier floor is raised one step above the captain's tier instead, so Smart Routing picks a stronger captain (`mission.stage_escalated_for_time`). A Premium captain has no next tier, so the overrun is only reported. |
+| `WarnOnly` | The overrun is reported and the stage keeps running. |
+| `Fail` | The stage fails with `stage_time_exceeded: ...`; its uncommitted work is saved first, and its direct dependents are cancelled. |
+
+Evaluation missions, a mission with a requested captain, a mission pinned to a
+concrete model and Harbor-bound work are never moved; their overrun is only
+reported. A reported overrun shows in the voyage blocker report as
+`OverBudget`, owned by the operator, with the next action `RestartStage`.
+Quarantine is not changed by an overrun, and the dispatch hold does not stop a
+reroute, because a reroute continues in-flight work.
+
+First-response figures for each captain and model endpoint are kept in memory
+over the last `StageTime.FirstResponseObservationWindow` runs (default 50,
+clamped to 5-1000) and read from `GET /api/v1/captains/{id}/first-response` and
+`GET /api/v1/model-endpoints/{id}/first-response`. They restart empty with the
+Admiral.
+
 ## Captain Log Screening
 
 The Admiral can screen the log each in-progress mission is writing, read-only, on a cadence. A

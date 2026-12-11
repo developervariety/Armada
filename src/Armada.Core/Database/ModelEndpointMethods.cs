@@ -26,7 +26,8 @@ namespace Armada.Core.Database
             {
                 "id", "tenant_id", "user_id", "name", "kind", "scope", "provider", "base_url", "api_key", "model", "dimensionality", "timeout_ms", "enabled",
                 "health_status", "last_health_check_utc", "last_health_error", "last_latency_ms", "health_history_json", "launch_options_json",
-                "context_length", "discovered_context_length", "discovered_context_source", "discovered_context_utc", "created_utc", "last_update_utc"
+                "context_length", "discovered_context_length", "discovered_context_source", "discovered_context_utc", "created_utc", "last_update_utc",
+                "first_response_timeout_ms"
             },
             Array.Empty<string>(),
             ModelEndpointColumns.Read,

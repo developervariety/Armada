@@ -54,6 +54,9 @@ namespace Armada.Core.Services
         /// <summary>False for a preview, which must not share cached readings with dispatch.</summary>
         public bool UseCapacityCache { get; init; } = true;
 
+        /// <summary>Stage speed of the mission's persona, the last ordering key inside a tier; null routes without it.</summary>
+        public StageSpeedSnapshot? Speed { get; init; } = null;
+
         #endregion
     }
 }

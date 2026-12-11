@@ -22,9 +22,9 @@ namespace Armada.Core.Services
                 if (!plan.Requirements.Contains(id, StringComparer.Ordinal)) errors.Add(prefix + "criterion references unknown requirement " + id);
                 else covered.Add(id);
             }
-            if (plan.ContractVersion == 3)
+            if (plan.ContractVersion >= 3)
             {
-                if (criterion.DecisionIndexes == null) errors.Add(prefix + "criterion decisionIndexes required in version 3");
+                if (criterion.DecisionIndexes == null) errors.Add(prefix + "criterion decisionIndexes required in version 3 and later");
                 else
                 {
                     CheckIndexes(criterion.DecisionIndexes, plan.Decisions.Count, prefix + "criterion decisionIndexes", errors);

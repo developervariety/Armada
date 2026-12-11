@@ -3,10 +3,13 @@ namespace Armada.Core.Services
     using System;
     using System.Collections.Generic;
     using System.IO;
+    using System.Linq;
+    using System.Text.Json;
     using System.Text.RegularExpressions;
     using System.Threading;
     using System.Threading.Tasks;
     using Armada.Core.Context;
+    using Armada.Core.Enums;
     using Armada.Core.Harbor;
     using Armada.Core.Models;
 
@@ -60,6 +63,62 @@ namespace Armada.Core.Services
                 if (!stat.Exists) absent.Add(path);
             }
             return absent;
+        }
+
+        /// <summary>Event recorded when an Architect brief is sized; its payload carries the size class and the slice cap.</summary>
+        public const string ArchitectSizedEventType = "mission.architect_sized";
+
+        /// <summary>
+        /// The Sizing block of an Architect brief. The probe measures the request against the dock checkout without a
+        /// model call, the cap comes from the voyage's pipeline or the server setting for the size class, and the
+        /// decision is recorded as a <c>mission.architect_sized</c> event so the plan is checked against the same cap.
+        /// Returns empty for every other persona.
+        /// </summary>
+        private async Task<string> BuildArchitectSizingSectionAsync(Mission mission, Vessel vessel, string worktreePath, CancellationToken token)
+        {
+            if (!String.Equals(mission.Persona, "Architect", StringComparison.OrdinalIgnoreCase)) return String.Empty;
+            try
+            {
+                string? localRoot = HarborCheckoutAddress.IsHarbor(worktreePath) ? null : worktreePath;
+                ArchitectSizeProbeResult probe = await ArchitectSizeProbe.MeasureAsync(mission.Description, localRoot, token).ConfigureAwait(false);
+                Pipeline? pipeline = await ReadVoyagePipelineAsync(mission.VoyageId, token).ConfigureAwait(false);
+                int cap = ArchitectSizeProbe.ResolveSliceCap(_Settings, pipeline, probe.Size, out string source);
+                int maxMissions = ResolveArchitectMissionLimit(vessel);
+                await RecordArchitectSizedAsync(mission, probe, cap, source, token).ConfigureAwait(false);
+                return ArchitectSizeProbe.RenderSection(probe, cap, source, maxMissions);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _Logging.Warn(_Header + "could not size Architect mission " + mission.Id + "; the brief has no Sizing block and the plan uses the Medium cap: " + ex.Message);
+                return String.Empty;
+            }
+        }
+
+        private int ResolveArchitectMissionLimit(Vessel? vessel)
+        {
+            int maximum = _Settings.Architect.MaxMissionsPerVoyage;
+            if (vessel?.ArchitectMaxMissionsPerVoyage.HasValue == true)
+                maximum = Math.Max(1, Math.Min(50, vessel.ArchitectMaxMissionsPerVoyage.Value));
+            return maximum;
+        }
+
+        private async Task RecordArchitectSizedAsync(Mission mission, ArchitectSizeProbeResult probe, int cap, string source, CancellationToken token)
+        {
+            ArmadaEvent evt = new ArmadaEvent(ArchitectSizedEventType,
+                "Architect mission " + mission.Id + " sized " + probe.Size + " (" + probe.Reason + "); slice cap "
+                + (cap > 0 ? cap.ToString(System.Globalization.CultureInfo.InvariantCulture) : "none") + " from " + source);
+            EventOwnerScope.ApplyFromMission(evt, mission);
+            evt.EntityType = "mission";
+            evt.EntityId = mission.Id;
+            evt.MissionId = mission.Id;
+            evt.VesselId = mission.VesselId;
+            evt.VoyageId = mission.VoyageId;
+            evt.Payload = JsonSerializer.Serialize(new ArchitectSliceCapDecision { Size = probe.Size, Cap = cap, Source = source });
+            await _Database.Events.CreateAsync(evt, token).ConfigureAwait(false);
         }
     }
 }

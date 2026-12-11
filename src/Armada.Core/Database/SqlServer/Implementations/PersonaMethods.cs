@@ -58,8 +58,8 @@ namespace Armada.Core.Database.SqlServer.Implementations
                 await conn.OpenAsync(token).ConfigureAwait(false);
                 using (SqlCommand cmd = conn.CreateCommand())
                 {
-                    cmd.CommandText = @"INSERT INTO personas (id, tenant_id, user_id, ownership_scope, name, description, prompt_template_name, is_built_in, default_playbooks, active, default_captain_id, minimum_tier, created_utc, last_update_utc)
-                        VALUES (@id, @tenant_id, @user_id, @ownership_scope, @name, @description, @prompt_template_name, @is_built_in, @default_playbooks, @active, @default_captain_id, @minimum_tier, @created_utc, @last_update_utc);";
+                    cmd.CommandText = @"INSERT INTO personas (id, tenant_id, user_id, ownership_scope, name, description, prompt_template_name, is_built_in, default_playbooks, active, default_captain_id, minimum_tier, first_response_timeout_ms, stage_budget_minutes, overrun_action, created_utc, last_update_utc)
+                        VALUES (@id, @tenant_id, @user_id, @ownership_scope, @name, @description, @prompt_template_name, @is_built_in, @default_playbooks, @active, @default_captain_id, @minimum_tier, @first_response_timeout_ms, @stage_budget_minutes, @overrun_action, @created_utc, @last_update_utc);";
                     PersonaColumns.Write(SqlServerDatabaseDriver.StoredBinder.For(cmd, "personas"), persona);
                     await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 }
@@ -159,7 +159,7 @@ namespace Armada.Core.Database.SqlServer.Implementations
                         prompt_template_name = @prompt_template_name,
                         default_captain_id = @default_captain_id,
                         is_built_in = @is_built_in,
-                            minimum_tier = @minimum_tier,
+                            minimum_tier = @minimum_tier, first_response_timeout_ms = @first_response_timeout_ms, stage_budget_minutes = @stage_budget_minutes, overrun_action = @overrun_action,
                         default_playbooks = @default_playbooks,
                         active = @active,
                         last_update_utc = @last_update_utc

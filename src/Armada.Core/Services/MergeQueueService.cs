@@ -1571,6 +1571,10 @@ namespace Armada.Core.Services
                     await _Database.MergeEntries.UpdateAsync(entry, token).ConfigureAwait(false);
                     await UpdateLandingJobFromEntryAsync(entry, entry.TestOutput, token).ConfigureAwait(false);
                     await CleanupWorktreeAsync(entry, integrationPath, token).ConfigureAwait(false);
+                    // A parallel slice gets one bounded rework round for a content conflict before the
+                    // recovery handler sees the failure. The rework closes the entry itself.
+                    if (await TryLandingConflictReworkAsync(entry, isContentConflict, conflictedFiles, token).ConfigureAwait(false))
+                        return;
                     FireRecoveryHandlerForEntry(entry.Id);
                     return;
                 }

@@ -41,6 +41,8 @@ namespace Armada.Server.Mcp.Tools
                     {
                         name = new { type = "string", description = "Pipeline name (e.g. 'WorkerOnly', 'FullPipeline', 'Reviewed'). A name already used in the caller's tenant is refused with code conflict." },
                         description = new { type = "string", description = "Human-readable description of the pipeline workflow" },
+                        maxArchitectSlices = new { type = "integer", description = "Most slices an Architect plan may hold (0 = no slice cap; null = use the measured request size). The vessel mission limit stays a hard ceiling." },
+                        maxParallelSlices = new { type = "integer", description = "Most disjoint contractVersion 4 plan slices that run at once (null or 0 = no limit beyond path ownership)." },
                         active = new { type = "boolean", description = "Whether the pipeline is active (default true)" },
                         ownershipScope = OwnershipScopeSchema(),
                         stages = StagesSchema("Ordered list of pipeline stages; must not be empty")
@@ -86,6 +88,8 @@ namespace Armada.Server.Mcp.Tools
                     {
                         name = new { type = "string", description = "Pipeline name (used to look up the pipeline)" },
                         description = new { type = "string", description = "New description" },
+                        maxArchitectSlices = new { type = "integer", description = "Most slices an Architect plan may hold (0 = no slice cap; null = use the measured request size). The vessel mission limit stays a hard ceiling." },
+                        maxParallelSlices = new { type = "integer", description = "Most disjoint contractVersion 4 plan slices that run at once (null or 0 = no limit beyond path ownership)." },
                         active = new { type = "boolean", description = "Whether the pipeline is active" },
                         stages = StagesSchema("New ordered list of pipeline stages (replaces existing stages); must not be empty")
                     },
@@ -142,7 +146,10 @@ namespace Armada.Server.Mcp.Tools
                         requiresReview = new { type = "boolean", description = "Whether this stage requires an explicit review approval before the pipeline continues (default false)" },
                         reviewDenyAction = new { type = "string", @enum = new[] { "RetryStage", "FailPipeline" }, description = "Action when the review is denied (default RetryStage)" },
                         description = new { type = "string", description = "Description of what this stage does" },
-                        preferredModel = new { type = "string", description = "Optional per-stage complexity tier: 'low', 'mid', or 'high'. When set, this stage uses that tier instead of the per-mission preferredModel. Null means inherit the dispatch's preferredModel." }
+                        preferredModel = new { type = "string", description = "Optional per-stage complexity tier: 'low', 'mid', or 'high'. When set, this stage uses that tier instead of the per-mission preferredModel. Null means inherit the dispatch's preferredModel." },
+                        firstResponseTimeoutMs = new { type = "integer", description = "Milliseconds a run may take before its first output (1000 to 3600000). Pass null to clear; omit to leave unchanged." },
+                        stageBudgetMinutes = new { type = "integer", description = "Minutes one captain may spend on the stage across its runs (1 to 1440). Pass null to clear; omit to leave unchanged." },
+                        overrunAction = new { type = "string", @enum = new[] { "RerouteThenEscalate", "WarnOnly", "Fail" }, description = "What happens on a budget or first-response overrun. Pass null to clear; omit to leave unchanged." }
                     },
                     required = new[] { "personaName" }
                 }

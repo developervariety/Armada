@@ -39,6 +39,54 @@ namespace Armada.Core.Models
         /// </summary>
         public OwnershipScopeEnum? OwnershipScope { get; set; } = null;
 
+
+        /// <summary>
+        /// Architect slice cap: null uses the measured request size, 0 means no slice cap. Omitted leaves it unchanged
+        /// on update; an explicit null clears it.
+        /// </summary>
+        public int? MaxArchitectSlices
+        {
+            get => _MaxArchitectSlices;
+            set
+            {
+                _MaxArchitectSlices = value;
+                MaxArchitectSlicesSupplied = true;
+            }
+        }
+
+        /// <summary>
+        /// True when the request named <see cref="MaxArchitectSlices"/>, including an explicit null.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool MaxArchitectSlicesSupplied { get; private set; } = false;
+
+        /// <summary>
+        /// Most disjoint plan slices that run at once: null or 0 means no limit. Omitted leaves it unchanged on update;
+        /// an explicit null clears it.
+        /// </summary>
+        public int? MaxParallelSlices
+        {
+            get => _MaxParallelSlices;
+            set
+            {
+                _MaxParallelSlices = value;
+                MaxParallelSlicesSupplied = true;
+            }
+        }
+
+        /// <summary>
+        /// True when the request named <see cref="MaxParallelSlices"/>, including an explicit null.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool MaxParallelSlicesSupplied { get; private set; } = false;
+
+        #endregion
+
+        #region Private-Members
+
+        private int? _MaxArchitectSlices = null;
+        private int? _MaxParallelSlices = null;
+
         #endregion
     }
 }

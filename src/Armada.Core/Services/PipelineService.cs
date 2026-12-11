@@ -94,6 +94,8 @@ namespace Armada.Core.Services
             pipeline.IsBuiltIn = false;
             pipeline.Description = request.Description;
             if (request.Active.HasValue) pipeline.Active = request.Active.Value;
+            if (request.MaxArchitectSlicesSupplied) pipeline.MaxArchitectSlices = request.MaxArchitectSlices;
+            if (request.MaxParallelSlicesSupplied) pipeline.MaxParallelSlices = request.MaxParallelSlices;
 
             string? stageError = BuildStages(request.Stages, null, pipeline.Id, out List<PipelineStage> stages);
             if (stageError != null) return RecordWriteResult<Pipeline>.Invalid(stageError);
@@ -136,6 +138,8 @@ namespace Armada.Core.Services
 
             if (request.Description != null) existing.Description = request.Description;
             if (request.Active.HasValue) existing.Active = request.Active.Value;
+            if (request.MaxArchitectSlicesSupplied) existing.MaxArchitectSlices = request.MaxArchitectSlices;
+            if (request.MaxParallelSlicesSupplied) existing.MaxParallelSlices = request.MaxParallelSlices;
             existing.LastUpdateUtc = DateTime.UtcNow;
 
             Pipeline updated = await _Database.Pipelines.UpdateAsync(existing, token).ConfigureAwait(false);
@@ -222,6 +226,7 @@ namespace Armada.Core.Services
                 stage.ReviewDenyAction = entry.ReviewDenyAction ?? previous?.ReviewDenyAction ?? stage.ReviewDenyAction;
                 stage.Description = entry.DescriptionSupplied ? entry.Description : previous?.Description;
                 stage.PreferredModel = entry.PreferredModelSupplied ? NullIfBlank(entry.PreferredModel) : previous?.PreferredModel;
+                StageTimeWrite.Apply(entry, stage, previous);
                 stages.Add(stage);
             }
 

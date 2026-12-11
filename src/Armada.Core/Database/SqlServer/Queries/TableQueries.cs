@@ -1054,7 +1054,9 @@ namespace Armada.Core.Database.SqlServer.Queries
                 new SchemaMigration(158, "Persist durable mission launch intents", MissionLaunchIntentSchema.SqlServerStatements),
                 new SchemaMigration(159, "Persist per-incident auto-close holds", IncidentAutoCloseHoldSchema.SqlServerStatements),
                 new SchemaMigration(160, "Persist configured and discovered context windows on model endpoints", ModelEndpointContextSchema.SqlServerStatements),
-                new SchemaMigration(161, "Persist typed stage submissions", StageSubmissionSchema.SqlServerStatements)
+                new SchemaMigration(161, "Persist typed stage submissions", StageSubmissionSchema.SqlServerStatements),
+                new SchemaMigration(162, "Persist stage time budgets and first-response timeouts", StageTimeSchema.SqlServerStatements),
+                new SchemaMigration(163, "Persist plan slice caps, parallel slice limits and slice path ownership", PlanSizingParallelSchema.SqlServerStatements)
             };
         }
 

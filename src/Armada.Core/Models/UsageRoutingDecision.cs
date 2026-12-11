@@ -15,6 +15,9 @@ namespace Armada.Core.Models
         /// <summary>Per-captain usage verdicts, in Legacy Routing order, followed by captains a route restriction excluded.</summary>
         public List<SmartRoutingCaptainVerdict> Verdicts { get; set; } = new List<SmartRoutingCaptainVerdict>();
 
+        /// <summary>Why stage speed decided the first candidate, or null when it did not.</summary>
+        public StageSpeedExplanation? SpeedExplanation { get; set; } = null;
+
         /// <summary>The persona model groups in the order they were tried; empty when the persona has no model preference.</summary>
         public List<SmartRoutingModelGroup> Groups { get; set; } = new List<SmartRoutingModelGroup>();
 

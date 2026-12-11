@@ -50,6 +50,9 @@ namespace Armada.Core.Services
         /// <summary>Verdict layer: the persona model lists.</summary>
         public const string LayerPersonaModels = "persona_models";
 
+        /// <summary>Layer name for a captain that lost an otherwise equal choice on stage speed.</summary>
+        public const string LayerStageSpeed = "stage_speed";
+
         #endregion
 
         #region Public-Methods
@@ -70,10 +73,12 @@ namespace Armada.Core.Services
 
             if (!policy.Enabled)
             {
-                decision.LegacyOrder = LegacyCaptainSelector.Order(request.Tiers, mission, request.Pool, request.NarrowToLowestTier, request.RandomPick);
+                decision.LegacyOrder = LegacyCaptainSelector.Order(request.Tiers, mission, request.Pool, request.NarrowToLowestTier, request.RandomPick, request.Speed);
                 decision.Candidates = new List<Captain>(decision.LegacyOrder);
                 decision.Verdicts.AddRange(EligibilityVerdicts(request.Tiers, mission, request.Pool));
                 decision.Reason = ReasonDisabled;
+                if (decision.Candidates.Count > 0)
+                    decision.SpeedExplanation = LegacyCaptainSelector.ExplainSpeed(request.Tiers, mission, decision.Candidates, decision.Candidates[0], request.Speed);
                 return decision;
             }
 
@@ -87,7 +92,7 @@ namespace Armada.Core.Services
                 else outside.Add(new SmartRoutingCaptainVerdict { CaptainId = captain.Id, Model = captain.Model, Layer = UsageRoutingService.LayerRoutes, Outcome = UsageRoutingService.OutcomeOutsideRoutes, Reason = UsageRoutingService.ReasonOutsideRoutes });
             }
 
-            decision.LegacyOrder = LegacyCaptainSelector.Order(request.Tiers, mission, restricted, request.NarrowToLowestTier, request.RandomPick);
+            decision.LegacyOrder = LegacyCaptainSelector.Order(request.Tiers, mission, restricted, request.NarrowToLowestTier, request.RandomPick, request.Speed);
             List<Captain> kept = new List<Captain>();
             List<Captain> demoted = new List<Captain>();
             foreach (Captain captain in decision.LegacyOrder)
@@ -231,6 +236,22 @@ namespace Armada.Core.Services
             if (decision.Candidates.Count > 0)
             {
                 Captain first = decision.Candidates[0];
+                decision.SpeedExplanation = LegacyCaptainSelector.ExplainSpeed(request.Tiers, mission, decision.Candidates, first, request.Speed);
+                if (decision.SpeedExplanation != null)
+                {
+                    foreach (string slower in decision.SpeedExplanation.SlowerCaptainIds)
+                    {
+                        Captain? lost = decision.Candidates.FirstOrDefault(c => c.Id == slower);
+                        decision.Verdicts.Add(new SmartRoutingCaptainVerdict
+                        {
+                            CaptainId = slower,
+                            Model = lost?.Model,
+                            Layer = LayerStageSpeed,
+                            Outcome = UsageRoutingService.OutcomeKept,
+                            Reason = LegacyCaptainSelector.ReasonSlowerStageDuration
+                        });
+                    }
+                }
                 bool firstDemoted = demoted.Contains(first);
                 if (decision.ListsDeadFallback)
                     decision.Reason = PersonaModelListHealth.ReasonDeadFallbackPrefix + first.Id;

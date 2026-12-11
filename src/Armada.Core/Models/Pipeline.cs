@@ -97,6 +97,28 @@ namespace Armada.Core.Models
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public int? RunningVoyageCount { get; set; } = null;
 
+
+        /// <summary>
+        /// Most slices an Architect plan of this pipeline may hold. Null uses the size the pre-Architect probe
+        /// measures (the ArchitectSliceCap settings); 0 means no slice cap. The vessel mission limit stays a hard
+        /// ceiling either way. Clamped to [0, 50].
+        /// </summary>
+        public int? MaxArchitectSlices
+        {
+            get => _MaxArchitectSlices;
+            set => _MaxArchitectSlices = value.HasValue ? Math.Max(0, Math.Min(50, value.Value)) : null;
+        }
+
+        /// <summary>
+        /// Most disjoint plan slices of one voyage of this pipeline that may run at the same time. Null or 0 means no
+        /// limit beyond path ownership. Clamped to [0, 50].
+        /// </summary>
+        public int? MaxParallelSlices
+        {
+            get => _MaxParallelSlices;
+            set => _MaxParallelSlices = value.HasValue ? Math.Max(0, Math.Min(50, value.Value)) : null;
+        }
+
         #endregion
 
         #region Private-Members
@@ -104,6 +126,9 @@ namespace Armada.Core.Models
         private string _Id = Constants.IdGenerator.GenerateKSortable("ppl_", 24);
         private string _Name = "WorkerOnly";
         private List<PipelineStage> _Stages = new List<PipelineStage>();
+
+        private int? _MaxArchitectSlices = null;
+        private int? _MaxParallelSlices = null;
 
         #endregion
 

@@ -90,6 +90,9 @@ namespace Armada.Core.Database
             mission.LastRecoveryActionUtc = row.NullableUtc("last_recovery_action_utc");
             MissionIntegrationBarrierPersistence.Read(record, mission);
             MissionAutomaticWorkPermissionPersistence.Read(record, mission);
+            if (row.Has(StageTimeSchema.StageRunColumn)) mission.StageRunMs = row.Long(StageTimeSchema.StageRunColumn);
+            if (row.Has(PlanSizingParallelSchema.OwnedPathsColumn)) mission.OwnedPaths = row.Json<List<string>>(PlanSizingParallelSchema.OwnedPathsColumn, _Json);
+            if (row.Has(PlanSizingParallelSchema.ReadsPathsColumn)) mission.ReadsPaths = row.Json<List<string>>(PlanSizingParallelSchema.ReadsPathsColumn, _Json);
             mission.StoredStatus = mission.Status;
             return mission;
         }
@@ -164,7 +167,9 @@ namespace Armada.Core.Database
                 .Utc("created_utc", mission.CreatedUtc)
                 .Utc("started_utc", mission.StartedUtc)
                 .Utc("completed_utc", mission.CompletedUtc)
-                .Utc("last_update_utc", mission.LastUpdateUtc);
+                .Utc("last_update_utc", mission.LastUpdateUtc)
+                .Text(PlanSizingParallelSchema.OwnedPathsColumn, mission.OwnedPaths == null ? null : JsonSerializer.Serialize(mission.OwnedPaths, _Json))
+                .Text(PlanSizingParallelSchema.ReadsPathsColumn, mission.ReadsPaths == null ? null : JsonSerializer.Serialize(mission.ReadsPaths, _Json));
         }
 
         /// <summary>

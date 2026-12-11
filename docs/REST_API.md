@@ -2362,6 +2362,8 @@ A restarted Judge whose earlier run ended `FAIL` or `NEEDS_REVISION` receives a 
 | `Title` | string | No | New mission title. Omit to keep the original. |
 | `Description` | string | No | New mission description/instructions. Omit to keep the original. |
 | `AdministrativeRestartPermitId` | string | No | Exact-owner global operator only. Consume an issued one-use saved-work permit under the [administrative recovery contract](PIPELINES.md#administrative-completion-correction). Omit for ordinary restart. |
+| `StageBudgetMinutes` | integer | No | Stage time budget for the restarted stage, in minutes (clamped to 1-1440). It wins over the stage, persona, captain and server budgets and is recorded as `mission.stage_budget_override`. `0` clears an earlier restart budget. The restart also resets the stage's stored run time. |
+| `RequestedCaptainId` | string | No | Ask for this captain for the restarted stage. The captain must exist in the mission's tenant, or the restart is refused with `409` and code `requested_captain_invalid`. An empty string clears an earlier request. A refused or failed restart keeps the earlier request. |
 
 **Response:** `200 OK` - [Mission](#mission) (with `Status: "Pending"`)
 
@@ -2369,6 +2371,35 @@ A restarted Judge whose earlier run ended `FAIL` or `NEEDS_REVISION` receives a 
 - `400` - The request body is not a restart request
 - `404` - Mission not found
 - `409` - Mission is not in `Failed` or `Cancelled` status (a `LandingFailed` refusal names retry-landing), its voyage is `Complete`, `Failed` or `Cancelled`, or the fleet has no capacity for the restarted work
+
+---
+
+#### GET /api/v1/stage-speed
+
+Returns the stage-speed figures routing uses: per captain and persona, the attempt count, the median (`P50Ms`) and p95
+(`P95Ms`) stage durations of the last `StageSpeed.ObservationWindow` completed attempts, the last end time, and
+`UsedForRouting` (true at `StageSpeed.MinimumSamples` attempts or more). Evaluation missions and attempts with no
+mission are left out and counted in `ExcludedEvaluationAttempts` and `ExcludedOrphanAttempts`. The report also carries
+`Strategy`, `ObservationWindow`, `MinimumSamples`, `GeneratedUtc` and `Truncated`. Optional query `persona` limits the
+entries to one persona. A global admin sees every captain, a tenant admin the tenant's captains, and a user the
+captains they own. MCP `armada_stage_speed` returns the same report.
+
+#### GET /api/v1/captains/{id}/stage-speed
+
+The same report limited to one captain. `404` when the caller cannot read the captain.
+
+#### GET /api/v1/captains/{id}/first-response
+
+The captain's first-response figures since the Admiral started: `Count` (runs that produced output), `Timeouts`
+(runs that crossed the first-response timeout), `P50Ms` and `P95Ms` over the last
+`StageTime.FirstResponseObservationWindow` runs, `ConfiguredTimeoutMs` (the captain's own timeout) and
+`ServerTimeoutMs`. A run's first response is measured from its process start to the first output the Admiral observes.
+`404` when the caller cannot read the captain.
+
+#### GET /api/v1/model-endpoints/{id}/first-response
+
+The same figures for every captain run served by one model endpoint, with the endpoint's own `ConfiguredTimeoutMs`.
+`404` when the caller cannot read the endpoint.
 
 ---
 
@@ -2721,6 +2752,9 @@ The request accepts configuration fields only:
 | `RuntimeOptionsJson` | string | no | Runtime-specific options (Mux settings, reasoning effort) |
 | `Tier` | string | no | Capability tier: `Economy`, `Standard`, or `Premium`. Null classifies it from the model name. It is the captain's routing tier; a mission's tier floor admits only captains at or above it |
 | `PreferenceRank` | integer | no | Preference rank within the tier, -1000 to 1000, default 0. A higher rank is tried first |
+| `FirstResponseTimeoutMs` | integer | no | First-response timeout for this captain's runs, in milliseconds (1000-3600000); null inherits. See [SCHEDULING.md](SCHEDULING.md#stage-time-budgets) |
+| `StageBudgetMinutes` | integer | no | Stage time budget for this captain, in minutes (1-1440); null inherits |
+| `OverrunAction` | string | no | `RerouteThenEscalate`, `WarnOnly` or `Fail`; null inherits |
 | `DefaultPlaybooks` | string | no | JSON list of playbooks merged into every mission this captain runs |
 
 All other captain fields are server-owned: `Id`, `TenantId`, `UserId`, `State`,
@@ -4090,6 +4124,9 @@ Create a new persona.
 | `PromptTemplateName` | string | yes | Name of the prompt template to use |
 | `MinimumTier` | string | no | Capability floor for missions of this persona: `Economy`, `Standard`, `Premium`, or `null` for none. The mission's request raises it, never lowers it. A body that sends the retired `Specialist` flag returns 400 `specialist_retired` |
 | `DefaultCaptainId` | string | no | Captain id missions of this persona prefer; `null` or `""` for none |
+| `FirstResponseTimeoutMs` | integer | no | First-response timeout for stages of this persona, in milliseconds (1000-3600000); null inherits |
+| `StageBudgetMinutes` | integer | no | Stage time budget for stages of this persona, in minutes (1-1440); null inherits |
+| `OverrunAction` | string | no | `RerouteThenEscalate`, `WarnOnly` or `Fail`; null inherits |
 | `DefaultPlaybooks` | array | no | Default playbooks (`PlaybookId`, `DeliveryMode`) merged for this persona. The JSON-text string a stored persona carries is also accepted |
 | `Active` | bool | no | Whether the persona is active (default: true) |
 | `OwnershipScope` | string | no | `TenantWide` (default) or `UserSpecific`. Kept for an administrator; any other caller's record is `UserSpecific` |
@@ -4131,6 +4168,9 @@ Update an existing persona. Every tenant uses a built-in persona, so only a glob
 | `PromptTemplateName` | string | no | Updated prompt template name |
 | `MinimumTier` | string | no | Updated capability floor; `null` clears it, omitted leaves it unchanged. The retired `Specialist` flag returns 400 `specialist_retired` |
 | `DefaultCaptainId` | string | no | Captain id missions of this persona prefer; `null` or `""` clears it, omitted leaves it unchanged |
+| `FirstResponseTimeoutMs` | integer | no | Updated first-response timeout; `null` clears it, omitted leaves it unchanged |
+| `StageBudgetMinutes` | integer | no | Updated stage time budget; `null` clears it, omitted leaves it unchanged |
+| `OverrunAction` | string | no | Updated overrun action; `null` clears it, omitted leaves it unchanged |
 | `DefaultPlaybooks` | array | no | Replaces the default playbooks; an empty array clears them, omitted leaves them unchanged |
 | `Active` | bool | no | Whether the persona is active |
 
@@ -4237,6 +4277,8 @@ Create a new pipeline with stages.
 | `Stages` | array | yes | Ordered list of pipeline stages; must not be empty |
 | `Active` | bool | no | Whether the pipeline is active (default: true) |
 | `OwnershipScope` | string | no | `TenantWide` (default) or `UserSpecific`. Kept for an administrator; any other caller's record is `UserSpecific` |
+| `MaxArchitectSlices` | int | no | Architect slice cap for plans on this pipeline; null uses the server cap for the plan's size class, `0` means no cap. See [PIPELINES.md](PIPELINES.md#plan-sizing) |
+| `MaxParallelSlices` | int | no | Most version 4 plan slices that run at once; null or `0` means no limit |
 
 Only these fields are read. `Id`, `TenantId`, `UserId`, `IsBuiltIn` and the
 timestamps come from the server, never the body.
@@ -4251,6 +4293,9 @@ timestamps come from the server, never the body.
 | `PreferredModel` | string | no | Per-stage tier (`low`, `mid`, `high`) |
 | `Description` | string | no | Stage description |
 | `Order` | int | no | Execution order. Give every stage a positive `Order` (stages that share one run as parallel siblings) or none, and list position numbers the stages 1..n. A list that orders only some stages is refused with `400` |
+| `FirstResponseTimeoutMs` | int | no | First-response timeout for this stage, in milliseconds (1000-3600000); null inherits from the persona, captain, endpoint and server |
+| `StageBudgetMinutes` | int | no | Stage time budget, in minutes (1-1440); null inherits |
+| `OverrunAction` | string | no | `RerouteThenEscalate`, `WarnOnly` or `Fail`; null inherits |
 
 **Response:** `201 Created` - Pipeline
 **Error:** `400` - missing name, empty stages, a stage without a persona, or a body that is not valid JSON; `409` - the name is already used in the caller's tenant
@@ -4279,6 +4324,8 @@ Update an existing pipeline. Every tenant uses a built-in pipeline, so only a gl
 | `Description` | string | no | Updated description |
 | `Stages` | array | no | Updated ordered list of pipeline stages (replaces all existing stages). An empty list is refused with `400`; omit the field to keep the stages |
 | `Active` | bool | no | Whether the pipeline is active |
+| `MaxArchitectSlices` | int | no | Updated Architect slice cap; `0` means no cap |
+| `MaxParallelSlices` | int | no | Updated parallel slice limit; `0` means no limit |
 
 Only supplied fields change. Stage fields are those of the create. In a
 replacement list, a stage field left out keeps the value of the existing stage
@@ -5461,6 +5508,9 @@ A worker AI agent instance executing missions.
 | `SystemInstructions` | string? | null | Per-captain system instructions injected into every mission prompt |
 | `Tier` | string? | null | Capability tier (`Economy`, `Standard`, `Premium`); null classifies it from the model name |
 | `PreferenceRank` | int | 0 | Preference rank within the tier; a higher rank is tried first |
+| `FirstResponseTimeoutMs` | int? | null | First-response timeout for this captain's runs, in milliseconds; null inherits |
+| `StageBudgetMinutes` | int? | null | Stage time budget for this captain, in minutes; null inherits |
+| `OverrunAction` | string? | null | `RerouteThenEscalate`, `WarnOnly` or `Fail`; null inherits |
 | `State` | [CaptainStateEnum](#captainstateenum) | `Idle` | Current state |
 | `CurrentMissionId` | string? | null | Currently assigned mission ID |
 | `CurrentDockId` | string? | null | Currently assigned dock (worktree) ID |

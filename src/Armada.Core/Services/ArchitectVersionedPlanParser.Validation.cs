@@ -11,9 +11,9 @@ namespace Armada.Core.Services
         private static List<string> Validate(VersionedArchitectPlan plan)
         {
             List<string> errors = new List<string>();
-            if (plan.ContractVersion != 2 && plan.ContractVersion != 3)
+            if (plan.ContractVersion != 2 && plan.ContractVersion != 3 && plan.ContractVersion != 4)
             {
-                errors.Add("contractVersion must be 2 or 3; unversioned JSON is not supported");
+                errors.Add("contractVersion must be 2, 3 or 4; unversioned JSON is not supported");
                 return errors;
             }
             if (plan.Requirements.Count == 0 || plan.Requirements.Any(String.IsNullOrWhiteSpace)) errors.Add("requirements are required");
@@ -37,7 +37,7 @@ namespace Armada.Core.Services
                 errors.Add("a single-mission plan has nothing to integrate: make it an implementation or investigation mission with waitForOtherMissions=false");
             foreach (string id in plan.Requirements)
                 if (!covered.Contains(id)) errors.Add("requirement " + id + " has no acceptance criterion");
-            if (plan.ContractVersion == 3)
+            if (plan.ContractVersion >= 3)
                 for (int i = 1; i <= plan.Decisions.Count; i++)
                     if (!checkedDecisions.Contains(i)) errors.Add("decision D" + i + " has no named acceptance check");
             return errors;
@@ -59,6 +59,39 @@ namespace Armada.Core.Services
             if (mission.AcceptanceCriteria.Count == 0) errors.Add(prefix + "acceptanceCriteria required");
             foreach (VersionedArchitectAcceptanceCriterion? criterion in mission.AcceptanceCriteria)
                 ValidateCriterion(plan, mission, criterion, prefix, ids, covered, checkedDecisions, errors);
+            if (plan.ContractVersion == 4) ValidatePaths(mission, prefix, errors);
+        }
+
+        // Contract version 4: owned and read paths are relative repository paths or globs. A path under .armada/ is
+        // orchestration state and may never be owned by a slice.
+        private static void ValidatePaths(VersionedArchitectPlanMission mission, string prefix, List<string> errors)
+        {
+            foreach (string? path in mission.OwnedPaths ?? new List<string>())
+            {
+                string? normalized = SliceOwnershipGate.NormalizePath(path);
+                if (normalized == null) { errors.Add(prefix + "ownedPaths entries must be relative repository paths or globs"); continue; }
+                if (SliceOwnershipGate.IsOrchestrationPath(normalized)) errors.Add(prefix + "ownedPaths may not own .armada/ paths (" + normalized + ")");
+            }
+
+            foreach (string? path in mission.ReadsPaths ?? new List<string>())
+            {
+                if (SliceOwnershipGate.NormalizePath(path) == null) errors.Add(prefix + "readsPaths entries must be relative repository paths or globs");
+            }
+        }
+
+        // A slice is every planned mission except the final integration mission, which only brings slices together.
+        private static int CountSlices(VersionedArchitectPlan plan)
+        {
+            int count = plan.Missions.Count;
+            VersionedArchitectPlanMission? final = plan.Missions.LastOrDefault();
+            if (count >= 2 && final != null && final.Kind == "integration" && final.WaitForOtherMissions) count--;
+            return count;
+        }
+
+        // The slice cap is a soft limit: 0 means none, and the caller decides what an over-cap plan costs.
+        private static bool IsOverSliceCap(VersionedArchitectPlan plan, int maxSlices)
+        {
+            return maxSlices > 0 && CountSlices(plan) > maxSlices;
         }
 
         private static bool IsPlaceholder(string title)

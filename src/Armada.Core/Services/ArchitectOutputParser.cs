@@ -34,6 +34,19 @@ namespace Armada.Core.Services
         /// <summary>Parses the Architect captain's AgentOutput with a mission-count cap.</summary>
         public ArchitectParseResult Parse(string agentOutput, int maxMissions)
         {
+            return Parse(agentOutput, maxMissions, 0);
+        }
+
+        /// <summary>
+        /// Parses the Architect captain's AgentOutput with a mission-count cap and a slice cap. The slice cap applies to
+        /// a versioned plan only and marks the result instead of failing it.
+        /// </summary>
+        /// <param name="agentOutput">Architect output.</param>
+        /// <param name="maxMissions">Mission cap.</param>
+        /// <param name="maxSlices">Slice cap; 0 means no cap.</param>
+        /// <returns>The result.</returns>
+        public ArchitectParseResult Parse(string agentOutput, int maxMissions, int maxSlices)
+        {
             ArchitectParseResult result = new ArchitectParseResult();
 
             if (string.IsNullOrWhiteSpace(agentOutput))
@@ -67,7 +80,7 @@ namespace Armada.Core.Services
             }
 
             if (ArchitectVersionedPlanParser.ContainsPlanFence(agentOutput))
-                return ArchitectVersionedPlanParser.Parse(agentOutput, maxMissions);
+                return ArchitectVersionedPlanParser.Parse(agentOutput, maxMissions, maxSlices);
 
             ArchitectMissionBlockSplit split = ArchitectMissionBlocks.Split(agentOutput);
             if (split.Blocks.Count == 0)

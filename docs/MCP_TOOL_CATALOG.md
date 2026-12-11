@@ -66,7 +66,7 @@ checkout and Git references unchanged. See [Local checkout import](VESSEL_CHECKO
 
 | Risk | Tools |
 | --- | --- |
-| Read | `armada_get_captain`, `armada_get_captain_log` |
+| Read | `armada_get_captain`, `armada_get_captain_log`, `armada_stage_speed` (caller-scoped; median and p95 stage durations per captain and persona that speed routing reads; optional `persona` and `captainId`) |
 | Write | `armada_create_captain`, `armada_update_captain`, `armada_bench_captain`, `armada_unbench_captain`, `armada_probe_captain_model` (global administrator; sends one small prompt to the captain's model and records endpoint health, without a mission) |
 | Interrupt | `armada_stop_captain`, `armada_stop_all` |
 | Destructive | `armada_delete_captain`, `armada_delete_captains` |
@@ -206,7 +206,11 @@ completion rule to a `Failed` voyage. It does not enqueue or rescue that
 voyage's work.
 
 `armada_restart_mission`, REST `POST /api/v1/missions/{id}/restart` and the
-WebSocket `restart_mission` command share one restart. A mission whose voyage
+WebSocket `restart_mission` command share one restart. Optional
+`stageBudgetMinutes` gives the restarted stage its own time budget (`0` clears
+it), and optional `requestedCaptainId` asks for a captain of the mission's
+tenant (an empty string clears the request; an unknown captain is refused with
+`requested_captain_invalid`). A mission whose voyage
 is `Complete`, `Failed` or `Cancelled` is refused with `code: "voyage_ended"`
 and a reason that names the voyage and its status, and nothing changes.
 Assignment cancels a `Pending` mission of an ended voyage, so a restart there

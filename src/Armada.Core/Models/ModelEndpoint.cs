@@ -374,6 +374,17 @@ namespace Armada.Core.Models
         /// </summary>
         public DateTime LastUpdateUtc { get; set; } = DateTime.UtcNow;
 
+
+        /// <summary>
+        /// Milliseconds a captain served by this endpoint may take before its first output, or null to use the server
+        /// setting. A stage, persona or captain value wins over it. Clamped to [1000, 3600000].
+        /// </summary>
+        public int? FirstResponseTimeoutMs
+        {
+            get => _FirstResponseTimeoutMs;
+            set => _FirstResponseTimeoutMs = StageTimeLimits.ClampFirstResponseTimeoutMs(value);
+        }
+
         #endregion
 
         #region Private-Members
@@ -388,6 +399,8 @@ namespace Armada.Core.Models
         private List<ModelEndpointHealthRecord> _HealthHistory = new List<ModelEndpointHealthRecord>();
         private EndpointLaunchOptions _LaunchOptions = new EndpointLaunchOptions();
         private int? _ContextLength = null;
+
+        private int? _FirstResponseTimeoutMs = null;
 
         #endregion
 

@@ -98,6 +98,7 @@ namespace Armada.Core.Services
             persona.IsBuiltIn = false;
             persona.Description = NullIfEmpty(request.Description);
             if (request.MinimumTierSupplied) persona.MinimumTier = request.MinimumTier;
+            StageTimeWrite.Apply(request, persona, null);
             if (request.DefaultPlaybooks != null) persona.DefaultPlaybooks = SerializePlaybooks(request.DefaultPlaybooks);
             if (request.Active.HasValue) persona.Active = request.Active.Value;
 
@@ -146,6 +147,7 @@ namespace Armada.Core.Services
 
             if (request.Description != null) existing.Description = NullIfEmpty(request.Description);
             if (request.MinimumTierSupplied) existing.MinimumTier = request.MinimumTier;
+            StageTimeWrite.Apply(request, existing, null);
             if (request.DefaultPlaybooks != null) existing.DefaultPlaybooks = SerializePlaybooks(request.DefaultPlaybooks);
             if (request.Active.HasValue) existing.Active = request.Active.Value;
 

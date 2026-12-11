@@ -85,7 +85,7 @@ namespace Armada.Test.Unit.Suites.Services
 
             await RunTest("Parse_UnsupportedVersionIsTerminal", () =>
             {
-                ArchitectParseResult result = CreateSut().Parse(MakeVersionedPlan(4) + "\n" + MakeMissionBlock("M1", "Fallback", "mid"));
+                ArchitectParseResult result = CreateSut().Parse(MakeVersionedPlan(5) + "\n" + MakeMissionBlock("M1", "Fallback", "mid"));
                 AssertEqual(ArchitectParseVerdict.StructuralFailure, result.Verdict, "unsupported structured plan fails closed");
                 AssertEqual("invalid_plan_contract", result.Errors[0].Type, "version error is actionable");
                 string unversioned = MakeVersionedPlan().Replace("\"contractVersion\":3,", "");

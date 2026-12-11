@@ -6,6 +6,7 @@ namespace Armada.Server
     using System.Linq;
     using System.Threading;
     using System.Threading.Tasks;
+    using Armada.Core.Authorization;
     using Armada.Core.Database;
     using Armada.Core.Enums;
     using Armada.Core.Models;
@@ -270,9 +271,69 @@ namespace Armada.Server
         /// <param name="token">Cancellation token.</param>
         /// <returns>The restarted mission, or the refusal.</returns>
         /// <exception cref="FleetCapacityAdmissionException">The fleet or vessel has no capacity for the restarted work.</exception>
-        public async Task<MissionRestartResult> RestartMissionAsync(Mission mission, string? title, string? description, CancellationToken token = default)
+        public Task<MissionRestartResult> RestartMissionAsync(Mission mission, string? title, string? description, CancellationToken token = default)
+        {
+            return RestartMissionAsync(mission, title, description, null, token);
+        }
+
+        /// <summary>
+        /// Restart one mission as <see cref="RestartMissionAsync(Mission, string?, string?, CancellationToken)"/> does,
+        /// and apply the restart options: a requested captain, written before the mission returns to Pending and put
+        /// back when the restart is refused, and a stage time budget, recorded as a <c>mission.stage_budget_override</c>
+        /// event once the restart succeeds. The restarted stage starts with no stored stage run time.
+        /// </summary>
+        /// <param name="mission">Mission, already read under the caller's scope.</param>
+        /// <param name="title">Optional new title; blank keeps the current one.</param>
+        /// <param name="description">Optional new description; blank keeps the current one.</param>
+        /// <param name="options">Restart options, or null.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>The restarted mission, or the refusal.</returns>
+        /// <exception cref="FleetCapacityAdmissionException">The fleet or vessel has no capacity for the restarted work.</exception>
+        public async Task<MissionRestartResult> RestartMissionAsync(Mission mission, string? title, string? description, MissionRestartOptions? options, CancellationToken token = default)
         {
             if (mission == null) throw new ArgumentNullException(nameof(mission));
+            if (options != null && options.RequestedCaptainId != null)
+            {
+                string? captainRefusal = await ValidateRequestedCaptainAsync(mission, options.RequestedCaptainId, token).ConfigureAwait(false);
+                if (captainRefusal != null) return MissionRestartResult.Refused(mission, "requested_captain_invalid", captainRefusal);
+            }
+
+            string? previousRequested = mission.RequestedCaptainId;
+            bool requestedWritten = false;
+            if (options != null && options.RequestedCaptainId != null && MissionRestartService.FindIneligibility(mission, out _) == null)
+            {
+                string? requested = String.IsNullOrWhiteSpace(options.RequestedCaptainId) ? null : options.RequestedCaptainId.Trim();
+                if (!String.Equals(requested, mission.RequestedCaptainId, StringComparison.Ordinal))
+                {
+                    mission.RequestedCaptainId = requested;
+                    await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                    requestedWritten = true;
+                }
+            }
+
+            MissionRestartResult result;
+            try
+            {
+                result = await RestartMissionCoreAsync(mission, title, description, token).ConfigureAwait(false);
+            }
+            catch
+            {
+                if (requestedWritten) await RestoreRequestedCaptainAsync(mission.Id, previousRequested, token).ConfigureAwait(false);
+                throw;
+            }
+
+            if (!result.Succeeded)
+            {
+                if (requestedWritten) await RestoreRequestedCaptainAsync(mission.Id, previousRequested, token).ConfigureAwait(false);
+                return result;
+            }
+
+            await ApplyStageTimeRestartAsync(result.Mission, options, token).ConfigureAwait(false);
+            return result;
+        }
+
+        private async Task<MissionRestartResult> RestartMissionCoreAsync(Mission mission, string? title, string? description, CancellationToken token)
+        {
             string? ineligible = MissionRestartService.FindIneligibility(mission, out string? code);
             if (ineligible != null) return MissionRestartResult.Refused(mission, code ?? MissionRestartService.NotRestartableCode, ineligible);
 
@@ -318,6 +379,58 @@ namespace Armada.Server
             }
 
             return MissionRestartResult.Restarted(restarted);
+        }
+
+        private async Task<string?> ValidateRequestedCaptainAsync(Mission mission, string requestedCaptainId, CancellationToken token)
+        {
+            if (String.IsNullOrWhiteSpace(requestedCaptainId)) return null;
+            Captain? captain = await _Database.Captains.ReadAsync(requestedCaptainId.Trim(), token).ConfigureAwait(false);
+            if (captain == null || !OwnershipPolicy.SameTenant(captain.TenantId, mission.TenantId))
+                return "Requested captain " + requestedCaptainId.Trim() + " was not found in the mission's tenant.";
+            return null;
+        }
+
+        private async Task RestoreRequestedCaptainAsync(string missionId, string? previousRequested, CancellationToken token)
+        {
+            try
+            {
+                Mission? current = await _Database.Missions.ReadAsync(missionId, token).ConfigureAwait(false);
+                if (current == null || String.Equals(current.RequestedCaptainId, previousRequested, StringComparison.Ordinal)) return;
+                current.RequestedCaptainId = previousRequested;
+                await _Database.Missions.UpdateAsync(current, token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                _Logging?.Warn(_Header + "could not restore the requested captain of mission " + missionId + " after a refused restart: " + ex.Message);
+            }
+        }
+
+        private async Task ApplyStageTimeRestartAsync(Mission restarted, MissionRestartOptions? options, CancellationToken token)
+        {
+            try
+            {
+                await StageRunStore.Create(_Settings.Database).ResetAsync(restarted.Id, token).ConfigureAwait(false);
+                restarted.StageRunMs = 0;
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                _Logging?.Warn(_Header + "could not reset the stage run time of restarted mission " + restarted.Id + ": " + ex.Message);
+            }
+
+            if (options?.StageBudgetMinutes == null) return;
+            int minutes = options.StageBudgetMinutes.Value;
+            string message = minutes > 0
+                ? "Mission " + restarted.Id + " restarted with a stage budget of " + StageTimeLimits.ClampStageBudgetMinutes(minutes) + " min"
+                : "Mission " + restarted.Id + " restarted with its restart stage budget cleared";
+            ArmadaEvent evt = new ArmadaEvent(StageTimeBudget.BudgetOverrideEventType, message);
+            evt.EntityType = "mission";
+            evt.EntityId = restarted.Id;
+            evt.MissionId = restarted.Id;
+            evt.VesselId = restarted.VesselId;
+            evt.VoyageId = restarted.VoyageId;
+            evt.Payload = StageTimeBudgetService.BuildRestartBudgetPayload(minutes > 0 ? minutes : (int?)null);
+            EventOwnerScope.ApplyFromMission(evt, restarted);
+            await _Database.Events.CreateAsync(evt, token).ConfigureAwait(false);
         }
 
         /// <summary>Explicitly consume an issued source-bound administrative permit through the shared restart surfaces.</summary>

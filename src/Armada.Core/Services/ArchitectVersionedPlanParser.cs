@@ -37,6 +37,18 @@ namespace Armada.Core.Services
         /// <param name="maxMissions">Mission cap applied after structural validation.</param>
         public static ArchitectParseResult Parse(string output, int maxMissions)
         {
+            return Parse(output, maxMissions, 0);
+        }
+
+        /// <summary>
+        /// Parses the last versioned plan fence and checks its slice count against a slice cap. The vessel mission cap
+        /// stays a hard limit; the slice cap only marks the result.
+        /// </summary>
+        /// <param name="output">Architect output containing a plan fence.</param>
+        /// <param name="maxMissions">Mission cap applied after structural validation.</param>
+        /// <param name="maxSlices">Slice cap; 0 means no cap.</param>
+        public static ArchitectParseResult Parse(string output, int maxMissions, int maxSlices)
+        {
             List<string> blocks = ExtractPlanBlocks(output, out bool unclosed);
             if (blocks.Count == 0 || unclosed)
                 return Failure("invalid_plan_json", "", "armada-plan", "The final armada-plan fence is not closed or has no JSON body");
@@ -57,7 +69,11 @@ namespace Armada.Core.Services
             NormalizeCollections(plan);
             List<string> errors = Validate(plan);
             if (errors.Count > 0) return Failure("invalid_plan_contract", "", "armada-plan", String.Join("; ", errors));
-            return Adapt(plan, maxMissions, blocks[blocks.Count - 1]);
+            ArchitectParseResult adapted = Adapt(plan, maxMissions, blocks[blocks.Count - 1]);
+            adapted.SliceCount = CountSlices(plan);
+            adapted.MaxSlices = Math.Max(0, maxSlices);
+            adapted.SliceCapExceeded = adapted.Verdict == ArchitectParseVerdict.Valid && IsOverSliceCap(plan, maxSlices);
+            return adapted;
         }
 
         private static ArchitectParseResult Failure(string type, string mission, string field, string message)

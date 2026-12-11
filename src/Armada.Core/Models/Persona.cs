@@ -9,7 +9,7 @@ namespace Armada.Core.Models
     /// A named agent persona that defines a captain's role during a mission.
     /// Personas reference prompt templates that provide role-specific instructions.
     /// </summary>
-    public class Persona : IOwnedRecord
+    public class Persona : IOwnedRecord, IStageTimeOverride
     {
         #region Public-Members
 
@@ -136,6 +136,32 @@ namespace Armada.Core.Models
         /// </summary>
         public DateTime LastUpdateUtc { get; set; } = DateTime.UtcNow;
 
+
+        /// <summary>
+        /// Milliseconds a run may take before its first output, or null to inherit from the next level. Clamped to
+        /// [1000, 3600000].
+        /// </summary>
+        public int? FirstResponseTimeoutMs
+        {
+            get => _FirstResponseTimeoutMs;
+            set => _FirstResponseTimeoutMs = StageTimeLimits.ClampFirstResponseTimeoutMs(value);
+        }
+
+        /// <summary>
+        /// Minutes one captain may spend on a stage across its runs, or null to inherit from the next level. Clamped
+        /// to [1, 1440].
+        /// </summary>
+        public int? StageBudgetMinutes
+        {
+            get => _StageBudgetMinutes;
+            set => _StageBudgetMinutes = StageTimeLimits.ClampStageBudgetMinutes(value);
+        }
+
+        /// <summary>
+        /// What happens when the stage budget or the first-response timeout is exceeded, or null to inherit.
+        /// </summary>
+        public OverrunActionEnum? OverrunAction { get; set; } = null;
+
         #endregion
 
         #region Private-Members
@@ -143,6 +169,9 @@ namespace Armada.Core.Models
         private string _Id = Constants.IdGenerator.GenerateKSortable("prs_", 24);
         private string _Name = "Worker";
         private string _PromptTemplateName = "persona.worker";
+
+        private int? _FirstResponseTimeoutMs = null;
+        private int? _StageBudgetMinutes = null;
 
         #endregion
 

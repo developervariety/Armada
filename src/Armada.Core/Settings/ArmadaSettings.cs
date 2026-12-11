@@ -1071,6 +1071,53 @@ namespace Armada.Core.Settings
         }
 
         /// <summary>
+        /// Server-wide stage time defaults: the first-response timeout, the stage budget and the overrun action used when
+        /// no stage, persona, captain or model endpoint sets one.
+        /// </summary>
+        public StageTimeSettings StageTime
+        {
+            get => _StageTime ??= new StageTimeSettings();
+            set => _StageTime = value ?? new StageTimeSettings();
+        }
+
+        /// <summary>
+        /// How observed stage duration takes part in captain selection.
+        /// </summary>
+        public StageSpeedSettings StageSpeed
+        {
+            get => _StageSpeed ??= new StageSpeedSettings();
+            set => _StageSpeed = value ?? new StageSpeedSettings();
+        }
+
+        /// <summary>
+        /// Slice cap the Architect is given when the pre-Architect probe sizes the request Small. Default 1; clamped
+        /// to [1, 50]. A pipeline's MaxArchitectSlices wins over it, and the vessel mission limit stays a hard ceiling.
+        /// </summary>
+        public int ArchitectSliceCapSmall
+        {
+            get => _ArchitectSliceCapSmall;
+            set => _ArchitectSliceCapSmall = Math.Max(1, Math.Min(50, value));
+        }
+
+        /// <summary>
+        /// Slice cap for a Medium request. Default 2; clamped to [1, 50].
+        /// </summary>
+        public int ArchitectSliceCapMedium
+        {
+            get => _ArchitectSliceCapMedium;
+            set => _ArchitectSliceCapMedium = Math.Max(1, Math.Min(50, value));
+        }
+
+        /// <summary>
+        /// Slice cap for a Large request. Default 4; clamped to [1, 50].
+        /// </summary>
+        public int ArchitectSliceCapLarge
+        {
+            get => _ArchitectSliceCapLarge;
+            set => _ArchitectSliceCapLarge = Math.Max(1, Math.Min(50, value));
+        }
+
+        /// <summary>
         /// Path of the settings file this instance is bound to. The settings-file watcher reads it and the
         /// one-time tier-record migration writes it, so a process that gives its settings their own path
         /// neither reacts to nor overwrites another process's settings file. Blank restores the default.
@@ -1251,6 +1298,11 @@ namespace Armada.Core.Settings
         private WeathertopSettings _Weathertop = new WeathertopSettings();
         private string? _ClaudeCodeEntrypoint = null;
         private ArchitectSettings? _Architect;
+        private StageTimeSettings? _StageTime;
+        private StageSpeedSettings? _StageSpeed;
+        private int _ArchitectSliceCapSmall = 1;
+        private int _ArchitectSliceCapMedium = 2;
+        private int _ArchitectSliceCapLarge = 4;
         private AutonomousRecoverySettings _AutonomousRecovery = new AutonomousRecoverySettings();
         private TypedDecisionSettings _TypedDecisions = new TypedDecisionSettings();
         private List<BannedDiffPatternRule> _BannedDiffPatterns = new List<BannedDiffPatternRule>();

@@ -37,5 +37,15 @@ namespace Armada.Server
 
         /// <summary>Explicit one-use exact-owner administrative recovery permit. Omit for ordinary restart.</summary>
         public string? AdministrativeRestartPermitId { get; set; }
+
+        /// <summary>
+        /// Optional stage time budget in minutes for the restarted stage; zero or less clears an earlier restart budget.
+        /// </summary>
+        public int? StageBudgetMinutes { get; set; }
+
+        /// <summary>
+        /// Optional captain the restarted mission asks for; an empty string clears the request.
+        /// </summary>
+        public string? RequestedCaptainId { get; set; }
     }
 }

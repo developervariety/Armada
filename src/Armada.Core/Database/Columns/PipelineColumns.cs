@@ -31,6 +31,8 @@ namespace Armada.Core.Database
             pipeline.Active = row.Bool("active");
             pipeline.CreatedUtc = row.Utc("created_utc");
             pipeline.LastUpdateUtc = row.Utc("last_update_utc");
+            pipeline.MaxArchitectSlices = row.NullableInt(PlanSizingParallelSchema.MaxArchitectSlicesColumn);
+            pipeline.MaxParallelSlices = row.NullableInt(PlanSizingParallelSchema.MaxParallelSlicesColumn);
             return pipeline;
         }
 
@@ -51,7 +53,9 @@ namespace Armada.Core.Database
                 .Bool("active", pipeline.Active)
                 .Utc("created_utc", pipeline.CreatedUtc)
                 .Utc("last_update_utc", pipeline.LastUpdateUtc)
-                .Text("ownership_scope", pipeline.OwnershipScope.ToString());
+                .Text("ownership_scope", pipeline.OwnershipScope.ToString())
+                .Int(PlanSizingParallelSchema.MaxArchitectSlicesColumn, pipeline.MaxArchitectSlices)
+                .Int(PlanSizingParallelSchema.MaxParallelSlicesColumn, pipeline.MaxParallelSlices);
         }
 
         /// <summary>
@@ -72,6 +76,7 @@ namespace Armada.Core.Database
             stage.PreferredModel = row.NullableText("preferred_model");
             stage.RequiresReview = row.Bool("requires_review");
             stage.ReviewDenyAction = row.EnumOrFallback("review_deny_action", ReviewDenyActionEnum.RetryStage);
+            StageTimeColumns.Read(row, stage);
             return stage;
         }
 
@@ -92,6 +97,7 @@ namespace Armada.Core.Database
                 .Text("preferred_model", stage.PreferredModel)
                 .Bool("requires_review", stage.RequiresReview)
                 .Text("review_deny_action", stage.ReviewDenyAction.ToString());
+            StageTimeColumns.Write(parameters, stage);
         }
     }
 }

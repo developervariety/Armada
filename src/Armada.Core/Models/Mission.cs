@@ -515,6 +515,31 @@ namespace Armada.Core.Models
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? DeliveryReason { get; set; } = null;
 
+
+        /// <summary>
+        /// Milliseconds the current captain has spent on this stage in runs that already ended. A relaunch on the same
+        /// captain keeps it, so the stage budget counts every run; a reroute to another captain starts it at zero.
+        /// Server-owned and written only by the stage time budget.
+        /// </summary>
+        public long StageRunMs
+        {
+            get => _StageRunMs;
+            set => _StageRunMs = value < 0 ? 0 : value;
+        }
+
+        /// <summary>
+        /// Repository paths or globs this plan slice owns, from a contractVersion 4 Architect plan. Null for a mission
+        /// that is not a version 4 slice; an empty list for a version 4 slice that declared none, which then runs
+        /// alone.
+        /// </summary>
+        public List<string>? OwnedPaths { get; set; } = null;
+
+        /// <summary>
+        /// Repository paths or globs this plan slice reads but does not change, from a contractVersion 4 Architect
+        /// plan. Null when not declared.
+        /// </summary>
+        public List<string>? ReadsPaths { get; set; } = null;
+
         #endregion
 
         #region Private-Members
@@ -525,6 +550,8 @@ namespace Armada.Core.Models
         private DateTime? _CompletedUtc = null;
         private long? _TotalRuntimeMs = null;
         private int? _ProcessId = null;
+
+        private long _StageRunMs = 0;
 
         #endregion
 

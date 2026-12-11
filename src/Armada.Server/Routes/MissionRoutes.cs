@@ -1010,6 +1010,7 @@ namespace Armada.Server.Routes
                 string? title = null;
                 string? description = null;
                 string? administrativePermitId = null;
+                MissionRestartOptions restartOptions = new MissionRestartOptions();
                 if (!String.IsNullOrWhiteSpace(req.Http.Request.DataAsString))
                 {
                     try
@@ -1018,6 +1019,8 @@ namespace Armada.Server.Routes
                         title = body?.Title;
                         description = body?.Description;
                         administrativePermitId = body?.AdministrativeRestartPermitId;
+                        restartOptions.StageBudgetMinutes = body?.StageBudgetMinutes;
+                        restartOptions.RequestedCaptainId = body?.RequestedCaptainId;
                     }
                     catch (JsonException)
                     {
@@ -1033,7 +1036,7 @@ namespace Armada.Server.Routes
                 try
                 {
                     restart = String.IsNullOrWhiteSpace(administrativePermitId)
-                        ? await _operations.RestartMissionAsync(mission, title, description).ConfigureAwait(false)
+                        ? await _operations.RestartMissionAsync(mission, title, description, restartOptions).ConfigureAwait(false)
                         : await _operations.ConsumeAdministrativeRestartAsync(ctx, _admiral,
                             new GitService(_logging, database: _database), mission, administrativePermitId, title, description).ConfigureAwait(false);
                 }
@@ -1062,7 +1065,7 @@ namespace Armada.Server.Routes
             api => api
                 .WithTag("Missions")
                 .WithSummary("Restart a failed or cancelled mission")
-                .WithDescription("Resets a Failed or Cancelled mission back to Pending so it can be re-dispatched. Optionally update the title and description (instructions) before restarting. Clears captain assignment, branch, PR URL, and timing fields. Any other status is refused with 409; a LandingFailed mission keeps its produced work, and the refusal names retry-landing. A mission whose voyage is Complete or Cancelled is refused with 409 naming the voyage status. An eligible failed stage, or a dependent stage cancelled after it, can reopen a Failed voyage at the nearest verified upstream commit, or its own start when none exists; a stage an operator stopped reopens a Failed or Cancelled voyage the same way; cancelled downstream stages also return to Pending. Other ended-voyage cases require a new voyage or a rescue.")
+                .WithDescription("Resets a Failed or Cancelled mission back to Pending so it can be re-dispatched. Optionally update the title and description (instructions) before restarting. Clears captain assignment, branch, PR URL, and timing fields. Any other status is refused with 409; a LandingFailed mission keeps its produced work, and the refusal names retry-landing. A mission whose voyage is Complete or Cancelled is refused with 409 naming the voyage status. An eligible failed stage, or a dependent stage cancelled after it, can reopen a Failed voyage at the nearest verified upstream commit, or its own start when none exists; a stage an operator stopped reopens a Failed or Cancelled voyage the same way; cancelled downstream stages also return to Pending. Other ended-voyage cases require a new voyage or a rescue. Optional stageBudgetMinutes gives the restarted stage its own time budget (0 clears an earlier one); optional requestedCaptainId asks for a captain in the mission's tenant (an empty string clears the request).")
                 .WithParameter(OpenApiParameterMetadata.Path("id", "Mission ID (msn_ prefix)"))
                 .WithRequestBody(OpenApiJson.BodyFor<MissionRestartRequest>("Optional updated instructions", false))
                 .WithResponse(200, OpenApiJson.For<Mission>("Restarted mission"))

@@ -82,6 +82,17 @@ namespace Armada.Core.Services
         /// </summary>
         public const string NoEligibleCaptain = "no_eligible_captain";
 
+        /// <summary>
+        /// A disjoint-slice plan slice waits because its owned paths overlap, or it reads what another running slice
+        /// owns (or the other way round), or one of the two declares no owned paths.
+        /// </summary>
+        public const string SliceOverlap = "slice_overlap";
+
+        /// <summary>
+        /// A disjoint-slice plan slice waits because the plan's parallel slice limit is reached.
+        /// </summary>
+        public const string SliceParallelLimit = "slice_parallel_limit";
+
         #endregion
 
         #region Public-Methods

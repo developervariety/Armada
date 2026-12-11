@@ -63,6 +63,22 @@ namespace Armada.Server.Mcp
         public int? PreferenceRank { get; set; }
 
         /// <summary>
+        /// First-response timeout in milliseconds for this captain. Null leaves it unchanged; 0 clears it so the captain
+        /// inherits the endpoint or server value.
+        /// </summary>
+        public int? FirstResponseTimeoutMs { get; set; }
+
+        /// <summary>
+        /// Stage budget in minutes for this captain. Null leaves it unchanged; 0 clears it.
+        /// </summary>
+        public int? StageBudgetMinutes { get; set; }
+
+        /// <summary>
+        /// Overrun action: RerouteThenEscalate, WarnOnly or Fail. Null leaves it unchanged; an empty string clears it.
+        /// </summary>
+        public string? OverrunAction { get; set; }
+
+        /// <summary>
         /// Optional Mux config directory override.
         /// </summary>
         public string? MuxConfigDirectory { get; set; }

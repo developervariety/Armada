@@ -1266,7 +1266,9 @@ $convert$;"),
                 new SchemaMigration(158, "Persist durable mission launch intents", MissionLaunchIntentSchema.PostgresqlStatements),
                 new SchemaMigration(159, "Persist per-incident auto-close holds", IncidentAutoCloseHoldSchema.PostgresqlStatements),
                 new SchemaMigration(160, "Persist configured and discovered context windows on model endpoints", ModelEndpointContextSchema.PostgresqlStatements),
-                new SchemaMigration(161, "Persist typed stage submissions", StageSubmissionSchema.PostgresqlStatements)
+                new SchemaMigration(161, "Persist typed stage submissions", StageSubmissionSchema.PostgresqlStatements),
+                new SchemaMigration(162, "Persist stage time budgets and first-response timeouts", StageTimeSchema.PostgresqlStatements),
+                new SchemaMigration(163, "Persist plan slice caps, parallel slice limits and slice path ownership", PlanSizingParallelSchema.PostgresqlStatements)
             };
         }
 

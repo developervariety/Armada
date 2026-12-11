@@ -776,7 +776,9 @@ namespace Armada.Core.Database.Mysql
                 new SchemaMigration(158, "Persist durable mission launch intents", MissionLaunchIntentSchema.MysqlStatements),
                 new SchemaMigration(159, "Persist per-incident auto-close holds", IncidentAutoCloseHoldSchema.MysqlStatements),
                 new SchemaMigration(160, "Persist configured and discovered context windows on model endpoints", ModelEndpointContextSchema.MysqlStatements),
-                new SchemaMigration(161, "Persist typed stage submissions", StageSubmissionSchema.MysqlStatements)
+                new SchemaMigration(161, "Persist typed stage submissions", StageSubmissionSchema.MysqlStatements),
+                new SchemaMigration(162, "Persist stage time budgets and first-response timeouts", StageTimeSchema.MysqlStatements),
+                new SchemaMigration(163, "Persist plan slice caps, parallel slice limits and slice path ownership", PlanSizingParallelSchema.MysqlStatements)
             };
         }
 

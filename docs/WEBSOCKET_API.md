@@ -2158,10 +2158,14 @@ stages cancelled behind it run again.
   "id": "msn_abc123",
   "data": {
     "title": "Updated title",
-    "description": "Updated instructions"
+    "description": "Updated instructions",
+    "stageBudgetMinutes": 60,
+    "requestedCaptainId": "cpt_example"
   }
 }
 ```
+
+`stageBudgetMinutes` and `requestedCaptainId` are optional and behave as the REST restart fields of the same names.
 
 | Field | Type | Required | Description |
 |---|---|---|---|

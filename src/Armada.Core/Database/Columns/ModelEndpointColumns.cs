@@ -50,6 +50,7 @@ namespace Armada.Core.Database
             endpoint.DiscoveredContextUtc = row.NullableUtc("discovered_context_utc");
             endpoint.CreatedUtc = row.Utc("created_utc");
             endpoint.LastUpdateUtc = row.Utc("last_update_utc");
+            endpoint.FirstResponseTimeoutMs = row.NullableInt(StageTimeSchema.FirstResponseTimeoutColumn);
             return endpoint;
         }
 
@@ -85,7 +86,8 @@ namespace Armada.Core.Database
                 .Text("discovered_context_source", endpoint.DiscoveredContextSource)
                 .Utc("discovered_context_utc", endpoint.DiscoveredContextUtc)
                 .Utc("created_utc", endpoint.CreatedUtc)
-                .Utc("last_update_utc", endpoint.LastUpdateUtc);
+                .Utc("last_update_utc", endpoint.LastUpdateUtc)
+                .Int(StageTimeSchema.FirstResponseTimeoutColumn, endpoint.FirstResponseTimeoutMs);
         }
     }
 }

@@ -34,6 +34,7 @@ namespace Armada.Core.Database
             persona.Active = row.Bool("active");
             persona.CreatedUtc = row.Utc("created_utc");
             persona.LastUpdateUtc = row.Utc("last_update_utc");
+            StageTimeColumns.Read(row, persona);
             return persona;
         }
 
@@ -44,6 +45,7 @@ namespace Armada.Core.Database
         /// <param name="persona">Row to bind.</param>
         internal static void Write(StoredParameters parameters, Persona persona)
         {
+            StageTimeColumns.Write(parameters, persona);
             parameters
                 .Text("id", persona.Id)
                 .Text("tenant_id", persona.TenantId)

@@ -268,7 +268,7 @@ a title such as `64-bit support` remains a title, not ordinal 64.
 ### Structured Architect plans
 
 Architect output can also use a fenced `armada-plan` JSON contract with an
-explicit `contractVersion` of `2` or `3`. This format is opt-in; the default
+explicit `contractVersion` of `2`, `3` or `4`. This format is opt-in; the default
 Architect brief still requests mission markers. The parser and handoff use the
 same contract checks and the vessel's mission limit. The last structured revision
 is authoritative. An invalid, unsupported or unclosed last revision stops
@@ -281,6 +281,45 @@ an expected result, a verification method, and negative cases or a reason that
 none apply. Version 3 also links criteria to decisions and requires decision
 coverage. Optional numeric `dependsOn` values refer to earlier missions.
 The JSON format does not select a model; normal routing supplies that choice.
+
+Version 4 keeps every version 3 rule and lets each mission declare
+`ownedPaths` (the repository paths or globs the slice may change) and
+`readsPaths` (the paths it depends on but does not change). Paths are relative
+to the repository root; a path that climbs out of it, or an owned path under
+`.armada/`, rejects the plan. The slice brief lists both lists in a
+`Slice path ownership` section. Versions 2 and 3 have no path fields and keep
+their behaviour.
+
+A version 4 slice starts beside another running slice of the same voyage only
+when their owned paths are disjoint and neither owns a path the other reads.
+Glob overlap is checked per path segment (`*`, `?`, `**`), and a folder path
+overlaps everything below it; case is ignored on Windows and macOS. A slice
+that must wait is held with `slice_overlap` and names the running slice. A
+pipeline's `maxParallelSlices` caps how many version 4 slices run at once
+(null or `0` means no cap); a slice over the cap is held with
+`slice_parallel_limit`. Both holds show in the voyage blocker report. Work
+without declared paths, and the final integration mission, is not gated.
+
+### Plan sizing
+
+Before an Architect stage runs, Armada sizes the request without a model call.
+It reads the repository paths the request names, counts the lines of the ones
+that exist, and counts the ones that do not yet exist. When the request names
+no path it uses the request length, the tracked file count and the median size
+of recent commits. The result is a size class (`Small`, `Medium` or `Large`),
+recorded as `mission.architect_sized` and shown in a `Plan Sizing` section of
+the Architect brief with the slice cap.
+
+The slice cap is the pipeline's `maxArchitectSlices` when it is set (`0` means
+no cap), else the server setting for the size class:
+`ArchitectSliceCapSmall` (default 1), `ArchitectSliceCapMedium` (default 2) or
+`ArchitectSliceCapLarge` (default 4). A slice is every planned mission except
+the final integration mission. A versioned plan over the cap is sent back to
+the Architect once, with an `Architect Slice Cap Correction` section, and
+records `mission.architect_slice_correction`. A second plan over the cap is
+accepted and records `voyage.plan_over_cap`. The vessel's mission limit stays
+a hard limit and refuses a plan over it in every case. Legacy marker plans are
+not checked against the slice cap.
 
 A versioned plan with one slice contains a single `implementation` or
 `investigation` mission (`waitForOtherMissions` omitted or `false`) and adds

@@ -404,6 +404,18 @@ namespace Armada.Core.Services
 
             [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
             public bool WaitForOtherMissions { get; set; }
+
+            /// <summary>
+            /// Paths the slice owns (plan contract version 4), or null when the plan is not a disjoint-slice plan.
+            /// </summary>
+            [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+            public List<string>? OwnedPaths { get; set; } = null;
+
+            /// <summary>
+            /// Paths the slice reads (plan contract version 4), or null when the plan is not a disjoint-slice plan.
+            /// </summary>
+            [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+            public List<string>? ReadsPaths { get; set; } = null;
         }
 
         /// <summary>
@@ -968,6 +980,9 @@ namespace Armada.Core.Services
                     "The Architect plan runs this mission after the implementation work.", token).ConfigureAwait(false);
                 return false;
             }
+
+            // A disjoint-slice plan slice starts only beside running slices whose paths it does not touch.
+            if (await HoldForSliceGateAsync(mission, token).ConfigureAwait(false)) return false;
 
             // A runner-capacity hold is released only after its selected runner has been checked below.
             if (!IsHarborCapacityHold(mission) && !IsNoEligibleCaptainHold(mission)
@@ -4862,6 +4877,14 @@ namespace Armada.Core.Services
                 content += "\n";
             }
 
+            // An Architect is told how large the request measures and how many slices its plan may have.
+            string sizing = await BuildArchitectSizingSectionAsync(mission, vessel, worktreePath, token).ConfigureAwait(false);
+            if (!String.IsNullOrEmpty(sizing))
+            {
+                content += ledger.Track("mission.architect_sizing", sizing);
+                content += "\n";
+            }
+
             // A Judge whose commit already has a passing UnitTest Check cites it and runs only
             // focused tests; without one it runs the full suite. The section states which case applies, read
             // when the brief is written so a Judge re-run after its Checks resolve sees the current state.
@@ -7966,6 +7989,9 @@ namespace Armada.Core.Services
                     await RecordArchitectPlanFallbackAsync(completedMission, parsed.Count, parseResult.FallbackReason, token).ConfigureAwait(false);
                 if (parseResult.InvalidPlanReason != null)
                     _Logging.Warn(_Header + "architect " + completedMission.Id + " plan rejected: " + parseResult.InvalidPlanReason);
+                if (parsed.Count > 0 && parseResult.SliceCapExceeded
+                    && await HandleArchitectSliceOverCapAsync(completedMission, parseResult.SliceCount, parseResult.MaxSlices, token).ConfigureAwait(false))
+                    return false;
                 if (parsed.Count > 0)
                 {
                     await ProjectArchitectMissionsToLogAsync(completedMission, parsed, token).ConfigureAwait(false);
@@ -7996,6 +8022,8 @@ namespace Armada.Core.Services
                     nextMission.Description = architectFirstDesc;
                     nextMission.BranchName = null;
                     nextMission.StartFromRef = fanOutStartRef;
+                    nextMission.OwnedPaths = first.OwnedPaths;
+                    nextMission.ReadsPaths = first.ReadsPaths;
                     nextMission.LastUpdateUtc = DateTime.UtcNow;
                     await _Database.Missions.UpdateAsync(nextMission, token).ConfigureAwait(false);
                     await RetitleDependentChainAsync(voyageMissions, nextMission, first.Title, first.Description, token).ConfigureAwait(false);
@@ -8023,6 +8051,8 @@ namespace Armada.Core.Services
                         additionalWorker.DependsOnMissionId = completedMission.Id;
                         additionalWorker.BranchName = null;
                         additionalWorker.StartFromRef = fanOutStartRef;
+                        additionalWorker.OwnedPaths = parsed[i].OwnedPaths;
+                        additionalWorker.ReadsPaths = parsed[i].ReadsPaths;
                         // A read-only voyage must stay read-only end to end: missions spawned from an
                         // Architect's plan inherit the Architect mission's mode, so an audit or research
                         // voyage never silently turns its plan blocks into implementing missions.
@@ -15035,6 +15065,7 @@ namespace Armada.Core.Services
 
             RequestedCaptainAssignmentDecision? request = null;
             UsageRoutingSettings usagePolicy = _Settings.ModelTier.UsageRouting;
+            StageSpeedSnapshot? speed = idleCaptains.Count > 1 ? await ReadStageSpeedSnapshotAsync(mission, token).ConfigureAwait(false) : null;
             if (usagePolicy.Enabled)
             {
                 // Smart Routing: the Legacy Routing order, filtered by account usage and grouped by the persona's
@@ -15081,10 +15112,12 @@ namespace Armada.Core.Services
                     NarrowToLowestTier = narrow,
                     Capacity = _CapacityEscalation,
                     WorkText = t => ReadCapacityWorkTextAsync(mission!, t),
-                    UseCapacityCache = true
+                    UseCapacityCache = true,
+                    Speed = speed
                 }, token).ConfigureAwait(false);
 
                 Captain? usageSelected = PreferNonAuthor(decision.Candidates, judgeChainAuthors);
+                await EmitRoutingSpeedAsync(mission, usageSelected, decision.SpeedExplanation, token).ConfigureAwait(false);
                 if (usageSelected != null)
                     _Logging.Info(_Header + "smart routing selected captain " + usageSelected.Id + " for mission " + mission.Id + ": " + decision.Reason
                         + (decision.HasPersonaModels ? " (capacity " + decision.Capacity + ", " + decision.CapacitySource + ")" : String.Empty));
@@ -15112,14 +15145,17 @@ namespace Armada.Core.Services
 
             Captain? selected = idleCaptains.Count == 0
                 ? null
-                : SelectByModelAndPersona(mission, idleCaptains, request != null && request.Outcome == RequestedCaptainOutcomeEnum.FallbackByTier, judgeChainAuthors);
+                : SelectByModelAndPersona(mission, idleCaptains, request != null && request.Outcome == RequestedCaptainOutcomeEnum.FallbackByTier, judgeChainAuthors, speed);
+            if (selected != null && speed != null)
+                await EmitRoutingSpeedAsync(mission, selected,
+                    LegacyCaptainSelector.ExplainSpeed(_Settings.ModelTier, mission, idleCaptains, selected, speed), token).ConfigureAwait(false);
             await RecordRequestedCaptainOutcomeAsync(mission, request ?? new RequestedCaptainAssignmentDecision(), selected, token).ConfigureAwait(false);
             return selected;
         }
 
         // Legacy Routing over a gated pool; the selector is shared with Smart Routing's ordering. A Judge prefers an
         // admitted captain that wrote no earlier stage of its chain and takes an author only when none is admitted.
-        private Captain? SelectByModelAndPersona(Mission mission, List<Captain> idleCaptains, bool narrowToLowestTier, HashSet<string>? chainAuthors = null)
+        private Captain? SelectByModelAndPersona(Mission mission, List<Captain> idleCaptains, bool narrowToLowestTier, HashSet<string>? chainAuthors = null, StageSpeedSnapshot? speed = null)
         {
             if (chainAuthors != null && chainAuthors.Count > 0)
             {
@@ -15127,10 +15163,10 @@ namespace Armada.Core.Services
                 List<Captain> independent = idleCaptains
                     .Where(item => !excluded.ContainsKey(item.Id) && !chainAuthors.Contains(item.Id))
                     .ToList();
-                Captain? preferred = independent.Count == 0 ? null : LegacyCaptainSelector.Select(_Settings.ModelTier, mission, independent, narrowToLowestTier, n => Random.Shared.Next(n));
+                Captain? preferred = independent.Count == 0 ? null : LegacyCaptainSelector.Select(_Settings.ModelTier, mission, independent, narrowToLowestTier, n => Random.Shared.Next(n), speed);
                 if (preferred != null) return preferred;
             }
-            return LegacyCaptainSelector.Select(_Settings.ModelTier, mission, idleCaptains, narrowToLowestTier, n => Random.Shared.Next(n));
+            return LegacyCaptainSelector.Select(_Settings.ModelTier, mission, idleCaptains, narrowToLowestTier, n => Random.Shared.Next(n), speed);
         }
 
         // The first candidate that is not a chain author, or the first candidate when every one is an author.

@@ -64,8 +64,8 @@ namespace Armada.Core.Database.Postgresql.Implementations
                     {
                         cmd.Connection = conn;
                         cmd.Transaction = tx;
-                        cmd.CommandText = @"INSERT INTO pipelines (id, tenant_id, user_id, ownership_scope, name, description, is_built_in, active, created_utc, last_update_utc)
-                            VALUES (@id, @tenant_id, @user_id, @ownership_scope, @name, @description, @is_built_in, @active, @created_utc, @last_update_utc);";
+                        cmd.CommandText = @"INSERT INTO pipelines (id, tenant_id, user_id, ownership_scope, name, description, is_built_in, active, created_utc, last_update_utc, max_architect_slices, max_parallel_slices)
+                            VALUES (@id, @tenant_id, @user_id, @ownership_scope, @name, @description, @is_built_in, @active, @created_utc, @last_update_utc, @max_architect_slices, @max_parallel_slices);";
                         PipelineColumns.Write(PostgresqlDatabaseDriver.StoredBinder.For(cmd, "pipelines"), pipeline);
                         await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                     }
@@ -198,6 +198,8 @@ namespace Armada.Core.Database.Postgresql.Implementations
                             description = @description,
                             is_built_in = @is_built_in,
                             active = @active,
+                            max_architect_slices = @max_architect_slices,
+                            max_parallel_slices = @max_parallel_slices,
                             last_update_utc = @last_update_utc
                             WHERE id = @id;";
                         PipelineColumns.Write(PostgresqlDatabaseDriver.StoredBinder.For(cmd, "pipelines"), pipeline);
@@ -412,8 +414,8 @@ namespace Armada.Core.Database.Postgresql.Implementations
             {
                 cmd.Connection = conn;
                 cmd.Transaction = tx;
-                cmd.CommandText = @"INSERT INTO pipeline_stages (id, pipeline_id, stage_order, stage_position, persona_name, description, preferred_model, requires_review, review_deny_action)
-                    VALUES (@id, @pipeline_id, @stage_order, @stage_position, @persona_name, @description, @preferred_model, @requires_review, @review_deny_action);";
+                cmd.CommandText = @"INSERT INTO pipeline_stages (id, pipeline_id, stage_order, stage_position, persona_name, description, preferred_model, requires_review, review_deny_action, first_response_timeout_ms, stage_budget_minutes, overrun_action)
+                    VALUES (@id, @pipeline_id, @stage_order, @stage_position, @persona_name, @description, @preferred_model, @requires_review, @review_deny_action, @first_response_timeout_ms, @stage_budget_minutes, @overrun_action);";
                 PipelineColumns.WriteStage(PostgresqlDatabaseDriver.StoredBinder.For(cmd, "pipeline_stages"), stage);
                 StoredValueBinder.Value(cmd, "@stage_position", position);
                 await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);

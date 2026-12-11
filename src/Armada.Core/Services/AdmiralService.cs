@@ -2726,6 +2726,10 @@ namespace Armada.Core.Services
                 HealthLoopMaintenanceStep.EveryCycles("stage watchdog recovery", () => 1,
                     async token => await RecoverStageWatchdogMissionsAsync(token).ConfigureAwait(false)),
 
+                // Stage time budgets and first-response timeouts: warn, reroute, raise the tier floor, or fail.
+                HealthLoopMaintenanceStep.EveryCycles("stage time budget", () => 1,
+                    async token => await CheckStageTimeBudgetsAsync(token).ConfigureAwait(false)),
+
                 HealthLoopMaintenanceStep.EveryCycles("voyage completion check", () => 1,
                     async token => await CheckVoyageCompletionsAsync(token).ConfigureAwait(false)),
 

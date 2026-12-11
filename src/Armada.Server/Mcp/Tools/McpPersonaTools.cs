@@ -48,6 +48,9 @@ namespace Armada.Server.Mcp.Tools
                         minimumTier = new { type = "string", @enum = new[] { "Economy", "Standard", "Premium" }, description = "Minimum capability tier; omit or pass null for no floor." },
                         defaultCaptainId = new { type = "string", description = "Captain id missions of this persona prefer. Omit or pass null or empty for none. Refused with default_captain_not_found for an id outside the caller's tenant and default_captain_persona_locked for a captain whose AllowedPersonas excludes the persona; a refused create writes nothing." },
                         defaultPlaybooks = DefaultPlaybooksSchema(),
+                        firstResponseTimeoutMs = new { type = "integer", description = "Milliseconds a run may take before its first output (1000 to 3600000). Pass null to clear; omit to leave unchanged." },
+                        stageBudgetMinutes = new { type = "integer", description = "Minutes one captain may spend on the stage across its runs (1 to 1440). Pass null to clear; omit to leave unchanged." },
+                        overrunAction = new { type = "string", @enum = new[] { "RerouteThenEscalate", "WarnOnly", "Fail" }, description = "What happens on a budget or first-response overrun. Pass null to clear; omit to leave unchanged." },
                         active = new { type = "boolean", description = "Whether the persona is active (default true)" },
                         ownershipScope = new { type = "string", @enum = new[] { "TenantWide", "UserSpecific" }, description = "Who may see the record inside its tenant. An administrator's choice is kept (TenantWide when omitted); any other caller's record is UserSpecific." }
                     },
@@ -95,6 +98,9 @@ namespace Armada.Server.Mcp.Tools
                         minimumTier = new { type = "string", @enum = new[] { "Economy", "Standard", "Premium" }, description = "Minimum capability tier. Pass null to clear it; omit to leave it unchanged." },
                         defaultCaptainId = new { type = "string", description = "Captain id missions of this persona prefer. Null or empty clears it; omit to leave it unchanged. Refused with default_captain_not_found for an id outside the persona's tenant and default_captain_persona_locked for a captain whose AllowedPersonas excludes the persona.", emptyStringClears = true },
                         defaultPlaybooks = DefaultPlaybooksSchema(),
+                        firstResponseTimeoutMs = new { type = "integer", description = "Milliseconds a run may take before its first output (1000 to 3600000). Pass null to clear; omit to leave unchanged." },
+                        stageBudgetMinutes = new { type = "integer", description = "Minutes one captain may spend on the stage across its runs (1 to 1440). Pass null to clear; omit to leave unchanged." },
+                        overrunAction = new { type = "string", @enum = new[] { "RerouteThenEscalate", "WarnOnly", "Fail" }, description = "What happens on a budget or first-response overrun. Pass null to clear; omit to leave unchanged." },
                         active = new { type = "boolean", description = "Whether the persona is active" }
                     },
                     required = new[] { "name" }

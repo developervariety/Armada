@@ -41,6 +41,7 @@
     "Captain Stall Decision": "Process-global: registers a synthetic process in the static process supervisor.",
     "MCP Typed Decision Tools": "Process-global: resets the static tool budget.",
     "Check Run Output Projection": "Process-global: measures GC.GetTotalAllocatedBytes across a read, which counts every thread in the process.",
-    "Historical Timeline Memory": "Process-global: measures GC.GetTotalAllocatedBytes across a read, which counts every thread in the process."
+    "Historical Timeline Memory": "Process-global: measures GC.GetTotalAllocatedBytes across a read, which counts every thread in the process.",
+    "Stage Time Budget": "Process-global: records and clears StageTimeObservations, the in-memory first-response windows and OverBudget registry that the admiral health loop and voyage blockers share."
   }
 }

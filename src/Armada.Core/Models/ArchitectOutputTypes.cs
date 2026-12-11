@@ -68,6 +68,14 @@ namespace Armada.Core.Models
 
         /// <summary>Full mission brief markdown (the description: | block body).</summary>
         public string Description { get; set; } = "";
+
+        /// <summary>Paths or globs the slice owns (contract version 4), or null when the plan declares none.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<string>? OwnedPaths { get; set; }
+
+        /// <summary>Paths or globs the slice reads (contract version 4), or null when the plan declares none.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<string>? ReadsPaths { get; set; }
     }
 
     /// <summary>Single structural-failure error from parsing an Architect's output.</summary>
@@ -102,5 +110,17 @@ namespace Armada.Core.Models
         /// otherwise 0.
         /// </summary>
         public int RecommendedSubVoyages { get; set; }
+
+        /// <summary>Number of plan slices: every mission except a final integration mission.</summary>
+        public int SliceCount { get; set; }
+
+        /// <summary>Slice cap the plan was checked against; 0 means no cap.</summary>
+        public int MaxSlices { get; set; }
+
+        /// <summary>
+        /// True when the plan has more slices than <see cref="MaxSlices"/>. The verdict stays Valid: the caller decides
+        /// whether to ask for a smaller plan or accept this one.
+        /// </summary>
+        public bool SliceCapExceeded { get; set; }
     }
 }

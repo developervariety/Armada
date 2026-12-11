@@ -54,6 +54,9 @@ namespace Armada.Core.Enums
         Failed,
 
         /// <summary>No rule explains the stage's state.</summary>
-        Unknown
+        Unknown,
+
+        /// <summary>The running stage used its stage time budget and stays on its captain (warn only, a pin, or no higher tier).</summary>
+        OverBudget
     }
 }

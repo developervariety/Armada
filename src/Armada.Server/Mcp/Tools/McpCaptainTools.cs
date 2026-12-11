@@ -96,6 +96,9 @@ namespace Armada.Server.Mcp.Tools
                         preferredPersona = new { type = "string", description = "Preferred persona for dispatch routing priority" },
                         tier = new { type = "string", description = "Capability tier: Economy, Standard, or Premium. Omit or send an empty string to classify the tier from the model name." },
                         preferenceRank = new { type = "integer", description = "Preference rank within the tier (-1000 to 1000); a higher rank is tried first. Default 0." },
+                        firstResponseTimeoutMs = new { type = "integer", description = "Milliseconds a run may take before its first output (1000 to 3600000); 0 clears it so the endpoint or server value applies." },
+                        stageBudgetMinutes = new { type = "integer", description = "Minutes this captain may spend on one stage across its runs (1 to 1440); 0 clears it." },
+                        overrunAction = new { type = "string", emptyStringClears = true, description = "What happens on a budget or first-response overrun: RerouteThenEscalate, WarnOnly or Fail. Empty string clears it." },
                         muxConfigDirectory = new { type = "string", description = "Optional Mux config directory override" },
                         muxEndpoint = new { type = "string", description = "Named Mux endpoint for this captain" },
                         muxBaseUrl = new { type = "string", description = "Optional Mux base URL override" },
@@ -128,6 +131,8 @@ namespace Armada.Server.Mcp.Tools
                     captain.PreferredPersona = request.PreferredPersona;
                     string? createTierError = ApplyTierArguments(captain, request.Tier, request.PreferenceRank);
                     if (createTierError != null) return CreateToolErrorResponse(createTierError);
+                    string? createStageTimeError = ApplyStageTimeArguments(captain, request.FirstResponseTimeoutMs, request.StageBudgetMinutes, request.OverrunAction);
+                    if (createStageTimeError != null) return CreateToolErrorResponse(createStageTimeError);
                     if (request.DefaultPlaybooks != null)
                         captain.DefaultPlaybooks = SerializeDefaultPlaybooks(request.DefaultPlaybooks);
                     string? reasoningValidationError = CaptainRuntimeOptions.ValidateReasoningEffort(captain.Runtime, request.ReasoningEffort);
@@ -165,6 +170,9 @@ namespace Armada.Server.Mcp.Tools
                         preferredPersona = new { type = "string", description = "Preferred persona for dispatch routing priority" },
                         tier = new { type = "string", emptyStringClears = true, description = "Capability tier: Economy, Standard, or Premium. Empty string classifies the tier from the model name; null leaves it unchanged." },
                         preferenceRank = new { type = "integer", description = "Preference rank within the tier (-1000 to 1000); a higher rank is tried first. Null leaves it unchanged." },
+                        firstResponseTimeoutMs = new { type = "integer", description = "Milliseconds a run may take before its first output (1000 to 3600000); 0 clears it so the endpoint or server value applies." },
+                        stageBudgetMinutes = new { type = "integer", description = "Minutes this captain may spend on one stage across its runs (1 to 1440); 0 clears it." },
+                        overrunAction = new { type = "string", emptyStringClears = true, description = "What happens on a budget or first-response overrun: RerouteThenEscalate, WarnOnly or Fail. Empty string clears it." },
                         muxConfigDirectory = new { type = "string", emptyStringClears = true, description = "Optional Mux config directory override; empty string clears it" },
                         muxEndpoint = new { type = "string", emptyStringClears = true, description = "Named Mux endpoint; empty string clears it" },
                         muxBaseUrl = new { type = "string", emptyStringClears = true, description = "Optional Mux base URL override; empty string clears it" },
@@ -208,6 +216,8 @@ namespace Armada.Server.Mcp.Tools
                         captain.PreferredPersona = request.PreferredPersona;
                     string? updateTierError = ApplyTierArguments(captain, request.Tier, request.PreferenceRank);
                     if (updateTierError != null) return CreateToolErrorResponse(updateTierError);
+                    string? updateStageTimeError = ApplyStageTimeArguments(captain, request.FirstResponseTimeoutMs, request.StageBudgetMinutes, request.OverrunAction);
+                    if (updateStageTimeError != null) return CreateToolErrorResponse(updateStageTimeError);
                     if (request.DefaultPlaybooks != null)
                         captain.DefaultPlaybooks = SerializeDefaultPlaybooks(request.DefaultPlaybooks);
                     if (request.ReasoningEffort != null)
@@ -494,6 +504,28 @@ namespace Armada.Server.Mcp.Tools
             return null;
         }
 
+        // Stage time arguments: null leaves a field unchanged, 0 (or an empty action) clears it.
+        private static string? ApplyStageTimeArguments(Captain captain, int? firstResponseTimeoutMs, int? stageBudgetMinutes, string? overrunAction)
+        {
+            if (firstResponseTimeoutMs.HasValue)
+            {
+                if (firstResponseTimeoutMs.Value < 0) return "firstResponseTimeoutMs must be 0 (clear) or a positive number of milliseconds";
+                captain.FirstResponseTimeoutMs = firstResponseTimeoutMs.Value == 0 ? null : firstResponseTimeoutMs.Value;
+            }
+            if (stageBudgetMinutes.HasValue)
+            {
+                if (stageBudgetMinutes.Value < 0) return "stageBudgetMinutes must be 0 (clear) or a positive number of minutes";
+                captain.StageBudgetMinutes = stageBudgetMinutes.Value == 0 ? null : stageBudgetMinutes.Value;
+            }
+            if (overrunAction != null)
+            {
+                if (String.IsNullOrWhiteSpace(overrunAction)) captain.OverrunAction = null;
+                else if (Enum.TryParse<OverrunActionEnum>(overrunAction.Trim(), true, out OverrunActionEnum parsed) && Enum.IsDefined(parsed)) captain.OverrunAction = parsed;
+                else return "overrunAction must be RerouteThenEscalate, WarnOnly or Fail";
+            }
+            return null;
+        }
+
         private static string? ApplyTierArguments(Captain captain, string? tier, int? preferenceRank)
         {
             if (tier != null)
@@ -592,6 +624,9 @@ namespace Armada.Server.Mcp.Tools
                 QuarantineUntilUtc = captain.QuarantineUntilUtc,
                 QuarantineReason = captain.QuarantineReason,
                 DefaultPlaybooks = captain.DefaultPlaybooks,
+                FirstResponseTimeoutMs = captain.FirstResponseTimeoutMs,
+                StageBudgetMinutes = captain.StageBudgetMinutes,
+                OverrunAction = captain.OverrunAction,
                 CreatedUtc = captain.CreatedUtc,
                 LastUpdateUtc = captain.LastUpdateUtc
             };

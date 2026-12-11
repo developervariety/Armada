@@ -9,7 +9,7 @@ namespace Armada.Core.Models
     /// into this one allow-list, so ownership, built-in status, identifiers and timestamps can never come from
     /// a request body. On update a field left out keeps its stored value.
     /// </summary>
-    public class PersonaWriteRequest
+    public class PersonaWriteRequest : IStageTimeWriteRequest
     {
         #region Public-Members
 
@@ -94,12 +94,74 @@ namespace Armada.Core.Models
         /// </summary>
         public bool? Specialist { get; set; } = null;
 
+
+        /// <summary>
+        /// First-response timeout in milliseconds. Omitted leaves it unchanged; an explicit null clears it.
+        /// </summary>
+        public int? FirstResponseTimeoutMs
+        {
+            get => _FirstResponseTimeoutMs;
+            set
+            {
+                _FirstResponseTimeoutMs = value;
+                FirstResponseTimeoutMsSupplied = true;
+            }
+        }
+
+        /// <summary>
+        /// True when the request named <see cref="FirstResponseTimeoutMs"/>, including an explicit null.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool FirstResponseTimeoutMsSupplied { get; private set; } = false;
+
+        /// <summary>
+        /// Stage budget in minutes. Omitted leaves it unchanged; an explicit null clears it.
+        /// </summary>
+        public int? StageBudgetMinutes
+        {
+            get => _StageBudgetMinutes;
+            set
+            {
+                _StageBudgetMinutes = value;
+                StageBudgetMinutesSupplied = true;
+            }
+        }
+
+        /// <summary>
+        /// True when the request named <see cref="StageBudgetMinutes"/>, including an explicit null.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool StageBudgetMinutesSupplied { get; private set; } = false;
+
+        /// <summary>
+        /// Overrun action. Omitted leaves it unchanged; an explicit null clears it.
+        /// </summary>
+        public OverrunActionEnum? OverrunAction
+        {
+            get => _OverrunAction;
+            set
+            {
+                _OverrunAction = value;
+                OverrunActionSupplied = true;
+            }
+        }
+
+        /// <summary>
+        /// True when the request named <see cref="OverrunAction"/>, including an explicit null.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool OverrunActionSupplied { get; private set; } = false;
+
         #endregion
 
         #region Private-Members
 
         private CaptainTierEnum? _MinimumTier = null;
         private string? _DefaultCaptainId = null;
+
+        private int? _FirstResponseTimeoutMs = null;
+        private int? _StageBudgetMinutes = null;
+        private OverrunActionEnum? _OverrunAction = null;
 
         #endregion
 

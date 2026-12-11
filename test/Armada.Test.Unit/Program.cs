@@ -539,6 +539,14 @@ namespace Armada.Test.Unit
             runner.AddSuite(new MissionUnassignableEscalationTests());
             runner.AddSuite(new TraceRecorderTests());
 
+            // Wave 3B-2
+            runner.AddSuite(new Armada.Test.Unit.Suites.Services.StageTimeBudgetTests());
+            runner.AddSuite(new Armada.Test.Unit.Suites.Services.SliceOwnershipGateTests());
+            runner.AddSuite(new Armada.Test.Unit.Suites.Services.ArchitectPlanSizingTests());
+            runner.AddSuite(new Armada.Test.Unit.Suites.Services.StageSpeedRoutingTests());
+            runner.AddSuite(new Armada.Test.Unit.Suites.Services.LandingConflictReworkTests());
+            runner.AddSuite(new Armada.Test.Unit.Suites.Database.StageTimeSliceSchemaTests());
+
             runner.VerifyRegistration(typeof(Program).Assembly);
 
             // The weight table and serial list are loaded for every run, so a stale serial entry fails a

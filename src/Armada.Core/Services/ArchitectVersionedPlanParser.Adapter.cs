@@ -25,7 +25,9 @@ namespace Armada.Core.Services
                     Title = source.Title ?? "",
                     Description = DescribeMission(plan, source),
                     DependsOnMissionAlias = source.DependsOn.HasValue ? "M" + source.DependsOn.Value : "",
-                    WaitForOtherMissions = source.WaitForOtherMissions
+                    WaitForOtherMissions = source.WaitForOtherMissions,
+                    OwnedPaths = plan.ContractVersion == 4 ? SliceOwnershipGate.NormalizeList(source.OwnedPaths) : null,
+                    ReadsPaths = plan.ContractVersion == 4 ? SliceOwnershipGate.NormalizeList(source.ReadsPaths) : null
                 });
             }
             if (result.Missions.Count > maxMissions)
@@ -51,6 +53,15 @@ namespace Armada.Core.Services
                 AppendCriterion(text, plan, criterion);
             text.Append("\n## Required validation commands\n");
             foreach (string command in mission.ValidationCommands) text.Append("- ").Append(command).Append('\n');
+            if (plan.ContractVersion == 4)
+            {
+                List<string> owned = SliceOwnershipGate.NormalizeList(mission.OwnedPaths);
+                List<string> reads = SliceOwnershipGate.NormalizeList(mission.ReadsPaths);
+                text.Append("\n## Slice path ownership\n");
+                text.Append(owned.Count == 0 ? "- Owns: none declared; this slice runs alone\n" : "- Owns: " + String.Join(", ", owned) + "\n");
+                if (reads.Count > 0) text.Append("- Reads: ").Append(String.Join(", ", reads)).Append('\n');
+                text.Append("Change only files under the paths this slice owns.\n");
+            }
             return text.ToString();
         }
 
@@ -59,7 +70,7 @@ namespace Armada.Core.Services
             text.Append("- ").Append(criterion.Id).Append(" [").Append(String.Join(", ", criterion.RequirementIds)).Append("]: ")
                 .Append(criterion.Scenario).Append("\n  Expected: ").Append(criterion.Expected)
                 .Append("\n  Verify: ").Append(criterion.Verification).Append('\n');
-            if (plan.ContractVersion == 3)
+            if (plan.ContractVersion >= 3)
                 text.Append("  Decisions checked: ").Append(criterion.DecisionIndexes!.Count == 0 ? "none (general check)"
                     : String.Join(", ", criterion.DecisionIndexes.Select(index => "D" + index))).Append('\n');
             foreach (string negative in criterion.NegativeCases!) text.Append("  Failure/boundary: ").Append(negative).Append('\n');

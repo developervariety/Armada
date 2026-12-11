@@ -195,6 +195,8 @@ namespace Armada.Core.Services
                     mission.VesselId,
                     mission.VoyageId,
                     mission.ResearchReplayId,
+                    mission.OwnedPaths,
+                    mission.ReadsPaths,
                     mission.AdmissionWriteRevision,
                     mission.AdmissionWriteJson,
                     mission.IntegrationBarrierWriteRevision,

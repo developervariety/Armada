@@ -27,8 +27,15 @@ namespace Armada.Core.Services
             foreach (string? source in sources)
             {
                 if (String.IsNullOrWhiteSpace(source) || !ArchitectVersionedPlanParser.ContainsPlanFence(source)) continue;
-                result.Missions = CarryReadContract(architectMission, ParseVersionedArchitectOutput(source, maximum, out string? failure));
+                ArchitectSliceCapDecision sliceCap = await ResolveArchitectSliceCapAsync(architectMission, token).ConfigureAwait(false);
+                result.Missions = CarryReadContract(architectMission, ParseVersionedArchitectOutput(source, maximum, sliceCap.Cap, out string? failure, out ArchitectParseResult? parsed));
                 if (result.Missions.Count == 0) result.InvalidPlanReason = failure;
+                if (parsed != null)
+                {
+                    result.SliceCount = parsed.SliceCount;
+                    result.MaxSlices = parsed.MaxSlices;
+                    result.SliceCapExceeded = parsed.SliceCapExceeded;
+                }
                 return result;
             }
 
@@ -78,8 +85,15 @@ namespace Armada.Core.Services
         private static List<ParsedArchitectMission> ParseVersionedArchitectOutput(
             string source, int maximum, out string? failureReason)
         {
+            return ParseVersionedArchitectOutput(source, maximum, 0, out failureReason, out _);
+        }
+
+        private static List<ParsedArchitectMission> ParseVersionedArchitectOutput(
+            string source, int maximum, int maxSlices, out string? failureReason, out ArchitectParseResult? parsedResult)
+        {
             failureReason = null;
-            ArchitectParseResult result = new ArchitectOutputParser().Parse(source, maximum);
+            ArchitectParseResult result = new ArchitectOutputParser().Parse(source, maximum, maxSlices);
+            parsedResult = result;
             if (result.Verdict != ArchitectParseVerdict.Valid)
             {
                 failureReason = result.Errors.Count > 0
@@ -97,7 +111,9 @@ namespace Armada.Core.Services
                     Title = entry.Title,
                     Description = ArchitectDerivedBriefPreamble + "\n\n" + entry.Description,
                     DependsOnReference = entry.DependsOnMissionAlias,
-                    WaitForOtherMissions = entry.WaitForOtherMissions
+                    WaitForOtherMissions = entry.WaitForOtherMissions,
+                    OwnedPaths = entry.OwnedPaths,
+                    ReadsPaths = entry.ReadsPaths
                 };
                 parsed.Add(mission);
             }

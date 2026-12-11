@@ -49,6 +49,7 @@ namespace Armada.Core.Database
             captain.DefaultPlaybooks = row.NullableText("default_playbooks");
             captain.CreatedUtc = row.Utc("created_utc");
             captain.LastUpdateUtc = row.Utc("last_update_utc");
+            StageTimeColumns.Read(row, captain);
             return captain;
         }
 
@@ -60,6 +61,7 @@ namespace Armada.Core.Database
         internal static void Write(StoredParameters parameters, Captain captain)
         {
             if (captain.Tier.HasValue && !System.Enum.IsDefined(captain.Tier.Value)) throw new System.ArgumentOutOfRangeException(nameof(captain), "Captain tier is not a defined member.");
+            StageTimeColumns.Write(parameters, captain);
             parameters
                 .Text("id", captain.Id)
                 .Text("tenant_id", captain.TenantId)

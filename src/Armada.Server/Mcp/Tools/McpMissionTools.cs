@@ -447,7 +447,9 @@ namespace Armada.Server.Mcp.Tools
                         missionId = new { type = "string", description = "Mission ID (msn_ prefix)" },
                         title = new { type = "string", description = "Optional new title. Omit to keep original." },
                         description = new { type = "string", description = "Optional new description/instructions. Omit to keep original." },
-                        administrativeRestartPermitId = new { type = "string", description = "Explicit exact-owner one-use administrative recovery permit. Omit for ordinary restart." }
+                        administrativeRestartPermitId = new { type = "string", description = "Explicit exact-owner one-use administrative recovery permit. Omit for ordinary restart." },
+                        stageBudgetMinutes = new { type = "integer", description = "Optional stage time budget in minutes for the restarted stage (1 to 1440). It wins over the stage, persona, captain and server budgets until the next restart. 0 clears an earlier restart budget." },
+                        requestedCaptainId = new { type = "string", description = "Optional captain the restarted mission asks for (cpt_ prefix), in the mission's tenant. An empty string clears the request. A requested captain is never rerouted for time." }
                     },
                     required = new[] { "missionId" }
                 },
@@ -465,7 +467,8 @@ namespace Armada.Server.Mcp.Tools
                     try
                     {
                         restart = String.IsNullOrWhiteSpace(request.AdministrativeRestartPermitId)
-                            ? await missionOperations.RestartMissionAsync(mission, request.Title, request.Description).ConfigureAwait(false)
+                            ? await missionOperations.RestartMissionAsync(mission, request.Title, request.Description,
+                                new MissionRestartOptions { StageBudgetMinutes = request.StageBudgetMinutes, RequestedCaptainId = request.RequestedCaptainId }).ConfigureAwait(false)
                             : await missionOperations.ConsumeAdministrativeRestartAsync(McpCallerContext.Require(), admiral, git,
                                 mission, request.AdministrativeRestartPermitId, request.Title, request.Description).ConfigureAwait(false);
                     }

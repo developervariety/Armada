@@ -8,7 +8,7 @@ namespace Armada.Core.Models
     /// <summary>
     /// A worker agent instance executing missions.
     /// </summary>
-    public class Captain
+    public class Captain : IStageTimeOverride
     {
         #region Public-Members
 
@@ -251,6 +251,32 @@ namespace Armada.Core.Models
         /// </summary>
         public DateTime LastUpdateUtc { get; set; } = DateTime.UtcNow;
 
+
+        /// <summary>
+        /// Milliseconds a run may take before its first output, or null to inherit from the next level. Clamped to
+        /// [1000, 3600000].
+        /// </summary>
+        public int? FirstResponseTimeoutMs
+        {
+            get => _FirstResponseTimeoutMs;
+            set => _FirstResponseTimeoutMs = StageTimeLimits.ClampFirstResponseTimeoutMs(value);
+        }
+
+        /// <summary>
+        /// Minutes one captain may spend on a stage across its runs, or null to inherit from the next level. Clamped
+        /// to [1, 1440].
+        /// </summary>
+        public int? StageBudgetMinutes
+        {
+            get => _StageBudgetMinutes;
+            set => _StageBudgetMinutes = StageTimeLimits.ClampStageBudgetMinutes(value);
+        }
+
+        /// <summary>
+        /// What happens when the stage budget or the first-response timeout is exceeded, or null to inherit.
+        /// </summary>
+        public OverrunActionEnum? OverrunAction { get; set; } = null;
+
         #endregion
 
         #region Private-Members
@@ -261,6 +287,9 @@ namespace Armada.Core.Models
         private string? _ModelEndpointId = null;
         private int _PreferenceRank = 0;
         private int? _ProcessId = null;
+
+        private int? _FirstResponseTimeoutMs = null;
+        private int? _StageBudgetMinutes = null;
 
         #endregion
 

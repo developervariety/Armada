@@ -98,8 +98,25 @@ The eligible captains are ordered by these keys, first key first:
    its own `apiBaseUrl` on a non-OpenCode runtime goes before a native captain.
 5. **Preferred persona.** A captain whose `PreferredPersona` is the mission's
    persona goes first.
-6. **Random tie.** Among captains equal on every key, Armada picks a model at
+6. **Stage speed.** Among captains equal on every key above, when every one of
+   them has stage-speed figures for the mission's persona, the captain with
+   the lowest median stage duration goes first.
+7. **Random tie.** Among captains equal on every key, Armada picks a model at
    random, so a model with more captains is not favoured.
+
+Stage-speed figures are the median (p50) and p95 durations of each captain's
+last `StageSpeed.ObservationWindow` (default 50) completed attempts per persona.
+Evaluation missions and attempts with no mission are left out. A captain needs
+`StageSpeed.MinimumSamples` (default 3) attempts before its figures take part.
+`StageSpeed.Strategy` sets how they are used: `TieBreak` (default) applies
+them only as key 6; `Fastest` makes the median duration the first key inside
+a tier, with captains without figures last; `Off` ignores them. Speed never
+removes a captain from the pool, so it is never a filter. When speed decides a
+choice, Armada records `mission.routing_speed` with the chosen captain and the
+slower captains it passed over, and Smart Routing reports those captains with
+the reason `SlowerStageDuration` in its `stage_speed` layer. The figures are
+read from `GET /api/v1/stage-speed`, `GET /api/v1/captains/{id}/stage-speed` and
+the `armada_stage_speed` MCP tool.
 
 A retry avoids the captains on its retry skip list while another eligible
 captain remains. A Challenger's stored same-model exclusions are hard constraints:

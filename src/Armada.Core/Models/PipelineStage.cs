@@ -7,7 +7,7 @@ namespace Armada.Core.Models
     /// <summary>
     /// A single stage within a pipeline, associating a persona with an execution order.
     /// </summary>
-    public class PipelineStage
+    public class PipelineStage : IStageTimeOverride
     {
         #region Public-Members
 
@@ -76,6 +76,32 @@ namespace Armada.Core.Models
         /// </summary>
         public string? PreferredModel { get; set; } = null;
 
+
+        /// <summary>
+        /// Milliseconds a run may take before its first output, or null to inherit from the next level. Clamped to
+        /// [1000, 3600000].
+        /// </summary>
+        public int? FirstResponseTimeoutMs
+        {
+            get => _FirstResponseTimeoutMs;
+            set => _FirstResponseTimeoutMs = StageTimeLimits.ClampFirstResponseTimeoutMs(value);
+        }
+
+        /// <summary>
+        /// Minutes one captain may spend on a stage across its runs, or null to inherit from the next level. Clamped
+        /// to [1, 1440].
+        /// </summary>
+        public int? StageBudgetMinutes
+        {
+            get => _StageBudgetMinutes;
+            set => _StageBudgetMinutes = StageTimeLimits.ClampStageBudgetMinutes(value);
+        }
+
+        /// <summary>
+        /// What happens when the stage budget or the first-response timeout is exceeded, or null to inherit.
+        /// </summary>
+        public OverrunActionEnum? OverrunAction { get; set; } = null;
+
         #endregion
 
         #region Private-Members
@@ -83,6 +109,9 @@ namespace Armada.Core.Models
         private string _Id = Constants.IdGenerator.GenerateKSortable("pps_", 24);
         private int _Order = 1;
         private string _PersonaName = "Worker";
+
+        private int? _FirstResponseTimeoutMs = null;
+        private int? _StageBudgetMinutes = null;
 
         #endregion
 

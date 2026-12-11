@@ -35,6 +35,12 @@ namespace Armada.Core.Services
         /// <summary>The mission pins a concrete model that another idle captain runs.</summary>
         public const string ReasonModelPinMismatch = "model_pin_mismatch";
 
+        /// <summary>The captain lost a choice it was otherwise equal for on a slower median stage duration.</summary>
+        public const string ReasonSlowerStageDuration = "SlowerStageDuration";
+
+        /// <summary>Event recorded when stage speed decided a captain choice.</summary>
+        public const string RoutingSpeedEventType = "mission.routing_speed";
+
         #endregion
 
         #region Public-Methods
@@ -73,6 +79,26 @@ namespace Armada.Core.Services
         /// <returns>The selected captain, or null.</returns>
         public static Captain? Select(ModelTierSettings tiers, Mission mission, List<Captain> idleCaptains, bool narrowToLowestTier, Func<int, int> randomPick)
         {
+            return Select(tiers, mission, idleCaptains, narrowToLowestTier, randomPick, null);
+        }
+
+        /// <summary>
+        /// Pick one captain as <see cref="Select(ModelTierSettings, Mission, List{Captain}, bool, Func{int, int})"/> does,
+        /// with stage speed as an ordering key inside a tier. Under <see cref="StageSpeedStrategyEnum.TieBreak"/> speed
+        /// decides only between captains equal on every other key that all have figures; under
+        /// <see cref="StageSpeedStrategyEnum.Fastest"/> it ranks a tier's captains first, with captains that have no
+        /// figures after those that do. Speed never removes a captain, and eligibility, the tier floor, pins and the
+        /// retry skip list apply before it. A null or inactive snapshot selects exactly as without one.
+        /// </summary>
+        /// <param name="tiers">Model tier settings.</param>
+        /// <param name="mission">The mission being assigned.</param>
+        /// <param name="idleCaptains">The gated, idle candidate pool.</param>
+        /// <param name="narrowToLowestTier">True when a requested-captain tier fallback keeps only the lowest tier present.</param>
+        /// <param name="randomPick">Returns an index below its argument; used for equal peers.</param>
+        /// <param name="speed">Stage speed of the mission's persona, or null.</param>
+        /// <returns>The selected captain, or null.</returns>
+        public static Captain? Select(ModelTierSettings tiers, Mission mission, List<Captain> idleCaptains, bool narrowToLowestTier, Func<int, int> randomPick, StageSpeedSnapshot? speed)
+        {
             if (tiers == null) throw new ArgumentNullException(nameof(tiers));
             if (mission == null) throw new ArgumentNullException(nameof(mission));
             if (idleCaptains == null) throw new ArgumentNullException(nameof(idleCaptains));
@@ -95,7 +121,7 @@ namespace Armada.Core.Services
                     && allowedTiers.Contains(CaptainTierSelector.EffectiveTier(c))).ToList();
                 if (pinned.Count == 0) return null;
                 if (narrowToLowestTier) pinned = RequestedCaptainAssignmentRule.NarrowToLowestTier(pinned);
-                return PickAvoidingRetrySkips(tiers, mission, pinned, randomPick);
+                return PickAvoidingRetrySkips(tiers, mission, pinned, randomPick, speed);
             }
 
             if (eligible.Count == 0) return null;
@@ -113,7 +139,7 @@ namespace Armada.Core.Services
                         .Where(c => CaptainTierSelector.EffectiveTier(c) == tier)
                         .Where(c => allowSkipped || !MissionService.IsCaptainOnRetrySkipList(mission.RetrySkipCaptainIds, c.Id))
                         .ToList();
-                    if (inTier.Count > 0) return Pick(tiers, mission, inTier, randomPick);
+                    if (inTier.Count > 0) return Pick(tiers, mission, inTier, randomPick, speed);
                 }
             }
 
@@ -149,6 +175,22 @@ namespace Armada.Core.Services
         /// <returns>The captains in selection order.</returns>
         public static List<Captain> Order(ModelTierSettings tiers, Mission mission, List<Captain> idleCaptains, bool narrowToLowestTier, Func<int, int> randomPick)
         {
+            return Order(tiers, mission, idleCaptains, narrowToLowestTier, randomPick, null);
+        }
+
+        /// <summary>
+        /// The Legacy Routing order of the whole pool with stage speed as an ordering key; see
+        /// <see cref="Select(ModelTierSettings, Mission, List{Captain}, bool, Func{int, int}, StageSpeedSnapshot)"/>.
+        /// </summary>
+        /// <param name="tiers">Model tier settings.</param>
+        /// <param name="mission">The mission being assigned.</param>
+        /// <param name="idleCaptains">The gated, idle candidate pool.</param>
+        /// <param name="narrowToLowestTier">True when a requested-captain tier fallback keeps only the lowest tier present.</param>
+        /// <param name="randomPick">Returns an index below its argument; used for equal peers.</param>
+        /// <param name="speed">Stage speed of the mission's persona, or null.</param>
+        /// <returns>The captains in selection order.</returns>
+        public static List<Captain> Order(ModelTierSettings tiers, Mission mission, List<Captain> idleCaptains, bool narrowToLowestTier, Func<int, int> randomPick, StageSpeedSnapshot? speed)
+        {
             if (tiers == null) throw new ArgumentNullException(nameof(tiers));
             if (mission == null) throw new ArgumentNullException(nameof(mission));
             if (idleCaptains == null) throw new ArgumentNullException(nameof(idleCaptains));
@@ -156,7 +198,7 @@ namespace Armada.Core.Services
             List<Captain> ordered = new List<Captain>();
             while (remaining.Count > 0)
             {
-                Captain? next = Select(tiers, mission, remaining, narrowToLowestTier, randomPick);
+                Captain? next = Select(tiers, mission, remaining, narrowToLowestTier, randomPick, speed);
                 if (next == null) break;
                 ordered.Add(next);
                 remaining.Remove(next);
@@ -221,6 +263,55 @@ namespace Armada.Core.Services
             return PreferredModelTierSelector.TierOrder(floor, minimumTier);
         }
 
+        /// <summary>
+        /// Name the captains that lost the choice to <paramref name="chosen"/> on a slower median stage duration: the
+        /// candidates of the chosen captain's tier with figures and a slower median that tie with it on every other
+        /// key (TieBreak), or every slower or unmeasured candidate of the tier (Fastest). Returns null when speed did
+        /// not decide the choice.
+        /// </summary>
+        /// <param name="tiers">Model tier settings.</param>
+        /// <param name="mission">The mission being assigned.</param>
+        /// <param name="candidates">Candidates the choice was made from.</param>
+        /// <param name="chosen">The chosen captain.</param>
+        /// <param name="speed">Stage speed snapshot.</param>
+        /// <returns>The explanation, or null.</returns>
+        public static StageSpeedExplanation? ExplainSpeed(ModelTierSettings tiers, Mission mission, List<Captain> candidates, Captain? chosen, StageSpeedSnapshot? speed)
+        {
+            if (tiers == null) throw new ArgumentNullException(nameof(tiers));
+            if (mission == null) throw new ArgumentNullException(nameof(mission));
+            if (candidates == null || chosen == null || speed == null || !speed.IsActive) return null;
+            if (!speed.TryGetP50(chosen.Id, out long chosenP50)) return null;
+            CaptainTierEnum tier = CaptainTierSelector.EffectiveTier(chosen);
+            List<long> chosenKey = RankKey(tiers, mission, chosen);
+            StageSpeedExplanation explanation = new StageSpeedExplanation { ChosenCaptainId = chosen.Id };
+            string? runnerUpText = null;
+            foreach (Captain other in candidates)
+            {
+                if (other == null || other.Id == chosen.Id) continue;
+                if (CaptainTierSelector.EffectiveTier(other) != tier) continue;
+                if (MissionService.IsCaptainOnRetrySkipList(mission.RetrySkipCaptainIds, other.Id)) continue;
+                bool known = speed.TryGetP50(other.Id, out long otherP50);
+                if (speed.Strategy == StageSpeedStrategyEnum.Fastest)
+                {
+                    if (known && otherP50 <= chosenP50) continue;
+                }
+                else
+                {
+                    if (!known || otherP50 <= chosenP50 || Compare(RankKey(tiers, mission, other), chosenKey) != 0) continue;
+                }
+
+                explanation.SlowerCaptainIds.Add(other.Id);
+                if (runnerUpText == null)
+                    runnerUpText = other.Id + " (" + (known ? StageTimeBudget.Describe(otherP50) : "no figures") + ")";
+            }
+
+            if (explanation.SlowerCaptainIds.Count == 0) return null;
+            explanation.Note = "Captain " + chosen.Id + " chosen on stage speed (" + speed.Strategy + "): p50 " + StageTimeBudget.Describe(chosenP50)
+                + " for " + (String.IsNullOrWhiteSpace(speed.Persona) ? "this stage" : speed.Persona) + ", ahead of " + runnerUpText
+                + (explanation.SlowerCaptainIds.Count > 1 ? " and " + (explanation.SlowerCaptainIds.Count - 1) + " more" : String.Empty) + ".";
+            return explanation;
+        }
+
         #endregion
 
         #region Private-Methods
@@ -235,29 +326,40 @@ namespace Armada.Core.Services
             return !String.IsNullOrEmpty(captain.Model) && String.Equals(captain.Model, model, StringComparison.OrdinalIgnoreCase);
         }
 
-        private static Captain PickAvoidingRetrySkips(ModelTierSettings tiers, Mission mission, List<Captain> candidates, Func<int, int> randomPick)
+        private static Captain PickAvoidingRetrySkips(ModelTierSettings tiers, Mission mission, List<Captain> candidates, Func<int, int> randomPick, StageSpeedSnapshot? speed)
         {
             List<Captain> notSkipped = candidates.Where(c => !MissionService.IsCaptainOnRetrySkipList(mission.RetrySkipCaptainIds, c.Id)).ToList();
-            return Pick(tiers, mission, notSkipped.Count > 0 ? notSkipped : candidates, randomPick);
+            return Pick(tiers, mission, notSkipped.Count > 0 ? notSkipped : candidates, randomPick, speed);
+        }
+
+        private static List<long> RankKey(ModelTierSettings tiers, Mission mission, Captain captain)
+        {
+            CaptainRankingFactors factors = RankingFactors(tiers, mission, captain);
+            return new List<long>
+            {
+                factors.CapabilityScore ?? 0,
+                factors.PreferenceRank,
+                factors.ExternalProviderPreferred ? 1 : 0,
+                factors.PersonaPreferred ? 1 : 0
+            };
         }
 
         // Rank candidates of one tier: capability-hint fit (when the hint maps to a profile dimension), then
         // preference rank, then external-provider service (when preferred), then a matching preferred persona.
-        // Captains equal on every key are peers.
-        private static Captain Pick(ModelTierSettings tiers, Mission mission, List<Captain> candidates, Func<int, int> randomPick)
+        // Under the Fastest speed strategy the median stage duration ranks first (unmeasured captains last); under
+        // TieBreak it decides only between captains equal on every other key that all have figures. Captains equal
+        // on every key are peers.
+        private static Captain Pick(ModelTierSettings tiers, Mission mission, List<Captain> candidates, Func<int, int> randomPick, StageSpeedSnapshot? speed)
         {
+            bool speedActive = speed != null && speed.IsActive;
+            bool fastest = speedActive && speed!.Strategy == StageSpeedStrategyEnum.Fastest;
             List<Captain> top = new List<Captain>();
             List<long> best = new List<long>();
             foreach (Captain captain in candidates)
             {
-                CaptainRankingFactors factors = RankingFactors(tiers, mission, captain);
-                List<long> key = new List<long>
-                {
-                    factors.CapabilityScore ?? 0,
-                    factors.PreferenceRank,
-                    factors.ExternalProviderPreferred ? 1 : 0,
-                    factors.PersonaPreferred ? 1 : 0
-                };
+                List<long> key = RankKey(tiers, mission, captain);
+                if (fastest)
+                    key.Insert(0, speed!.TryGetP50(captain.Id, out long p50) ? -p50 : Int64.MinValue);
                 int comparison = best.Count == 0 ? 1 : Compare(key, best);
                 if (comparison > 0)
                 {
@@ -271,6 +373,13 @@ namespace Armada.Core.Services
                 }
             }
             if (top.Count == 1) return top[0];
+
+            if (speedActive && !fastest && top.All(c => speed!.TryGetP50(c.Id, out _)))
+            {
+                long fastestP50 = top.Min(c => speed!.P50ByCaptain[c.Id]);
+                top = top.Where(c => speed!.P50ByCaptain[c.Id] == fastestP50).ToList();
+                if (top.Count == 1) return top[0];
+            }
 
             // Equal captains are peers by model: a model is chosen at random, so a model that several captains
             // run is not favoured by its captain count; the first of its captains takes the work.

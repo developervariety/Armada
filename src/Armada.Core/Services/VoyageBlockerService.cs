@@ -245,6 +245,14 @@ namespace Armada.Core.Services
                     return;
                 case MissionStatusEnum.Assigned:
                 case MissionStatusEnum.InProgress:
+                    StageOverBudgetEntry? overBudget = StageTimeObservations.GetOverBudget(mission.Id);
+                    if (overBudget != null && String.Equals(overBudget.CaptainId, mission.CaptainId, StringComparison.Ordinal))
+                    {
+                        Set(blocker, VoyageBlockerReasonEnum.OverBudget, overBudget.DetectedUtc, VoyageBlockerOwnerEnum.Operator,
+                            mission.CaptainId, VoyageBlockerActionEnum.RestartStage, "The stage " + overBudget.Detail + ".");
+                        return;
+                    }
+
                     Set(blocker, VoyageBlockerReasonEnum.Running, mission.ProcessStartedUtc ?? mission.StartedUtc ?? since, VoyageBlockerOwnerEnum.Captain,
                         mission.CaptainId, VoyageBlockerActionEnum.Wait, "Captain " + (mission.CaptainId ?? "(unknown)") + " is working the stage.");
                     return;
@@ -329,6 +337,21 @@ namespace Armada.Core.Services
             switch (mission.AssignmentState)
             {
                 case MissionAssignmentStateEnum.WaitingForDependency:
+                    if (String.Equals(mission.AssignmentHoldReason, MissionAssignmentHold.SliceParallelLimit, StringComparison.Ordinal))
+                    {
+                        Set(blocker, VoyageBlockerReasonEnum.WaitingForCapacity, since, VoyageBlockerOwnerEnum.Admiral, mission.AssignmentHoldEntityId,
+                            VoyageBlockerActionEnum.Wait, "The slice waits: the plan's parallel slice limit is reached" + Suffix(mission.AssignmentHoldEntityId) + ".");
+                        return;
+                    }
+
+                    if (String.Equals(mission.AssignmentHoldReason, MissionAssignmentHold.SliceOverlap, StringComparison.Ordinal))
+                    {
+                        Set(blocker, VoyageBlockerReasonEnum.WaitingOnDependency, since, VoyageBlockerOwnerEnum.Dependency, mission.AssignmentHoldEntityId,
+                            VoyageBlockerActionEnum.InspectDependency, "The slice waits for running slice " + (mission.AssignmentHoldEntityId ?? "(unknown)")
+                            + ": their owned or read paths overlap, or one of them declares no owned paths.");
+                        return;
+                    }
+
                     Set(blocker, VoyageBlockerReasonEnum.WaitingOnDependency, since, VoyageBlockerOwnerEnum.Dependency, mission.AssignmentHoldEntityId,
                         VoyageBlockerActionEnum.InspectDependency, "The stage waits for a dependency" + hold + ".");
                     return;

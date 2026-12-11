@@ -22,6 +22,18 @@ namespace Armada.Core.Models
         [JsonPropertyName("validationCommands")]
         public List<string> ValidationCommands { get; set; } = new List<string>();
 
+        /// <summary>
+        /// Contract version 4 only: repository paths or globs this slice may change. Slices whose owned paths do not
+        /// overlap, and that do not read what the other owns, may run at the same time. Paths under <c>.armada/</c>
+        /// may not be owned.
+        /// </summary>
+        [JsonPropertyName("ownedPaths")]
+        public List<string>? OwnedPaths { get; set; }
+
+        /// <summary>Contract version 4 only: repository paths or globs this slice reads and must not see change under it.</summary>
+        [JsonPropertyName("readsPaths")]
+        public List<string>? ReadsPaths { get; set; }
+
         /// <summary>Mission title.</summary>
         [JsonPropertyName("title")]
         public string? Title { get; set; }
