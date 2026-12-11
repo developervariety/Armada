@@ -192,6 +192,11 @@ Mission-scoped credentials keep the owner's effective roles for internal workflo
 | `/api/v1/inbox` | GET, POST `/enumerate` | AdminOnly | Global admin only. The inbox reads fleet-wide state that carries no tenant or user scope |
 | `/api/v1/ask` | POST | AdminOnly | Global admin only. Answers come from fleet-wide state that carries no tenant or user scope |
 | `/api/v1/jobs` | GET, POST `/enumerate` | AdminOnly | Global admin only. Long-running background jobs carry no tenant or user scope, the same audience as MCP `armada_job_status` |
+| `/api/v1/fleet-actions`, `/api/v1/fleet-actions/...`, `/api/v1/fleet-action-runs/...` | All | AdminOnly | Saved Mission Actions, built-in catalog install, run dispatch, and report-only follow-up runs |
+| `/api/v1/usage/pricing`, `/api/v1/usage/pricing/estimate` | GET | Authenticated | Caller-scoped optional Weathertop pricing status and local API-equivalent cost estimate (all costs null when disabled) |
+| `/api/v1/usage/pricing/refresh` | POST | AdminOnly | Global admin only. Fetches public Weathertop rate cards when enabled |
+| `/api/v1/evaluations/full`, `/api/v1/evaluations/full/{id}` | POST, GET | AdminOnly | Global admin only. Full Evaluate runs quick probes then a fixture battery run across the captain |
+| `/api/v1/reliability/models`, `/api/v1/reliability/pipelines` | GET | TenantAdmin | Read-only production attempt scorecards and pipeline metrics within tenant scope (or any tenant when `tenantId` is supplied by a global admin) |
 | `/api/v1/battery` | GET `/packs`, GET `/runs`, GET `/runs/{id}`, POST `/runs` | AdminOnly | Global admin only. A run dispatches real missions and spends captain tokens, and battery records carry no tenant scope |
 | `/api/v1/storage` | GET | AdminOnly | Global admin only. The inventory lists server-wide paths, sizes and database tables |
 | `/api/v1/storage/refresh` | POST | AdminOnly | Global admin only. Starts a bounded background collection |
@@ -1189,6 +1194,15 @@ account's key file path against the Admiral's account folder root, and each acco
 it lists. A failing policy returns `400 Bad Request` and changes nothing. The manual reload below and the
 settings-file watcher apply the same validation to the settings file.
 
+`GET /api/v1/settings` and `PUT /api/v1/settings` also expose and validate these runtime-tunable fields:
+
+- `Weathertop`: `{ Enabled, HistoryEnabled, BaseUrl, RefreshIntervalMinutes (5..10080), RequestTimeoutSeconds (1..120) }` for opt-in local API-equivalent rate-card pricing (defaults `Enabled: false`, `HistoryEnabled: false`, `BaseUrl: "https://weathertop.info"`).
+- `PromptVariantCompactMaxContextTokens` and `PromptVariantLeanMaxContextTokens`: integer context-window cutoffs controlling when captains receive Compact or Lean persona prompts.
+- `OutputRepairNormalizerCaptainId`: optional captain ID for tool-less format-only output repair (empty string clears to `null`).
+- `StageTime`: `{ FirstResponseTimeoutMs (1000..3600000), StageBudgetMinutes (1..1440), OverrunAction, MaxReroutesPerStage (0..5), FirstResponseObservationWindow (5..1000) }`.
+- `StageSpeed`: `{ Strategy, ObservationWindow (5..1000), MinimumSamples (1..100) }` for advisory stage-speed routing.
+- `ArchitectSliceCapSmall`, `ArchitectSliceCapMedium`, `ArchitectSliceCapLarge`: Architect slice-count caps clamped to `[1, 50]`.
+
 ---
 
 #### POST /api/v1/settings/reload
@@ -1915,6 +1929,12 @@ pages between requests.
 
 Returns 400 for invalid paging, 401 without authentication, and 404 for a missing
 or invisible voyage.
+
+#### GET /api/v1/voyages/{id}/blockers
+
+Explain why a voyage has not finished. Returns a read-only `VoyageBlockerReport` with one typed blocker per unfinished (`!Complete && !Cancelled`) stage (`Running`, `WaitingForCapacity`, `NoEligibleCaptain`, `WaitingOnDependency`, `DispatchHeld`, `VesselHeld`, `WaitingOnChecks`, `ChecksFailed`, `HeldForOperator`, `HeldForReview`, `AwaitingLanding`, `LandingInProgress`, `AwaitingPullRequest`, `LandingFailed`, `Failed`, `Unknown`), including `since`, the owning actor, and next action. Finished voyages return `Finished: true` with no blockers. Applies caller scope (`404` when missing or outside scope).
+
+**Response:** `200 OK` (`VoyageBlockerReport`) | `404 Not Found`
 
 #### DELETE /api/v1/voyages/{id}
 
@@ -3301,6 +3321,20 @@ statements as an hour.
 Page through token-usage records. Each record carries `usageRule`, `uncachedInputTokens`,
 `cacheReadInputTokens` and `cacheWriteInputTokens` as described in
 [Token usage input buckets](#token-usage-input-buckets).
+
+#### GET /api/v1/usage/pricing
+
+Read-only status of the optional Weathertop public rate catalog (`UsagePricingStatus`: `Enabled`, `State`, rate date, model count, and last error). Off by default (`State: "Disabled"`). Requires the same caller permission as reading token usage.
+
+#### GET /api/v1/usage/pricing/estimate
+
+Compute a local API-equivalent cost estimate (`UsageCostEstimateResult`) from the caller's token usage over a UTC window using Weathertop public pay-as-you-go rate cards (never subscription billing; no usage leaves the server). While `weathertop.enabled` is `false`, all cost fields are `null`.
+
+**Query Parameters (all optional):** `fromUtc` (default `toUtc` minus 24 hours), `toUtc` (default now; max 93-day window), `model`, `runtime`, `vesselId`, `captainId`.
+
+#### POST /api/v1/usage/pricing/refresh
+
+Fetch the public Weathertop rate list now (`GET`-only outbound request) and return updated `UsagePricingStatus`. Does nothing when `weathertop.enabled` is `false`. **Permission:** AdminOnly.
 
 ---
 
@@ -4826,6 +4860,14 @@ curl -X PUT http://localhost:7890/api/v1/incidents/inc_abc123 \
   -d '{"status":"Closed","rootCause":"The gate host ran out of disk space."}'
 ```
 
+#### POST /api/v1/incidents/{id}/auto-close-hold
+
+Hold one active incident open against automatic lifecycle closure without altering global `incidentLifecycle` settings. Subsequent sweeps continue recording failing and passing Check evidence as notes while leaving the incident open. Requires a JSON body `{ "reason": "..." }` (`incident_hold_reason_required` on empty body/reason). Closed or rolled-back incidents return `400` with code `incident_hold_terminal`; missing or out-of-scope incidents return `404` (`incident_not_found`).
+
+#### DELETE /api/v1/incidents/{id}/auto-close-hold
+
+Clear the auto-close hold on one incident so future lifecycle sweeps apply normal quiet-period close rules (recovery evidence must still be newer than the latest operator status decision). Returns `200 OK` with the updated `Incident` or `404` / `400` on missing or terminal records.
+
 ---
 
 ### Background Jobs
@@ -4967,6 +5009,58 @@ fixture vessel when it does not exist).
 **Response:** `202 Accepted` — the queued run. **Errors:** `400` for an unknown or malformed pack or captain, a
 missing fixture vessel that was not asked for, or a fixture vessel that lands work; `409` when the captain already has
 a run in progress.
+
+---
+
+### Full Evaluate
+
+Global administrators (`AdminOnly`) only; returns `403` otherwise. There is no MCP tool because a run executes real probe prompts and a fixture battery run against the captain.
+
+#### POST /api/v1/evaluations/full
+
+Start a Full Evaluate run (`202 Accepted` returning `FullEvaluation`). Probes the captain's model `ProbeCount` times (`1` to `5`, default `1`), then runs `PackId` (optional `CreateFixtureVessel`, `Pipeline`, `CaptainOverrides`). When all probes fail, the battery run is skipped and the verdict summarizes probe/grade counts (`Healthy`, `Degraded`, `Unreachable`, `Inconclusive`). Returns `400` on invalid request and `409` if the captain already has an evaluation running.
+
+#### GET /api/v1/evaluations/full
+
+List Full Evaluate runs newest first. Optional query parameters: `captainId`, `limit` (`1` to `FullEvaluateService.MaximumListLimit`, default `25`). Interrupted evaluations are listed as `Interrupted`.
+
+#### GET /api/v1/evaluations/full/{id}
+
+Return a single `FullEvaluation` with probe results, battery counts, verdict, and narrative (`404` when unknown).
+
+---
+
+### Reliability
+
+Read-only production reliability endpoints requiring `TenantAdmin` (global administrators may pass optional `tenantId`; tenant administrators report their own tenant; mission callers are refused). Evaluation missions are excluded and counted separately.
+
+**Shared optional query parameters:** `fromUtc` (default 30 days before `toUtc`), `toUtc` (default now; max 180-day span), `tenantId` (global admin only), `model` (substring match), `persona`, `limit` (`1` to `50000`).
+
+#### GET /api/v1/reliability/models
+
+Return `ModelReliabilityScorecard` keyed by model string: attempt counts, pass rates with 95% Wilson lower bound, durations, mission outcomes, repair/escalation/review-denial counts, top reason codes, and per-persona breakdown.
+
+#### GET /api/v1/reliability/pipelines
+
+Return `PipelineReliabilityReport` grouped by pipeline stage shape and stage persona across production attempts.
+
+---
+
+### Fleet Actions (Built-Ins and Follow-Up)
+
+Global administrators only (`AdminOnly`). See [Saved Mission Actions](FLEET_ACTIONS.md) for the core CRUD, run, and cancel routes.
+
+#### GET /api/v1/fleet-actions/built-ins/catalog
+
+List built-in prompt-only Mission Actions (`FleetActionBuiltIn[]`), including `[report-only]` audit templates that commit nothing and keep findings on their targets.
+
+#### POST /api/v1/fleet-actions/built-ins/{key}/install
+
+Create a caller-owned `FleetAction` copied from the named built-in key.
+
+#### POST /api/v1/fleet-action-runs/{id}/follow-up
+
+Create a follow-up `FleetActionRun` scoped only to targets from a finished `[report-only]` run whose reports counted non-zero findings. Body (`FleetActionFollowUpRequest`): `RequestId` (required for idempotency), optional `ActionId` (defaults to the source run's action), and optional `ReportOnly`.
 
 ### Storage
 
@@ -6476,6 +6570,24 @@ Response from `GET /api/v1/captains/{id}/log`.
 | 109 | POST | `/api/v1/planning-sessions/enumerate` | One page of the planning sessions the caller may see | Yes |
 | 110 | GET | `/api/v1/missions/{id}/attempts` | Attempts recorded for one mission: captain, runtime, model, runtime version, times and outcome | Yes |
 | 111 | GET | `/api/v1/missions/{id}/submissions` | Typed plan, verdict and result submissions of one mission, with validity and errors | Yes |
+| 112 | GET | `/api/v1/voyages/{id}/blockers` | Typed stage blockers explaining why an unfinished voyage has not completed | Yes |
+| 113 | GET | `/api/v1/stage-speed` | Read-only p50 and p95 stage durations per captain and persona | Yes |
+| 114 | GET | `/api/v1/captains/{id}/stage-speed` | Read-only p50 and p95 stage durations for one captain | Yes |
+| 115 | GET | `/api/v1/captains/{id}/first-response` | First-response latency metrics and timeouts for one captain | Yes |
+| 116 | GET | `/api/v1/model-endpoints/{id}/first-response` | First-response latency metrics and timeouts for one model endpoint | Yes |
+| 117 | POST | `/api/v1/incidents/{id}/auto-close-hold` | Hold one active incident open against automatic lifecycle closure | Yes |
+| 118 | DELETE | `/api/v1/incidents/{id}/auto-close-hold` | Clear an incident's auto-close hold | Yes |
+| 119 | GET | `/api/v1/usage/pricing` | Optional Weathertop public rate-card pricing status | Yes |
+| 120 | GET | `/api/v1/usage/pricing/estimate` | Local pay-as-you-go API-equivalent token usage cost estimate | Yes |
+| 121 | POST | `/api/v1/usage/pricing/refresh` | Fetch public Weathertop rate cards now | Admin |
+| 122 | GET | `/api/v1/fleet-actions/built-ins/catalog` | List built-in prompt-only Mission Actions | Admin |
+| 123 | POST | `/api/v1/fleet-actions/built-ins/{key}/install` | Install one built-in Mission Action into caller scope | Admin |
+| 124 | POST | `/api/v1/fleet-action-runs/{id}/follow-up` | Start a follow-up run scoped to targets with findings from a report-only run | Admin |
+| 125 | POST | `/api/v1/evaluations/full` | Start a Full Evaluate run (quick probes + fixture battery) | Admin |
+| 126 | GET | `/api/v1/evaluations/full` | List Full Evaluate runs | Admin |
+| 127 | GET | `/api/v1/evaluations/full/{id}` | Get one Full Evaluate run with verdict and narrative | Admin |
+| 128 | GET | `/api/v1/reliability/models` | Model reliability scorecard over production attempts | TenantAdmin |
+| 129 | GET | `/api/v1/reliability/pipelines` | Pipeline reliability metrics over production attempts | TenantAdmin |
 
 This table is a quick route index, not the complete contract. A caller reads `/openapi.json` or `/swagger` with the same authentication as other routes.
 

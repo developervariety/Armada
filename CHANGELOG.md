@@ -7,6 +7,12 @@ upstream integrations and excludes changes already present at that baseline.
 
 ## Unreleased
 
+- Selectively integrate upstream v1.3–v1.7 improvements while preserving fork architecture: opt-in Weathertop public rate-card pricing (`get_usage_pricing_status`, `estimate_usage_cost`, `GET /api/v1/usage/pricing*`), Claude OAuth credential renewal under exclusive home leases, Antigravity runtime and account-home launch support, durable mission launch intents with startup orphan cleanup, immutable mission descriptions with typed notes, persistent escalation cooldowns, atomic `Building` voyage creation with per-mission persona and mode, incident auto-close holds, open-model HTTP error classification with `429 Retry-After` backpressure, and failure-memory rescue context.
+
+- Add typed stage submission tools (`armada_submit_plan`, `armada_submit_verdict`, `armada_submit_result`) with API-runtime native submit turns, tool-less format-only output repair, served context-window discovery with Compact/Lean prompt variants, stage time budgets with first-response timeouts, Architect pre-sizing and disjoint parallel slices with landing-conflict rework, advisory stage speed routing, model and pipeline reliability scorecards, typed voyage blocker explanations, Full Evaluate (`POST/GET /api/v1/evaluations/full`), built-in Mission Actions with report-only follow-up runs, cross-voyage native Check reuse, and interrupted direct-landing resume.
+
+- Resolve open platform bugs across readiness/dispatch/runtime/database layers: enforce vessel-level dispatch holds across REST and MCP without cross-tenant metadata leaks, carry sibling playbooks onto fan-out and cloned stages, validate required vessel fields on `PUT` and `update_vessel`, verify process-group stops (`setsid`) before captain recall, strip leaked reasoning blocks from Gemini/Cursor/Mux output, normalize SQL UTC timestamps (`UtcClock`) and provider ordering, probe database health in doctor, reject symbolic links in sibling extraction artifacts, harden Linux gate host locking, update quoted-key secret scanning, and update Dashboard, Postman collection, and REST/MCP docs.
+
 - Accept the separate operator-closeout sentence after a verified pending-review deferral in a report-only Worker report. Keep own-duty and unavailable-review refusals unchanged.
 
 - Remove a stopped managed API loop from liveness tracking before its stop receipt or exit callbacks can be observed; keep physical command-pin cleanup separately fenced.

@@ -159,9 +159,10 @@ objectives keep their normal recovery policy.
 ### 4.3 Sibling extraction artifacts
 
 `ExtractionArtifactPaths` declares relative files or directories below the
-sibling's host working directory and checkout. Paths outside either root are
-refused. Dock provisioning, dispatch preview, citation checks and consumer
-verification use the same file/directory/missing classification.
+sibling's host working directory and checkout. Paths outside either root, and
+symbolic links or reparse points along or inside a declared path, are refused.
+Dock provisioning, dispatch preview, citation checks and consumer verification
+use the same file/directory/missing classification.
 
 Dock provisioning copies a file through a temporary file and an atomic rename.
 A file with unchanged size and write time is current; a changed file is

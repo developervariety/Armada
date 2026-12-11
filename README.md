@@ -42,16 +42,16 @@ The fork is a divergent superset of upstream, so it syncs incrementally by cherr
 | Area | What the fork adds or changes | Detail |
 |---|---|---|
 | Scheduling | Objective backlog with an autonomous scheduler, dispatch readiness and campaign closeout guards with explicit evidence-backed scope retirement, bounded repeat-review stops, start-from-ref dispatch, and a persistent dispatch hold. | [Backlog](docs/BACKLOG.md), [Scheduling](docs/SCHEDULING.md) |
-| Pipelines and personas | Reviewed pipelines with Judge acceptance evidence, blocked-stage questions routed to the dispatching operator, Linter and Recorder stages, structured Architect plans (v2 and v3) with an integration barrier. | [Pipelines](docs/PIPELINES.md), [Personas](docs/PERSONAS.md) |
-| Routing | Capability-tier routing, optional Smart Routing, and captain quarantine on repeated failure. | [Smart Routing](docs/USAGE_ROUTING.md) |
+| Pipelines and personas | Reviewed pipelines with Judge acceptance evidence, blocked-stage questions routed to the dispatching operator, Linter and Recorder stages, structured Architect plans (v2 and v3) with an integration barrier, and typed stage submission tools with format-only output repair. | [Pipelines](docs/PIPELINES.md), [Personas](docs/PERSONAS.md) |
+| Routing | Capability-tier routing, optional Smart Routing, advisory stage-speed routing, Antigravity runtime support, and captain quarantine on repeated failure. | [Smart Routing](docs/USAGE_ROUTING.md) |
 | Typed decisions | Calibrated typed-decision gate, off until a provider key is present, with a kill switch and observation review. | [Typed decisions](docs/TYPED_DECISIONS.md) |
-| Landing | Merge queue with exact-commit verification, delivery proof, `LandingFailed` handling, and bounded rescue missions. | [Merging](docs/MERGING.md) |
-| Delivery operations | Checks, releases, deployments with rollback, typed terminal failure reasons, incidents, runbooks, workflow profiles, and environments. | [Delivery operations](docs/DELIVERY_OPERATIONS.md), [Operational assets](docs/OPERATIONAL_ASSETS.md) |
-| Retrieval | Code index, context packs, graph search, and unified recall through `armada_search_context`. | [Context index](docs/CONTEXT_INDEX.md) |
-| API endpoints | In-process tool loop for endpoint captains with deterministic compaction. | [REST API](docs/REST_API.md) |
-| Security | Default-credential refusal on non-loopback starts, login lockout, route-authorization test, tenant-scoped reads. | [Upgrading](docs/UPGRADING.md) |
+| Landing | Merge queue with exact-commit verification, delivery proof, `LandingFailed` handling, interrupted direct-landing resume, disjoint parallel slice conflict rework, and bounded rescue missions. | [Merging](docs/MERGING.md) |
+| Delivery operations | Checks (with cross-voyage native Check reuse), releases, deployments with rollback, typed terminal failure reasons, incidents with auto-close holds, runbooks, workflow profiles, and environments. | [Delivery operations](docs/DELIVERY_OPERATIONS.md), [Operational assets](docs/OPERATIONAL_ASSETS.md) |
+| Retrieval | Code index, context packs with sibling extraction awareness, graph search, and unified recall through `armada_search_context`. | [Context index](docs/CONTEXT_INDEX.md) |
+| API endpoints | In-process tool loop with native typed stage submit turns for endpoint captains, served context discovery, automatic Compact/Lean prompt variants, and deterministic compaction. | [REST API](docs/REST_API.md) |
+| Security | Default-credential refusal on non-loopback starts, login lockout, route-authorization test, tenant-scoped reads, and quoted-key secret scanning. | [Upgrading](docs/UPGRADING.md) |
 | Storage | Pre-migration backup with verified restore on all four database providers, storage inventory, history archive. | [Storage inventory](docs/STORAGE_INVENTORY.md), [Archive](docs/ARCHIVE.md) |
-| Evaluation | Fixture battery and evaluation voyages kept out of production summaries. | [Battery](docs/BATTERY.md) |
+| Evaluation & reliability | Fixture battery, Full Evaluate orchestrator, model and pipeline reliability scorecards, and evaluation voyages kept out of production summaries. | [Battery](docs/BATTERY.md) |
 
 The [changelog](CHANGELOG.md) holds the complete record.
 
@@ -59,34 +59,34 @@ The [changelog](CHANGELOG.md) holds the complete record.
 
 The fork takes these upstream capabilities, some adapted:
 
-- Salted password storage with legacy upgrade, and the seeded-credential refusal (adapted).
-- Database protection: pre-migration backup and restore verification, per-file SQLite write queues.
-- Runtime and MCP evidence: typed provider failures, deferred caller-filtered tool catalogs, matching HTTP and stdio tool names.
+- Salted password storage with legacy upgrade, seeded-credential refusal (adapted), missing-field `400` validation on `PUT /api/v1/vessels/{id}`, and quoted-key secret scanning.
+- Database protection and SQL fixes: pre-migration backup and restore verification, per-file SQLite write queues, unified UTC clock normalization, and PostgreSQL/SQL Server attempt/mission ordering fixes.
+- Runtime, credentials, and MCP evidence: typed provider failures, open-model HTTP error classification with `429 Retry-After` backpressure, deferred caller-filtered tool catalogs, matching HTTP and stdio tool names, opt-in Weathertop local rate-card pricing (`get_usage_pricing_status`, `estimate_usage_cost`), Claude OAuth credential renewal under shared/exclusive home leases, Antigravity captain runtime and account-home launch, process-group kill verification, Ask runtime failure surfacing, and Gemini/Cursor/Mux reasoning-text stripping.
+- Scheduling, context, and stage execution: durable mission launch intents with startup orphan cleanup, immutable mission descriptions with typed notes, persistent escalation cooldowns, atomic `Building` voyage creation with per-mission persona and mode, sibling-repo playbook carry-over onto fan-out and cloned stages, failure-memory rescue context, typed stage submission tools with API-runtime native submit turns, tool-less format-only output repair, served context discovery, automatic Compact/Lean prompt variants, stage time budgets and first-response timeouts, Architect pre-sizing, disjoint parallel slices with landing-conflict rework, and advisory stage speed routing.
 - Harbor execution: capacity waits, opt-in host-owned checkouts, fenced restart adoption, a jobs view and host chart.
-- Operator workflows: saved Ask conversations with approval proposals (adapted), saved Fleet Actions limited to Mission actions, checkout import, Needs You inbox items.
-- Storage inventory (adapted) and vessel health reports that never block dispatch.
-- Paged `enumerate` routes, typed HTTP and WebSocket error codes, and request limits.
-- Attempt provenance, evaluation flags, model probes, and a reduced fixture battery.
-- Non-root container image stage (opt-in) and staged Dashboard installation with rollback.
+- Operator workflows and observability: saved Ask conversations with approval proposals (adapted), Mission Actions with built-in catalog install and report-only follow-up runs, incident auto-close holds, typed voyage blocker explanations, model and pipeline reliability scorecards, Full Evaluate, cross-voyage native Check reuse, interrupted direct-landing resume across all publishing modes, checkout import, Needs You inbox items, and doctor database probes.
+- Storage inventory (adapted), vessel health reports that never block dispatch, paged `enumerate` routes, typed HTTP and WebSocket error codes, and request limits.
+- Attempt provenance, evaluation flags, model probes, reduced fixture battery, non-root container image stage (opt-in), staged Dashboard installation with rollback, and hardened Linux gate host locking.
 
 ### Upstream changes not imported
 
 | Upstream capability | Reason |
 |---|---|
-| TUI and mobile app with server push | Deferred; the Dashboard and Helm remain the supported clients. |
+| TUI, VS Code extension, and mobile app with server push | Deferred; the Dashboard and Helm remain the supported clients. |
 | CLI permission requests for missions and other runtimes | The fork keeps mission launch policy; only saved Claude Code Ask turns route tool calls for approval. |
-| Signed installers, package publishing, A/B-slot rebuilds | Out of scope; Docker and local scripts stay the release paths. |
-| Hosted CI workflow publication | Held; local verification and the Linux gate remain. |
-| Arbitrary shell Fleet Actions | Excluded; saved actions dispatch missions through existing checks and landing rules. |
-| Upstream routing, blocked-stage, and recovery replacements | The fork keeps Smart Routing, exact-commit verification, incidents, and bounded rescue. |
+| Upstream runtime-login and captain-target schema replacement, Harbor login protocol, Windows CLI resolver, and Harbor Logins UI | The fork retains its usage-account routing, per-login credential files/homes, and capability tiers. |
+| Removal of `.NET 8`, MySQL, or SQL Server support | The fork preserves dual `net8.0`/`net10.0` targeting and all four database providers (SQLite, PostgreSQL, MySQL, SQL Server). |
+| Signed installers, package publishing, A/B-slot rebuilds, and hosted CI workflow publication | Out of scope; Docker, local scripts, and the Linux gate remain. |
+| Arbitrary shell Fleet Actions | Excluded; saved actions (and built-in Mission Actions) dispatch missions through existing checks and landing rules. |
+| Upstream failure-advisor store, model profiles/alerts, routing/blocked-stage/recovery replacements, and black-box `CrashPoints` seam | The fork keeps Smart Routing, Typed Decisions, exact-commit verification, Judge evidence, incidents, bounded rescues, and deterministic unit/integration test harnesses. |
 | Stage-outcome store, failure classifier, escalation records, handoff artifact store | The fork's attempt facts, Judge, incidents, and rescue rules stay the record. |
 | Hard Judge exclusion of chain authors | The fork's Judge preference is soft. |
 | Native cloud model-endpoint providers (xAI, Ollama Cloud, Azure OpenAI, Vertex AI, Bedrock) | OpenAI-compatible endpoints cover xAI, Ollama Cloud, and Azure. |
 | Endpoint custom headers, sampling and concurrency options | Not adopted. |
-| pi coding-agent runtime | Not adopted. |
+| `pi` coding-agent runtime | Not adopted. |
 | WIP commit and push when an operator stops a mission | A stop keeps a local `recover/` ref and pushes nothing. |
 | Automatic retention, MCP delete tool, deletion outside Ask conversations | The fork keeps its archive and retention rules. |
-| Removal of whole-list routes, bounded responses with changed shapes | Successful responses keep their shape; whole-list routes stay beside paged routes. |
+| Removal of whole-list routes, bounded responses with changed shapes, wholesale file splits, and cosmetic breadcrumb refactors | Successful responses keep their shape, whole-list routes stay beside paged routes, and fork subsystem layout stays intact. |
 
 On hold or deferred: automatic workflow profiles, bulk checkout history, token heatmap, proxy build, SDK and Harbor desktop, extra fixture battery languages and rubric graders, voyage-size limits, and the per-reply copy button and thread-list refresh in Ask.
 

@@ -737,7 +737,7 @@ What a caller may use:
 | Caller | Tools listed and callable |
 | --- | --- |
 | Global administrator (admiral API key, or a global-admin user credential) | The whole catalog |
-| Tenant administrator | The caller-scoped tools below, plus `create_persona`, `update_persona`, `delete_persona`, `create_pipeline`, `update_pipeline` and `delete_pipeline`, as on REST. Each change finds the record through the caller scope and applies `OwnershipPolicy.CanEdit`, so it changes only the caller's own tenant's records; another tenant's record reads as not found |
+| Tenant administrator | The caller-scoped tools below, plus `create_persona`, `update_persona`, `delete_persona`, `create_pipeline`, `update_pipeline`, `delete_pipeline`, `armada_model_reliability` and `armada_pipeline_reliability`, as on REST. Persona/pipeline writes find the record through the caller scope and apply `OwnershipPolicy.CanEdit`, so they change only the caller's own tenant's records; another tenant's record reads as not found |
 | Mission captain (a mission session token), whatever its owner's role | The caller-scoped tools below, plus the read-only voyage tools `armada_enumerate`, `armada_mission_status`, `armada_get_mission_log`, `armada_voyage_status`, `armada_mission_output` and `get_objective`. An administrator owner's mission still reaches no operator tool, and its model is sent only these definitions with each request |
 | Any other authenticated user | Only caller-scoped tools: `get_persona`, `get_pipeline`, `get_prompt_template`, `list_prompt_templates`, `create_memory`, `get_memory`, `search_memory`, `update_memory`, `delete_memory`, `armada_typed_decision`, `armada_score_items`, `armada_check_premise`, `armada_check_prior_art`, `armada_memory_triage`, `armada_change_quality`, `armada_corpus_prelabel`, `armada_run_custom_decision`, `armada_search_context`, `armada_mission_change_summary`, `armada_mission_attempts`, `armada_suite_lease`, `armada_submit_plan`, `armada_submit_verdict`, `armada_submit_result`, `get_mission_submissions`, and while Harbor is enabled `armada_harbor_jobs`, `armada_harbor_job`, `armada_harbor_job_stop` |
 
@@ -2125,3 +2125,17 @@ The [Operator role design](OPERATOR_ROLE_DESIGN.md) and [complete operation map]
 ### Produced-stage re-review is a separate operator action
 
 Ordinary mission restart still accepts only its existing eligible terminal states; do not cancel or rewrite WorkProduced to fit it. Independent re-review uses the REST-only [produced-stage review](PRODUCED_REVIEW.md) action. No MCP tool or captain/Ask permission is added. The new read-only chain receives safe captured original reports/instructions with exact source and original byte digests; the new Judge also receives the new upstream stage reports through the normal dependency path. Original owner holds and original failed or incomplete evidence remain unchanged.
+
+### Usage pricing estimates (Weathertop)
+
+`get_usage_pricing_status` and `estimate_usage_cost` expose the optional Weathertop public rate-card catalog status and local API-equivalent cost estimates (`fromUtc`, `toUtc` up to 93 days, `model`, `runtime`, `vesselId`, `captainId`). While `weathertop.enabled` is `false` (the default), status reports `Disabled` and every cost field is `null`. Costs are public pay-as-you-go estimates computed locally—never subscription billing—and no usage or account data is sent to Weathertop. Triggering an immediate refresh (`POST /api/v1/usage/pricing/refresh`) is REST-only with settings write permission. Both MCP tools require global administrator authority in the MCP catalog; `GET /api/v1/usage/pricing` and `GET /api/v1/usage/pricing/estimate` allow any authenticated caller within their scope.
+
+### Incident auto-close hold
+
+`armada_hold_incident_auto_close` (`incidentId`, required `reason`) marks an active incident so the lifecycle sweep continues appending failing and passing Check notes without automatically closing it and without modifying global `incidentLifecycle` settings. Closed or rolled-back incidents refuse with `incident_hold_terminal`. `armada_clear_incident_auto_close_hold` (`incidentId`) removes the hold so subsequent lifecycle sweeps apply normal quiet-period close rules (recovery evidence must still be newer than the latest operator status decision).
+
+### Reliability scorecards and voyage blockers
+
+`armada_model_reliability` and `armada_pipeline_reliability` (`fromUtc`, `toUtc` max 180-day span, `tenantId` for global admins, `model`, `persona`, `limit` 1..50000) compute read-only reliability metrics and 95% Wilson lower bounds over production attempt provenance, excluding evaluation missions (counted separately). Both require a tenant or global administrator and refuse mission callers (`reliability_report_forbidden`).
+
+`armada_voyage_blockers` (`voyageId`) returns one typed blocker per unfinished stage (`Running`, `WaitingForCapacity`, `NoEligibleCaptain`, `WaitingOnDependency`, `DispatchHeld`, `VesselHeld`, `WaitingOnChecks`, `ChecksFailed`, `HeldForOperator`, `HeldForReview`, `AwaitingLanding`, `LandingInProgress`, `AwaitingPullRequest`, `LandingFailed`, `Failed`, `Unknown`), including `since`, owning actor, and next action. Finished voyages report `Finished: true` with no blockers.

@@ -19,7 +19,7 @@ Risk labels:
 
 | Risk | Tools |
 | --- | --- |
-| Read | `armada_status`, `armada_enumerate`, `armada_job_status`, `armada_captain_diagnostics`, `armada_unlanded_branches`, `inbox` |
+| Read | `armada_status`, `armada_enumerate`, `armada_job_status`, `armada_captain_diagnostics`, `armada_unlanded_branches`, `inbox`, `armada_model_reliability`, `armada_pipeline_reliability` (production model scorecard and pipeline/persona reliability metrics; evaluation missions excluded; tenant or global administrator only) |
 
 #### Needs-you inbox
 
@@ -107,7 +107,7 @@ expiry and offer **Quarantine** and **Lift Quarantine**.
 
 | Risk | Tools |
 | --- | --- |
-| Read | `armada_voyage_status`, `armada_mission_status`, `armada_mission_output`, `armada_get_mission_diff`, `armada_mission_change_summary` (caller-scoped; the stage's recorded commit pair, no dock), `armada_mission_attempts` (caller-scoped; captain, runtime, model, runtime version and outcome of each attempt), `get_mission_submissions` (caller-scoped; typed stage submissions with validity), `armada_get_mission_log`, `armada_battery_packs`, `armada_battery_runs`, `armada_battery_run` (global administrators; fixture battery packs and runs) |
+| Read | `armada_voyage_status`, `armada_voyage_blockers` (read-only; one blocker per unfinished stage with typed reason, owner, since-when, and next action), `armada_mission_status`, `armada_mission_output`, `armada_get_mission_diff`, `armada_mission_change_summary` (caller-scoped; the stage's recorded commit pair, no dock), `armada_mission_attempts` (caller-scoped; captain, runtime, model, runtime version and outcome of each attempt), `get_mission_submissions` (caller-scoped; typed stage submissions with validity), `armada_get_mission_log`, `armada_battery_packs`, `armada_battery_runs`, `armada_battery_run` (global administrators; fixture battery packs and runs) |
 | Write | `armada_submit_plan`, `armada_submit_verdict`, `armada_submit_result` (mission credential only; the captain's own typed stage output, see [MCP API](MCP_API.md)), `armada_create_mission`, `armada_update_mission`, `armada_transition_mission_status`, `armada_reconcile_terminal_voyage_missions` (`dryRun=false`; see 8.26), `armada_review_hold` (`action=fail`), `armada_handoff_hold` (`action=rescue`) |
 
 When `armada_update_mission` changes the description of a running mission (Assigned or InProgress) on a runtime
@@ -538,7 +538,7 @@ a wake, so `armada_mark_signal_read` remains the acknowledgement path.
 | Risk | Tools |
 | --- | --- |
 | Read | `armada_list_incidents`, `armada_get_incident` |
-| Write | `armada_create_incident`, `armada_update_incident`, `armada_close_incident` |
+| Write | `armada_create_incident`, `armada_update_incident`, `armada_close_incident`, `armada_hold_incident_auto_close` (required `reason`; prevents lifecycle auto-close while still recording evidence notes), `armada_clear_incident_auto_close_hold` |
 | Destructive | `armada_delete_incident` |
 
 An incident is active until it is `Closed` or `RolledBack`. When recovery,
@@ -925,7 +925,7 @@ that is comparable across runtimes.
 
 | Risk | Tools |
 | --- | --- |
-| Read | `token_usage_summary` |
+| Read | `token_usage_summary`, `get_usage_pricing_status` (opt-in Weathertop public rate-card catalog status), `estimate_usage_cost` (local pay-as-you-go API-equivalent cost estimate over a bounded up to 93-day window; all costs null while disabled, no usage sent to Weathertop) |
 
 ### 8.22 Verified Production
 

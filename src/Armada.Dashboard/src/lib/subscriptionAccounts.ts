@@ -10,6 +10,7 @@ export const RUNTIME_LABELS: Record<AccountRuntime, string> = {
   ClaudeCode: 'Claude Code',
   OpenCode: 'OpenCode',
   Cursor: 'Cursor',
+  Antigravity: 'Antigravity',
 };
 
 /** Matches the server's safe account ID rule: a letter or digit, then letters, digits, hyphens, underscores; at most 64. */

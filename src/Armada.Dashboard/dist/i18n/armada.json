@@ -1463,7 +1463,12 @@
         "Filter by assigned captain": "Filtrar por capit?n asignado",
         "Process Queue": "Procesar cola",
         "Search vessels by name, ID, repo URL, or branch": "Buscar repositorios por nombre, ID, URL del repositorio o rama",
-        "Select this signal": "Seleccionar esta se?al"
+        "Select this signal": "Seleccionar esta se?al",
+        "When the mission was created. Hover a cell for the exact time. Click to sort.": "Cuándo se creó la misión. Pase el cursor sobre una celda para ver la hora exacta. Haga clic para ordenar.",
+        "When a captain started the mission. Shows - until it starts. Hover a cell for the exact time.": "Cuándo un capitán inició la misión. Muestra - hasta que comienza. Pase el cursor sobre una celda para ver la hora exacta.",
+        "When the mission finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "Cuándo terminó la misión (Completada, Fallida o Cancelada). Muestra - hasta que termina. Pase el cursor sobre una celda para ver la hora exacta.",
+        "When the voyage was created. Hover a cell for the exact time.": "Cuándo se creó el viaje. Pase el cursor sobre una celda para ver la hora exacta.",
+        "When the voyage finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "Cuándo terminó el viaje (Completado, Fallido o Cancelado). Muestra - hasta que termina. Pase el cursor sobre una celda para ver la hora exacta."
       },
       "sections": {
         "OPERATIONS": "OPERACIONES",
@@ -1807,7 +1812,13 @@
         "Worktree Path": "工作树路径",
         "Yes": "是",
         "chars": "个字符",
-        "unread": "未读"
+        "unread": "未读",
+        "Started": "开始时间",
+        "When the mission was created. Hover a cell for the exact time. Click to sort.": "任务的创建时间。将鼠标悬停在单元格上可查看确切时间。点击排序。",
+        "When a captain started the mission. Shows - until it starts. Hover a cell for the exact time.": "舰长开始任务的时间。开始前显示 -。将鼠标悬停在单元格上可查看确切时间。",
+        "When the mission finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "任务结束的时间（完成、失败或取消）。结束前显示 -。将鼠标悬停在单元格上可查看确切时间。",
+        "When the voyage was created. Hover a cell for the exact time.": "航程的创建时间。将鼠标悬停在单元格上可查看确切时间。",
+        "When the voyage finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "航程结束的时间（完成、失败或取消）。结束前显示 -。将鼠标悬停在单元格上可查看确切时间。"
       },
       "sections": {
         "OPERATIONS": "操作",
@@ -2113,7 +2124,13 @@
         "Worktree Path": "工作樹路徑",
         "Yes": "是",
         "chars": "個字元",
-        "unread": "未讀"
+        "unread": "未讀",
+        "Started": "開始時間",
+        "When the mission was created. Hover a cell for the exact time. Click to sort.": "任務的建立時間。將滑鼠停在儲存格上可查看確切時間。點擊排序。",
+        "When a captain started the mission. Shows - until it starts. Hover a cell for the exact time.": "艦長開始任務的時間。開始前顯示 -。將滑鼠停在儲存格上可查看確切時間。",
+        "When the mission finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "任務結束的時間（完成、失敗或取消）。結束前顯示 -。將滑鼠停在儲存格上可查看確切時間。",
+        "When the voyage was created. Hover a cell for the exact time.": "航程的建立時間。將滑鼠停在儲存格上可查看確切時間。",
+        "When the voyage finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "航程結束的時間（完成、失敗或取消）。結束前顯示 -。將滑鼠停在儲存格上可查看確切時間。"
       },
       "sections": {}
     },
@@ -2363,7 +2380,14 @@
         "Worktree Path": "工作樹路徑",
         "Yes": "係",
         "chars": "個字元",
-        "unread": "未讀"
+        "unread": "未讀",
+        "Started": "開始時間",
+        "Completed": "完成時間",
+        "When the mission was created. Hover a cell for the exact time. Click to sort.": "任務嘅建立時間。將滑鼠停喺儲存格上面可以睇確切時間。撳一下排序。",
+        "When a captain started the mission. Shows - until it starts. Hover a cell for the exact time.": "艦長開始任務嘅時間。開始之前顯示 -。將滑鼠停喺儲存格上面可以睇確切時間。",
+        "When the mission finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "任務完結嘅時間（完成、失敗或者取消）。完結之前顯示 -。將滑鼠停喺儲存格上面可以睇確切時間。",
+        "When the voyage was created. Hover a cell for the exact time.": "航程嘅建立時間。將滑鼠停喺儲存格上面可以睇確切時間。",
+        "When the voyage finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "航程完結嘅時間（完成、失敗或者取消）。完結之前顯示 -。將滑鼠停喺儲存格上面可以睇確切時間。"
       },
       "sections": {}
     },
@@ -2635,7 +2659,13 @@
         "Worktree Path": "ワークツリーパス",
         "Yes": "はい",
         "chars": "文字",
-        "unread": "未読"
+        "unread": "未読",
+        "Started": "開始日時",
+        "When the mission was created. Hover a cell for the exact time. Click to sort.": "ミッションの作成日時。セルにカーソルを合わせると正確な時刻を表示します。クリックで並べ替え。",
+        "When a captain started the mission. Shows - until it starts. Hover a cell for the exact time.": "キャプテンがミッションを開始した日時。開始するまでは - を表示します。セルにカーソルを合わせると正確な時刻を表示します。",
+        "When the mission finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "ミッションが終了した日時（完了、失敗、またはキャンセル）。終了するまでは - を表示します。セルにカーソルを合わせると正確な時刻を表示します。",
+        "When the voyage was created. Hover a cell for the exact time.": "ボヤージュの作成日時。セルにカーソルを合わせると正確な時刻を表示します。",
+        "When the voyage finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "ボヤージュが終了した日時（完了、失敗、またはキャンセル）。終了するまでは - を表示します。セルにカーソルを合わせると正確な時刻を表示します。"
       },
       "sections": {}
     },
@@ -2892,7 +2922,14 @@
         "Worktree Path": "Worktree-Pfad",
         "Yes": "Ja",
         "chars": "Zeichen",
-        "unread": "ungelesen"
+        "unread": "ungelesen",
+        "Started": "Gestartet",
+        "Completed": "Abgeschlossen",
+        "When the mission was created. Hover a cell for the exact time. Click to sort.": "Wann die Mission erstellt wurde. Fahren Sie über eine Zelle für die genaue Zeit. Klicken zum Sortieren.",
+        "When a captain started the mission. Shows - until it starts. Hover a cell for the exact time.": "Wann ein Captain die Mission gestartet hat. Zeigt - bis zum Start. Fahren Sie über eine Zelle für die genaue Zeit.",
+        "When the mission finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "Wann die Mission endete (Abgeschlossen, Fehlgeschlagen oder Abgebrochen). Zeigt - bis zum Ende. Fahren Sie über eine Zelle für die genaue Zeit.",
+        "When the voyage was created. Hover a cell for the exact time.": "Wann die Voyage erstellt wurde. Fahren Sie über eine Zelle für die genaue Zeit.",
+        "When the voyage finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "Wann die Voyage endete (Abgeschlossen, Fehlgeschlagen oder Abgebrochen). Zeigt - bis zum Ende. Fahren Sie über eine Zelle für die genaue Zeit."
       },
       "sections": {}
     },
@@ -3149,7 +3186,14 @@
         "Worktree Path": "Chemin du worktree",
         "Yes": "Oui",
         "chars": "caractères",
-        "unread": "non lus"
+        "unread": "non lus",
+        "Started": "Démarrée",
+        "Completed": "Terminée",
+        "When the mission was created. Hover a cell for the exact time. Click to sort.": "Date de création de la mission. Survolez une cellule pour l’heure exacte. Cliquez pour trier.",
+        "When a captain started the mission. Shows - until it starts. Hover a cell for the exact time.": "Date à laquelle un capitaine a démarré la mission. Affiche - tant qu’elle n’a pas démarré. Survolez une cellule pour l’heure exacte.",
+        "When the mission finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "Date de fin de la mission (terminée, échouée ou annulée). Affiche - tant qu’elle n’est pas finie. Survolez une cellule pour l’heure exacte.",
+        "When the voyage was created. Hover a cell for the exact time.": "Date de création du voyage. Survolez une cellule pour l’heure exacte.",
+        "When the voyage finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "Date de fin du voyage (terminé, échoué ou annulé). Affiche - tant qu’il n’est pas fini. Survolez une cellule pour l’heure exacte."
       },
       "sections": {}
     },
@@ -3406,7 +3450,14 @@
         "Worktree Path": "Percorso worktree",
         "Yes": "Sì",
         "chars": "caratteri",
-        "unread": "non letti"
+        "unread": "non letti",
+        "Started": "Avviata",
+        "Completed": "Completata",
+        "When the mission was created. Hover a cell for the exact time. Click to sort.": "Quando è stata creata la missione. Passa sopra una cella per l’ora esatta. Clicca per ordinare.",
+        "When a captain started the mission. Shows - until it starts. Hover a cell for the exact time.": "Quando un capitano ha avviato la missione. Mostra - finché non inizia. Passa sopra una cella per l’ora esatta.",
+        "When the mission finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "Quando è terminata la missione (completata, fallita o annullata). Mostra - finché non termina. Passa sopra una cella per l’ora esatta.",
+        "When the voyage was created. Hover a cell for the exact time.": "Quando è stato creato il viaggio. Passa sopra una cella per l’ora esatta.",
+        "When the voyage finished (Complete, Failed or Cancelled). Shows - until it finishes. Hover a cell for the exact time.": "Quando è terminato il viaggio (completato, fallito o annullato). Mostra - finché non termina. Passa sopra una cella per l’ora esatta."
       },
       "sections": {}
     }

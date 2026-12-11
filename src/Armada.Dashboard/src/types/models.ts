@@ -3124,7 +3124,7 @@ export interface Memory {
 }
 
 /** Runtimes that can own a subscription account login. */
-export type AccountRuntime = 'ClaudeCode' | 'Codex' | 'OpenCode' | 'Cursor';
+export type AccountRuntime = 'ClaudeCode' | 'Codex' | 'OpenCode' | 'Cursor' | 'Antigravity';
 
 /** Server-derived account folder. */
 export interface AccountLoginHome {

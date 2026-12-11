@@ -387,6 +387,14 @@
 			"key": "pipelineId",
 			"value": "",
 			"type": "string"
+		},
+		{
+			"key": "evaluationId",
+			"value": "fev_example"
+		},
+		{
+			"key": "builtInKey",
+			"value": "stale-objectives"
 		}
 	],
 	"item": [
@@ -3686,6 +3694,27 @@
 						},
 						"description": "Read redacted digest-backed history as the exact owner operator or a mission in this same replayed voyage. History is separate from current output."
 					}
+				},
+				{
+					"name": "Get Voyage Blockers",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/voyages/{{voyageId}}/blockers",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"voyages",
+								"{{voyageId}}",
+								"blockers"
+							]
+						},
+						"description": "Returns typed blocker explanations per unfinished stage of a caller-visible voyage."
+					}
 				}
 			]
 		},
@@ -5547,6 +5576,27 @@
 							}
 						}
 					}
+				},
+				{
+					"name": "List Mission Stage Submissions",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/missions/{{missionId}}/submissions",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"missions",
+								"{{missionId}}",
+								"submissions"
+							]
+						},
+						"description": "Lists typed stage submissions recorded for one caller-visible mission."
+					}
 				}
 			]
 		},
@@ -6051,6 +6101,48 @@
 							]
 						},
 						"description": "Releases a quarantined captain to Idle through the shared quarantine service. A captain that is not quarantined is left unchanged and reported as NotQuarantined. Requires a tenant administrator."
+					}
+				},
+				{
+					"name": "Get Captain First-Response Latency",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/captains/{{captainId}}/first-response",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"captains",
+								"{{captainId}}",
+								"first-response"
+							]
+						},
+						"description": "Returns recent first-response latency observations for one captain."
+					}
+				},
+				{
+					"name": "Get Captain Stage Speed",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/captains/{{captainId}}/stage-speed",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"captains",
+								"{{captainId}}",
+								"stage-speed"
+							]
+						},
+						"description": "Returns p50 and p95 stage speed statistics for one captain."
 					}
 				}
 			]
@@ -11018,6 +11110,57 @@
 						},
 						"description": "Paginated incident enumeration using a JSON body and optional querystring overrides. Requires a tenant administrator."
 					}
+				},
+				{
+					"name": "Hold Incident Auto-Close",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/incidents/{{incidentId}}/auto-close-hold",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"incidents",
+								"{{incidentId}}",
+								"auto-close-hold"
+							]
+						},
+						"description": "Holds an incident open against automatic quiet-period closure. Requires tenant or global administrator.",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"reason\": \"Investigating intermittent failure\"\n}"
+						}
+					}
+				},
+				{
+					"name": "Clear Incident Auto-Close Hold",
+					"request": {
+						"method": "DELETE",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/incidents/{{incidentId}}/auto-close-hold",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"incidents",
+								"{{incidentId}}",
+								"auto-close-hold"
+							]
+						},
+						"description": "Clears an incident auto-close hold so normal quiet-period rules resume. Requires tenant or global administrator."
+					}
 				}
 			]
 		},
@@ -11633,12 +11776,28 @@
 						"header": [],
 						"url": {
 							"raw": "{{baseUrl}}/api/v1/ask/threads?pageNumber=1&pageSize=25&includeArchived=false",
-							"host": ["{{baseUrl}}"],
-							"path": ["api", "v1", "ask", "threads"],
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads"
+							],
 							"query": [
-								{"key": "pageNumber", "value": "1"},
-								{"key": "pageSize", "value": "25"},
-								{"key": "includeArchived", "value": "false"}
+								{
+									"key": "pageNumber",
+									"value": "1"
+								},
+								{
+									"key": "pageSize",
+									"value": "25"
+								},
+								{
+									"key": "includeArchived",
+									"value": "false"
+								}
 							]
 						},
 						"description": "List saved Ask threads owned by the administrator."
@@ -11648,9 +11807,28 @@
 					"name": "Create Saved Ask Thread",
 					"request": {
 						"method": "POST",
-						"header": [{"key": "Content-Type", "value": "application/json"}],
-						"body": {"mode": "raw", "raw": "{\n  \"title\": \"Fleet question\",\n  \"captainId\": \"{{captainId}}\"\n}"},
-						"url": {"raw": "{{baseUrl}}/api/v1/ask/threads", "host": ["{{baseUrl}}"], "path": ["api", "v1", "ask", "threads"]},
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"title\": \"Fleet question\",\n  \"captainId\": \"{{captainId}}\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/ask/threads",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads"
+							]
+						},
 						"description": "Create a durable Ask thread for the authenticated administrator."
 					}
 				},
@@ -11659,7 +11837,19 @@
 					"request": {
 						"method": "GET",
 						"header": [],
-						"url": {"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "ask", "threads", "{{askThreadId}}"]},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads",
+								"{{askThreadId}}"
+							]
+						},
 						"description": "Read one owned Ask thread."
 					}
 				},
@@ -11668,7 +11858,20 @@
 					"request": {
 						"method": "POST",
 						"header": [],
-						"url": {"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/read", "host": ["{{baseUrl}}"], "path": ["api", "v1", "ask", "threads", "{{askThreadId}}", "read"]},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/read",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads",
+								"{{askThreadId}}",
+								"read"
+							]
+						},
 						"description": "Clear the unread reply count of an owned Ask thread."
 					}
 				},
@@ -11677,7 +11880,20 @@
 					"request": {
 						"method": "POST",
 						"header": [],
-						"url": {"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/unread", "host": ["{{baseUrl}}"], "path": ["api", "v1", "ask", "threads", "{{askThreadId}}", "unread"]},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/unread",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads",
+								"{{askThreadId}}",
+								"unread"
+							]
+						},
 						"description": "Set the unread reply count of an owned Ask thread to one."
 					}
 				},
@@ -11685,9 +11901,29 @@
 					"name": "Update Saved Ask Thread",
 					"request": {
 						"method": "PUT",
-						"header": [{"key": "Content-Type", "value": "application/json"}],
-						"body": {"mode": "raw", "raw": "{\n  \"setTitle\": true,\n  \"title\": \"Saved question\",\n  \"setPinned\": true,\n  \"pinned\": true\n}"},
-						"url": {"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "ask", "threads", "{{askThreadId}}"]},
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"setTitle\": true,\n  \"title\": \"Saved question\",\n  \"setPinned\": true,\n  \"pinned\": true\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads",
+								"{{askThreadId}}"
+							]
+						},
 						"description": "Update a thread title, captain, pin or archive state."
 					}
 				},
@@ -11696,7 +11932,19 @@
 					"request": {
 						"method": "DELETE",
 						"header": [],
-						"url": {"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "ask", "threads", "{{askThreadId}}"]},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads",
+								"{{askThreadId}}"
+							]
+						},
 						"description": "Delete an archived Ask thread you own, with its turns and proposals. Returns 409 while it has an active or uncertain turn or an open proposal."
 					}
 				},
@@ -11704,9 +11952,30 @@
 					"name": "Delete Multiple Saved Ask Threads",
 					"request": {
 						"method": "POST",
-						"header": [{"key": "Content-Type", "value": "application/json"}],
-						"body": {"mode": "raw", "raw": "{\n  \"ids\": [\"{{askThreadId}}\"]\n}"},
-						"url": {"raw": "{{baseUrl}}/api/v1/ask/threads/delete/multiple", "host": ["{{baseUrl}}"], "path": ["api", "v1", "ask", "threads", "delete", "multiple"]},
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"ids\": [\"{{askThreadId}}\"]\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/ask/threads/delete/multiple",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads",
+								"delete",
+								"multiple"
+							]
+						},
 						"description": "Delete up to 100 archived Ask threads. A thread that cannot be deleted is returned in skipped with its reason."
 					}
 				},
@@ -11715,7 +11984,20 @@
 					"request": {
 						"method": "GET",
 						"header": [],
-						"url": {"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/tool-permissions", "host": ["{{baseUrl}}"], "path": ["api", "v1", "ask", "threads", "{{askThreadId}}", "tool-permissions"]},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/tool-permissions",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads",
+								"{{askThreadId}}",
+								"tool-permissions"
+							]
+						},
 						"description": "List the newest native tool permission requests of a saved Ask thread, pending ones included."
 					}
 				},
@@ -11723,9 +12005,32 @@
 					"name": "Allow Ask Tool Permission Request",
 					"request": {
 						"method": "POST",
-						"header": [{"key": "Content-Type", "value": "application/json"}],
-						"body": {"mode": "raw", "raw": "{\n  \"remember\": false\n}"},
-						"url": {"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/tool-permissions/{{askToolPermissionId}}/allow", "host": ["{{baseUrl}}"], "path": ["api", "v1", "ask", "threads", "{{askThreadId}}", "tool-permissions", "{{askToolPermissionId}}", "allow"]},
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"remember\": false\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/tool-permissions/{{askToolPermissionId}}/allow",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads",
+								"{{askThreadId}}",
+								"tool-permissions",
+								"{{askToolPermissionId}}",
+								"allow"
+							]
+						},
 						"description": "Allow a pending native tool request. Set remember to apply the choice to later requests for the same tool in this thread."
 					}
 				},
@@ -11733,9 +12038,32 @@
 					"name": "Deny Ask Tool Permission Request",
 					"request": {
 						"method": "POST",
-						"header": [{"key": "Content-Type", "value": "application/json"}],
-						"body": {"mode": "raw", "raw": "{\n  \"remember\": false\n}"},
-						"url": {"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/tool-permissions/{{askToolPermissionId}}/deny", "host": ["{{baseUrl}}"], "path": ["api", "v1", "ask", "threads", "{{askThreadId}}", "tool-permissions", "{{askToolPermissionId}}", "deny"]},
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"remember\": false\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/tool-permissions/{{askToolPermissionId}}/deny",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads",
+								"{{askThreadId}}",
+								"tool-permissions",
+								"{{askToolPermissionId}}",
+								"deny"
+							]
+						},
 						"description": "Deny a pending native tool request. Set remember to apply the choice to later requests for the same tool in this thread."
 					}
 				},
@@ -11744,7 +12072,20 @@
 					"request": {
 						"method": "GET",
 						"header": [],
-						"url": {"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/tool-permission-rules", "host": ["{{baseUrl}}"], "path": ["api", "v1", "ask", "threads", "{{askThreadId}}", "tool-permission-rules"]},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/tool-permission-rules",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads",
+								"{{askThreadId}}",
+								"tool-permission-rules"
+							]
+						},
 						"description": "List the native tool rules remembered for a saved Ask thread."
 					}
 				},
@@ -11753,7 +12094,21 @@
 					"request": {
 						"method": "DELETE",
 						"header": [],
-						"url": {"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/tool-permission-rules/{{askToolPermissionRuleId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "ask", "threads", "{{askThreadId}}", "tool-permission-rules", "{{askToolPermissionRuleId}}"]},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/tool-permission-rules/{{askToolPermissionRuleId}}",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads",
+								"{{askThreadId}}",
+								"tool-permission-rules",
+								"{{askToolPermissionRuleId}}"
+							]
+						},
 						"description": "Forget one remembered native tool rule."
 					}
 				},
@@ -11762,7 +12117,26 @@
 					"request": {
 						"method": "GET",
 						"header": [],
-						"url": {"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/turns?pageSize=50", "host": ["{{baseUrl}}"], "path": ["api", "v1", "ask", "threads", "{{askThreadId}}", "turns"], "query": [{"key": "pageSize", "value": "50"}]},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/turns?pageSize=50",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads",
+								"{{askThreadId}}",
+								"turns"
+							],
+							"query": [
+								{
+									"key": "pageSize",
+									"value": "50"
+								}
+							]
+						},
 						"description": "Read stored turns, ordered oldest first within the selected page."
 					}
 				},
@@ -11770,9 +12144,30 @@
 					"name": "Send Saved Ask Turn",
 					"request": {
 						"method": "POST",
-						"header": [{"key": "Content-Type", "value": "application/json"}],
-						"body": {"mode": "raw", "raw": "{\n  \"requestId\": \"{{askRequestId}}\",\n  \"content\": \"Which captains are stalled?\",\n  \"showThinking\": false\n}"},
-						"url": {"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/turns", "host": ["{{baseUrl}}"], "path": ["api", "v1", "ask", "threads", "{{askThreadId}}", "turns"]},
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"requestId\": \"{{askRequestId}}\",\n  \"content\": \"Which captains are stalled?\",\n  \"showThinking\": false\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/turns",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads",
+								"{{askThreadId}}",
+								"turns"
+							]
+						},
 						"description": "Send a saved-thread turn with a stable idempotency key."
 					}
 				},
@@ -11781,7 +12176,21 @@
 					"request": {
 						"method": "GET",
 						"header": [],
-						"url": {"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/turns/{{askRequestId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "ask", "threads", "{{askThreadId}}", "turns", "{{askRequestId}}"]},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/ask/threads/{{askThreadId}}/turns/{{askRequestId}}",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ask",
+								"threads",
+								"{{askThreadId}}",
+								"turns",
+								"{{askRequestId}}"
+							]
+						},
 						"description": "Read the stored result or state of one turn."
 					}
 				},
@@ -12345,6 +12754,27 @@
 							]
 						},
 						"description": "Sends a bounded provider-specific embedding or completion request for the configured model and updates health status. The automatic health sweep remains a connectivity check."
+					}
+				},
+				{
+					"name": "Get Model Endpoint First-Response Latency",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/model-endpoints/{{modelEndpointId}}/first-response",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"model-endpoints",
+								"{{modelEndpointId}}",
+								"first-response"
+							]
+						},
+						"description": "Returns recent first-response latency observations for one model endpoint."
 					}
 				}
 			]
@@ -12971,6 +13401,77 @@
 							]
 						},
 						"description": "Returns token usage aggregated into time buckets (with a per-model breakdown), a whole-window per-model aggregate ordered most-used first, and grand totals -- the data behind the dashboard token-usage charts."
+					}
+				},
+				{
+					"name": "Get Usage Pricing Status",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/usage/pricing",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"usage",
+								"pricing"
+							]
+						},
+						"description": "Returns current Weathertop public rate catalog status (read-only; disabled by default)."
+					}
+				},
+				{
+					"name": "Estimate Usage Cost",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/usage/pricing/estimate",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"usage",
+								"pricing",
+								"estimate"
+							]
+						},
+						"description": "Computes local API-equivalent usage cost estimates over a bounded UTC window."
+					}
+				},
+				{
+					"name": "Refresh Usage Pricing Catalog",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/usage/pricing/refresh",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"usage",
+								"pricing",
+								"refresh"
+							]
+						},
+						"description": "Refreshes Weathertop public rate cards when enabled. Requires global administrator.",
+						"body": {
+							"mode": "raw",
+							"raw": "{}"
+						}
 					}
 				}
 			]
@@ -13703,6 +14204,229 @@
 							"mode": "raw",
 							"raw": "{}"
 						}
+					}
+				},
+				{
+					"name": "List Built-In Mission Actions",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/fleet-actions/built-ins/catalog",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"fleet-actions",
+								"built-ins",
+								"catalog"
+							]
+						},
+						"description": "Lists built-in prompt-only Mission action templates. Requires global administrator."
+					}
+				},
+				{
+					"name": "Install Built-In Mission Action",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/fleet-actions/built-ins/{{builtInKey}}/install",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"fleet-actions",
+								"built-ins",
+								"{{builtInKey}}",
+								"install"
+							]
+						},
+						"description": "Installs a built-in Mission action into the caller's catalog. Requires global administrator.",
+						"body": {
+							"mode": "raw",
+							"raw": "{}"
+						}
+					}
+				},
+				{
+					"name": "Start Mission Action Follow-Up Run",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/fleet-action-runs/{{fleetActionRunId}}/follow-up",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"fleet-action-runs",
+								"{{fleetActionRunId}}",
+								"follow-up"
+							]
+						},
+						"description": "Starts a follow-up run scoped to targets whose report-only run counted findings. Requires global administrator.",
+						"body": {
+							"mode": "raw",
+							"raw": "{}"
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "Evaluations",
+			"description": "Combined quick-probe and fixture-battery full evaluations.",
+			"item": [
+				{
+					"name": "Start Full Evaluation",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/evaluations/full",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"evaluations",
+								"full"
+							]
+						},
+						"description": "Runs quick probes then a fixture battery evaluation for a captain. Requires global administrator.",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"CaptainId\": \"{{captainId}}\",\n  \"PackId\": \"csharp\",\n  \"ProbeCount\": 1,\n  \"CreateFixtureVessel\": false\n}"
+						}
+					}
+				},
+				{
+					"name": "List Full Evaluations",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/evaluations/full",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"evaluations",
+								"full"
+							]
+						},
+						"description": "Lists recorded full evaluation runs. Requires global administrator."
+					}
+				},
+				{
+					"name": "Get Full Evaluation",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/evaluations/full/{{evaluationId}}",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"evaluations",
+								"full",
+								"{{evaluationId}}"
+							]
+						},
+						"description": "Gets one recorded full evaluation run. Requires global administrator."
+					}
+				}
+			]
+		},
+		{
+			"name": "Reliability and Stage Speed",
+			"description": "Production attempt reliability scorecards and stage speed routing statistics.",
+			"item": [
+				{
+					"name": "Get Model Reliability Scorecard",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/reliability/models",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"reliability",
+								"models"
+							]
+						},
+						"description": "Returns per-model production reliability scorecard. Requires tenant or global administrator."
+					}
+				},
+				{
+					"name": "Get Pipeline Reliability Report",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/reliability/pipelines",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"reliability",
+								"pipelines"
+							]
+						},
+						"description": "Returns per-pipeline production reliability report. Requires tenant or global administrator."
+					}
+				},
+				{
+					"name": "Get Stage Speed Report",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/stage-speed",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"stage-speed"
+							]
+						},
+						"description": "Returns p50 and p95 stage speed statistics across visible captains."
 					}
 				}
 			]
