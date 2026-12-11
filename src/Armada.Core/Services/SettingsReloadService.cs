@@ -28,6 +28,9 @@ namespace Armada.Core.Services
         /// <summary>Settings file this service reads: the file the live settings are bound to.</summary>
         public string SettingsFilePath => _Settings.SettingsFilePath;
 
+        /// <summary>Optional callback invoked after a candidate settings file is validated and applied.</summary>
+        public Action? OnApplied { get; set; } = null;
+
         #endregion
 
         #region Private-Members
@@ -155,6 +158,8 @@ namespace Armada.Core.Services
             finally
             {
                 _Gate.Release();
+                if (result.Outcome == SettingsReloadOutcomeEnum.Applied)
+                    OnApplied?.Invoke();
             }
         }
 

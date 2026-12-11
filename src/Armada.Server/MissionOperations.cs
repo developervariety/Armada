@@ -278,9 +278,10 @@ namespace Armada.Server
 
         /// <summary>
         /// Restart one mission as <see cref="RestartMissionAsync(Mission, string?, string?, CancellationToken)"/> does,
-        /// and apply the restart options: a requested captain, written before the mission returns to Pending and put
-        /// back when the restart is refused, and a stage time budget, recorded as a <c>mission.stage_budget_override</c>
-        /// event once the restart succeeds. The restarted stage starts with no stored stage run time.
+        /// and apply the restart options: a requested captain, persisted atomically inside the restart write only after
+        /// authorization, eligibility, and capacity checks pass, and a stage time budget, recorded as a
+        /// <c>mission.stage_budget_override</c> event once the restart succeeds. The restarted stage starts with no stored
+        /// stage run time.
         /// </summary>
         /// <param name="mission">Mission, already read under the caller's scope.</param>
         /// <param name="title">Optional new title; blank keeps the current one.</param>

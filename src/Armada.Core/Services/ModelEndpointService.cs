@@ -167,6 +167,7 @@ namespace Armada.Core.Services
             existing.Model = endpoint.Model;
             existing.Dimensionality = endpoint.Dimensionality;
             existing.TimeoutMs = endpoint.TimeoutMs;
+            existing.FirstResponseTimeoutMs = endpoint.FirstResponseTimeoutMs;
             existing.Enabled = endpoint.Enabled;
             if (targetChanged)
             {

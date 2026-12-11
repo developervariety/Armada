@@ -430,6 +430,20 @@ namespace Armada.Core.Models
             return copy;
         }
 
+        /// <summary>
+        /// An in-memory copy with replaced launch options, used for isolated tool-less execution turns without
+        /// mutating the stored endpoint record or clearing its persisted launch-options change flag.
+        /// </summary>
+        /// <param name="launchOptions">Launch options to carry on the copy.</param>
+        /// <returns>A shallow copy with the launch options set.</returns>
+        public ModelEndpoint CopyWithLaunchOptions(EndpointLaunchOptions launchOptions)
+        {
+            if (launchOptions == null) throw new ArgumentNullException(nameof(launchOptions));
+            ModelEndpoint copy = (ModelEndpoint)MemberwiseClone();
+            copy._LaunchOptions = launchOptions.Copy();
+            return copy;
+        }
+
         #endregion
     }
 }

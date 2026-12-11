@@ -137,6 +137,51 @@ namespace Armada.Server
         /// does not re-bind live runtimes until the Admiral restarts.
         /// </summary>
         public ModelProvidersSettings? ModelProviders { get; set; }
+
+        /// <summary>
+        /// Optional Weathertop pricing configuration update. Every member is individually optional.
+        /// </summary>
+        public WeathertopUpdate? Weathertop { get; set; }
+
+        /// <summary>
+        /// Optional largest served context window, in tokens, at which a mission renders the Compact persona prompt.
+        /// </summary>
+        public int? PromptVariantCompactMaxContextTokens { get; set; }
+
+        /// <summary>
+        /// Optional largest served context window, in tokens, at which a mission renders the Lean persona prompt.
+        /// </summary>
+        public int? PromptVariantLeanMaxContextTokens { get; set; }
+
+        /// <summary>
+        /// Optional normalizer captain id for format-only output repair. Supplying an empty or whitespace string clears it to null.
+        /// </summary>
+        public string? OutputRepairNormalizerCaptainId { get; set; }
+
+        /// <summary>
+        /// Optional server-wide stage time defaults update. Every member is individually optional.
+        /// </summary>
+        public StageTimeUpdate? StageTime { get; set; }
+
+        /// <summary>
+        /// Optional stage speed captain selection update. Every member is individually optional.
+        /// </summary>
+        public StageSpeedUpdate? StageSpeed { get; set; }
+
+        /// <summary>
+        /// Optional Architect slice cap for Small requests, clamped to [1, 50].
+        /// </summary>
+        public int? ArchitectSliceCapSmall { get; set; }
+
+        /// <summary>
+        /// Optional Architect slice cap for Medium requests, clamped to [1, 50].
+        /// </summary>
+        public int? ArchitectSliceCapMedium { get; set; }
+
+        /// <summary>
+        /// Optional Architect slice cap for Large requests, clamped to [1, 50].
+        /// </summary>
+        public int? ArchitectSliceCapLarge { get; set; }
     }
 
     /// <summary>
@@ -292,6 +337,113 @@ namespace Armada.Server
                 target.RejectStagePersonaTitlePrefixes = RejectStagePersonaTitlePrefixes.Value;
             if (StagePersonaTitlePrefixes != null)
                 target.StagePersonaTitlePrefixes = StagePersonaTitlePrefixes;
+        }
+    }
+
+    /// <summary>
+    /// Partial update for Weathertop rate-card pricing settings. A null member leaves the current value in place.
+    /// </summary>
+    public class WeathertopUpdate
+    {
+        /// <summary>Whether API-equivalent usage pricing is enabled.</summary>
+        public bool? Enabled { get; set; }
+
+        /// <summary>Whether per-model rate history is fetched.</summary>
+        public bool? HistoryEnabled { get; set; }
+
+        /// <summary>Weathertop base URL (blank restores default).</summary>
+        public string? BaseUrl { get; set; }
+
+        /// <summary>Refresh interval in minutes (clamped to 5..10080).</summary>
+        public int? RefreshIntervalMinutes { get; set; }
+
+        /// <summary>Request timeout in seconds (clamped to 1..120).</summary>
+        public int? RequestTimeoutSeconds { get; set; }
+
+        /// <summary>
+        /// Apply the supplied members to the live settings object in place.
+        /// </summary>
+        /// <param name="target">Live settings object to mutate.</param>
+        public void ApplyTo(WeathertopSettings target)
+        {
+            if (target == null) return;
+            if (Enabled.HasValue) target.Enabled = Enabled.Value;
+            if (HistoryEnabled.HasValue) target.HistoryEnabled = HistoryEnabled.Value;
+            if (BaseUrl != null) target.BaseUrl = BaseUrl;
+            if (RefreshIntervalMinutes.HasValue) target.RefreshIntervalMinutes = RefreshIntervalMinutes.Value;
+            if (RequestTimeoutSeconds.HasValue) target.RequestTimeoutSeconds = RequestTimeoutSeconds.Value;
+        }
+    }
+
+    /// <summary>
+    /// Partial update for server-wide stage time defaults. A null member leaves the current value in place.
+    /// </summary>
+    public class StageTimeUpdate
+    {
+        /// <summary>Default first-response timeout in milliseconds (clamped to [1000, 3600000]).</summary>
+        public int? FirstResponseTimeoutMs { get; set; }
+
+        /// <summary>When true, clears the server-wide first-response timeout back to null.</summary>
+        public bool? ClearFirstResponseTimeoutMs { get; set; }
+
+        /// <summary>Default stage budget in minutes (clamped to [1, 1440]).</summary>
+        public int? StageBudgetMinutes { get; set; }
+
+        /// <summary>When true, clears the server-wide stage budget back to null.</summary>
+        public bool? ClearStageBudgetMinutes { get; set; }
+
+        /// <summary>Default action when a stage budget or first-response timeout is exceeded.</summary>
+        public OverrunActionEnum? OverrunAction { get; set; }
+
+        /// <summary>Maximum reroutes for time per stage before escalating tier (clamped to [0, 5]).</summary>
+        public int? MaxReroutesPerStage { get; set; }
+
+        /// <summary>Number of first-response latency observations kept per captain and endpoint ([5, 1000]).</summary>
+        public int? FirstResponseObservationWindow { get; set; }
+
+        /// <summary>
+        /// Apply the supplied members to the live settings object in place.
+        /// </summary>
+        /// <param name="target">Live settings object to mutate.</param>
+        public void ApplyTo(StageTimeSettings target)
+        {
+            if (target == null) return;
+            if (ClearFirstResponseTimeoutMs == true) target.FirstResponseTimeoutMs = null;
+            else if (FirstResponseTimeoutMs.HasValue) target.FirstResponseTimeoutMs = FirstResponseTimeoutMs.Value;
+
+            if (ClearStageBudgetMinutes == true) target.StageBudgetMinutes = null;
+            else if (StageBudgetMinutes.HasValue) target.StageBudgetMinutes = StageBudgetMinutes.Value;
+
+            if (OverrunAction.HasValue) target.OverrunAction = OverrunAction.Value;
+            if (MaxReroutesPerStage.HasValue) target.MaxReroutesPerStage = MaxReroutesPerStage.Value;
+            if (FirstResponseObservationWindow.HasValue) target.FirstResponseObservationWindow = FirstResponseObservationWindow.Value;
+        }
+    }
+
+    /// <summary>
+    /// Partial update for stage speed captain selection settings. A null member leaves the current value in place.
+    /// </summary>
+    public class StageSpeedUpdate
+    {
+        /// <summary>How stage speed participates in captain selection.</summary>
+        public StageSpeedStrategyEnum? Strategy { get; set; }
+
+        /// <summary>Number of completed stage durations included in the observation window ([5, 1000]).</summary>
+        public int? ObservationWindow { get; set; }
+
+        /// <summary>Minimum completed samples before a captain's speed counts ([1, 100]).</summary>
+        public int? MinimumSamples { get; set; }
+
+        /// <summary>
+        /// Apply the supplied members to the live settings object in place.
+        /// </summary>
+        /// <param name="target">Live settings object to mutate.</param>
+        public void ApplyTo(StageSpeedSettings target)
+        {
+            if (target == null) return;
+            if (Strategy.HasValue) target.Strategy = Strategy.Value;
+            if (ObservationWindow.HasValue) target.ObservationWindow = ObservationWindow.Value;
+            if (MinimumSamples.HasValue) target.MinimumSamples = MinimumSamples.Value;
         }
     }
 }

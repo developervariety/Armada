@@ -3502,8 +3502,8 @@ namespace Armada.Core.Services
         /// <summary>
         /// The activity-record runtime label for a captain runtime. The labels are written by the runtime
         /// adapters in Armada.Runtimes (ClaudeCode "claude", Codex "codex", OpenCode "opencode",
-        /// ApiEndpoint "api", Cursor "cursor", Gemini "gemini", Mux "mux"), so a sub-tool's activity line
-        /// carries a different label and is told apart from the captain's own provider telemetry. A runtime
+        /// ApiEndpoint "api", Cursor "cursor", Gemini "gemini", Mux "mux", Antigravity "antigravity"), so a sub-tool's
+        /// activity line carries a different label and is told apart from the captain's own provider telemetry. A runtime
         /// with no fixed label returns null, which treats every activity record as foreign (conservative).
         /// </summary>
         /// <param name="runtime">Captain runtime.</param>
@@ -3519,6 +3519,7 @@ namespace Armada.Core.Services
                 case AgentRuntimeEnum.OpenCode: return "opencode";
                 case AgentRuntimeEnum.ApiEndpoint: return "api";
                 case AgentRuntimeEnum.Mux: return "mux";
+                case AgentRuntimeEnum.Antigravity: return "antigravity";
                 default: return null;
             }
         }

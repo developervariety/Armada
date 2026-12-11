@@ -110,6 +110,13 @@ namespace Armada.Runtimes
         public const int PermissionPromptTimeoutMarginSeconds = 120;
 
         /// <summary>
+        /// When true, pass an empty <c>--tools</c> list and omit <c>--allowedTools</c>,
+        /// <c>--permission-prompt-tool</c>, and <c>--dangerously-skip-permissions</c> so the turn has zero native
+        /// tools and relies solely on pure prompt text restatement. Used by format-only output repair.
+        /// </summary>
+        public bool DisableAllTools { get; set; } = false;
+
+        /// <summary>
         /// Whether to use --dangerously-skip-permissions flag.
         /// </summary>
         public bool SkipPermissions { get; set; } = true;
@@ -246,8 +253,9 @@ namespace Armada.Runtimes
 
             // The launch already removes admiral secrets from the captain environment; refusing the bare
             // environment-listing commands keeps whatever else the environment holds out of the transcript.
-            bool promptForPermission = !String.IsNullOrEmpty(PermissionPromptTool);
-            bool readOnly = NativeToolAccess == NativeToolAccessEnum.ReadOnly && !promptForPermission;
+            bool disableAllTools = DisableAllTools;
+            bool promptForPermission = !disableAllTools && !String.IsNullOrEmpty(PermissionPromptTool);
+            bool readOnly = (disableAllTools || NativeToolAccess == NativeToolAccessEnum.ReadOnly) && !promptForPermission;
             args.Add("--disallowedTools");
             args.AddRange(EnvironmentListingDenyRules);
             if (readOnly) args.AddRange(ReadOnlyDeniedTools);
@@ -277,7 +285,14 @@ namespace Armada.Runtimes
                 args.Add(effectiveModel);
             }
 
-            if (promptForPermission)
+            if (disableAllTools)
+            {
+                // Tool-less turns (for example format-only output repair) pass an empty --tools list with no
+                // allowedTools, permission-prompt-tool, or permission bypass.
+                args.Add("--tools");
+                args.Add(String.Empty);
+            }
+            else if (promptForPermission)
             {
                 // No permission bypass and no narrowed tool list: reads run, edits are accepted by the permission mode
                 // only when the person allows them, and every other tool that needs permission goes to the prompt

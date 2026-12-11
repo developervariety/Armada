@@ -20,6 +20,7 @@ namespace Armada.Runtimes.Harbor
             string workingDirectory = ValidateWorkingDirectory(options.WorkingRoots, request.WorkingDirectory);
             if (request.Arguments == null || request.Arguments.Any(argument => argument == null))
                 throw new HarborJobJournalException("launch_arguments_invalid", "The resolved argument list is missing or invalid.");
+            HarborLaunchEnvironment.ValidateArguments(request.Arguments);
             Dictionary<string, string> allowed = HarborLaunchEnvironment.Select(request.Environment ?? new Dictionary<string, string>());
             ProcessStartInfo startInfo = new ProcessStartInfo
             {

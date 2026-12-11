@@ -65,6 +65,12 @@ namespace Armada.Server.Mcp
         /// <param name="askToolPermissions">Optional native tool permission service enabling the permission prompt tool; a host without one, such as the stdio server, does not register the tool.</param>
         /// <param name="batteryRuns">Optional fixture battery service; without one the battery packs tool reports itself unavailable.</param>
         /// <param name="vesselCheckoutImportService">Optional local checkout service; its discovery and import tools remain registered with named unavailable results when absent.</param>
+        /// <param name="weathertopPricing">Optional Weathertop rate-card service enabling get_usage_pricing_status and estimate_usage_cost.</param>
+        /// <param name="modelReliabilityScorecard">Optional model reliability scorecard service enabling armada_model_reliability.</param>
+        /// <param name="pipelineReliability">Optional pipeline reliability service enabling armada_pipeline_reliability.</param>
+        /// <param name="voyageBlockers">Optional voyage blocker service enabling armada_voyage_blockers.</param>
+        /// <param name="stageSubmissions">Optional typed stage submission service enabling armada_submit_plan/verdict/result.</param>
+        /// <param name="stageSpeed">Optional stage speed service enabling armada_stage_speed.</param>
         public static void RegisterAll(
             RegisterToolDelegate register,
             DatabaseDriver database,
@@ -119,7 +125,13 @@ namespace Armada.Server.Mcp
             CaptainModelProbeService? captainModelProbe = null,
             AskThreadService? askThreads = null,
             AskToolPermissionService? askToolPermissions = null,
-            BatteryRunService? batteryRuns = null)
+            BatteryRunService? batteryRuns = null,
+            Armada.Core.Services.Pricing.WeathertopPricingService? weathertopPricing = null,
+            ModelReliabilityScorecardService? modelReliabilityScorecard = null,
+            PipelineReliabilityService? pipelineReliability = null,
+            VoyageBlockerService? voyageBlockers = null,
+            StageSubmissionService? stageSubmissions = null,
+            StageSpeedService? stageSpeed = null)
         {
             // Every tool's abbreviated id arguments resolve at this one seam before the tool runs.
             register = McpAbbreviatedIdArguments.Wrap(register, database);
@@ -255,6 +267,12 @@ namespace Armada.Server.Mcp
             if (logging != null) McpTraceTools.Register(register, new TraceRecorder(database, logging));
             if (terminalVoyageMissions != null) McpTerminalVoyageMissionTools.Register(register, terminalVoyageMissions, longRunningJobs);
             McpHarborJobTools.Register(register, harborJobs);
+            if (weathertopPricing != null) McpWeathertopTools.Register(register, weathertopPricing, database);
+            if (incidentService != null) McpIncidentAutoCloseHoldTools.Register(register, incidentService);
+            if (modelReliabilityScorecard != null && pipelineReliability != null) McpReliabilityTools.Register(register, modelReliabilityScorecard, pipelineReliability);
+            if (voyageBlockers != null) McpVoyageBlockerTools.Register(register, voyageBlockers);
+            McpStageSubmissionTools.Register(register, database, stageSubmissions ?? new StageSubmissionService(database, logging));
+            if (stageSpeed != null) McpStageSpeedTools.Register(register, stageSpeed);
             if (missionService != null) McpReviewHoldTools.Register(register, missionService);
             if (missionService != null) McpMissionAutomaticWorkPermissionTools.Register(register, database, missionService);
             if (missionService != null) McpHandoffHoldTools.Register(register, missionService);

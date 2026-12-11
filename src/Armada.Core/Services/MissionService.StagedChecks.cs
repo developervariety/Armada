@@ -93,8 +93,16 @@ namespace Armada.Core.Services
                     StagedCheckAdoptionSnapshot? adoption = run.SatisfiedBy == null ? null : new StagedCheckAdoptionSnapshot
                     {
                         Kind = RedactStagedCheckText(run.SatisfiedBy.Kind, environment),
-                        MissionId = run.SatisfiedBy.MissionId, CommitHash = run.SatisfiedBy.CommitHash,
-                        Label = RedactStagedCheckText(run.SatisfiedBy.Label, environment), PassedUtc = run.SatisfiedBy.PassedUtc,
+                        MissionId = run.SatisfiedBy.MissionId,
+                        SourceCheckRunId = run.SatisfiedBy.SourceCheckRunId,
+                        TreeHash = run.SatisfiedBy.TreeHash,
+                        WorkflowProfileId = run.SatisfiedBy.WorkflowProfileId,
+                        SiblingShas = run.SatisfiedBy.SiblingShas == null
+                            ? null
+                            : run.SatisfiedBy.SiblingShas.Select(s => RedactStagedCheckText(s, environment)).ToList(),
+                        CommitHash = run.SatisfiedBy.CommitHash,
+                        Label = RedactStagedCheckText(run.SatisfiedBy.Label, environment),
+                        PassedUtc = run.SatisfiedBy.PassedUtc,
                         ExecutedByThisCheck = false
                     };
                     StagedCheckSnapshot snapshotRecord = new StagedCheckSnapshot

@@ -253,6 +253,13 @@ namespace Armada.Helm.Commands
                 : null;
             TerminalVoyageMissionReconciler terminalVoyageMissions = new TerminalVoyageMissionReconciler(logging, database, git);
             DiskLifecycleService diskLifecycle = new DiskLifecycleService(database, armadaSettings, logging);
+            Armada.Core.Database.ReliabilityAttemptProjection reliabilityProjection = Armada.Core.Database.ReliabilityAttemptProjection.Create(armadaSettings.Database);
+            ModelReliabilityScorecardService modelReliabilityScorecard = new ModelReliabilityScorecardService(reliabilityProjection);
+            PipelineReliabilityService pipelineReliability = new PipelineReliabilityService(reliabilityProjection);
+            VoyageBlockerService voyageBlockers = new VoyageBlockerService(database);
+            StageSubmissionService stageSubmissions = new StageSubmissionService(database, logging);
+            Armada.Core.Database.StageSpeedStatistics stageSpeedStatistics = Armada.Core.Database.StageSpeedStatistics.Create(armadaSettings.Database);
+            StageSpeedService stageSpeed = new StageSpeedService(database, armadaSettings, stageSpeedStatistics);
 
             McpToolRegistrar.RegisterAll(
                 register,
@@ -287,7 +294,12 @@ namespace Armada.Helm.Commands
                 terminalVoyageMissions: terminalVoyageMissions,
                 objectiveDispatchPreviewService: objectiveDispatchPreviewService,
                 statusTransitions: statusTransitions,
-                missionService: missionService);
+                missionService: missionService,
+                modelReliabilityScorecard: modelReliabilityScorecard,
+                pipelineReliability: pipelineReliability,
+                voyageBlockers: voyageBlockers,
+                stageSubmissions: stageSubmissions,
+                stageSpeed: stageSpeed);
         }
 
         #endregion

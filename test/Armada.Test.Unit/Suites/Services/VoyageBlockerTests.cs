@@ -201,6 +201,17 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertEqual(VoyageBlockerActionEnum.Wait, report.Blockers[0].NextAction);
                 AssertContains("failing and backing off", report.Blockers[0].Detail);
                 AssertContains("dock creation failed; backoff 60s", report.Blockers[0].Detail);
+
+                stage.AssignmentHoldReason = null;
+                stage.FailureReason = "git worktree add failed: branch locked";
+                VoyageBlockerReport fallbackReport = Explain(voyage, new List<Mission> { stage }, new List<CheckRun>(), null, new List<DispatchHoldSnapshot>());
+                AssertContains("git worktree add failed: branch locked", fallbackReport.Blockers[0].Detail);
+
+                Voyage buildingVoyage = new Voyage("Building voyage") { Status = VoyageStatusEnum.Building };
+                Mission pendingStage = Stage("Worker", 1, MissionStatusEnum.Pending);
+                VoyageBlockerReport buildingReport = Explain(buildingVoyage, new List<Mission> { pendingStage }, new List<CheckRun>(), null, new List<DispatchHoldSnapshot>());
+                AssertEqual(VoyageBlockerReasonEnum.WaitingForCapacity, buildingReport.Blockers[0].Reason);
+                AssertContains("still being built", buildingReport.Blockers[0].Detail);
                 await Task.CompletedTask.ConfigureAwait(false);
             }).ConfigureAwait(false);
         }

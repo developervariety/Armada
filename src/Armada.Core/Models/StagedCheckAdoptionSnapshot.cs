@@ -23,6 +23,18 @@ namespace Armada.Core.Models
         /// <summary>Recorded UTC time the earlier gate passed.</summary>
         public DateTime PassedUtc { get; set; } = default;
 
+        /// <summary>Check run whose pass was reused, for a <c>check_run_reuse</c> source; null otherwise.</summary>
+        public string? SourceCheckRunId { get; set; } = null;
+
+        /// <summary>Git tree hash both runs checked, for a <c>check_run_reuse</c> source; null otherwise.</summary>
+        public string? TreeHash { get; set; } = null;
+
+        /// <summary>Workflow profile id both runs ran under, for a <c>check_run_reuse</c> source; null otherwise.</summary>
+        public string? WorkflowProfileId { get; set; } = null;
+
+        /// <summary>Pinned sibling commits both runs used, for a <c>check_run_reuse</c> source; null otherwise.</summary>
+        public List<string>? SiblingShas { get; set; } = null;
+
         /// <summary>False because this Check adopted evidence and ran no command.</summary>
         public bool ExecutedByThisCheck { get; set; } = false;
 

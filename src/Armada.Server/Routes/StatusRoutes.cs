@@ -36,6 +36,7 @@ namespace Armada.Server.Routes
         private readonly Func<TypedCapacityEscalationAdapter?>? _getCapacityAdapter;
         private readonly TypedDecisionKeyStore? _typedDecisionKeys;
         private readonly SettingsReloadService _settingsReload;
+        private readonly Action? _onWeathertopSettingsChanged;
         private const int _DoctorDatabaseTimeoutSeconds = 5;
 
         /// <summary>
@@ -51,6 +52,10 @@ namespace Armada.Server.Routes
         /// <param name="buildDrift">Optional build drift service.</param>
         /// <param name="getRemoteTunnelStatus">Optional callback that returns the current remote tunnel status.</param>
         /// <param name="onRemoteControlSettingsChanged">Optional callback invoked after remote-control settings are updated.</param>
+        /// <param name="getCapacityAdapter">Optional accessor returning the capacity-escalation typed decision adapter.</param>
+        /// <param name="typedDecisionKeys">Optional typed-decision provider key store.</param>
+        /// <param name="settingsReload">Optional settings reload service.</param>
+        /// <param name="onWeathertopSettingsChanged">Optional callback invoked after Weathertop settings are updated.</param>
         public StatusRoutes(
             DatabaseDriver database,
             ArmadaSettings settings,
@@ -64,7 +69,8 @@ namespace Armada.Server.Routes
             Func<Task>? onRemoteControlSettingsChanged = null,
             Func<TypedCapacityEscalationAdapter?>? getCapacityAdapter = null,
             TypedDecisionKeyStore? typedDecisionKeys = null,
-            SettingsReloadService? settingsReload = null)
+            SettingsReloadService? settingsReload = null,
+            Action? onWeathertopSettingsChanged = null)
         {
             _database = database;
             _settings = settings;
@@ -79,6 +85,7 @@ namespace Armada.Server.Routes
             _getCapacityAdapter = getCapacityAdapter;
             _typedDecisionKeys = typedDecisionKeys;
             _settingsReload = settingsReload ?? new SettingsReloadService(settings, token => database.Captains.EnumerateAsync(token));
+            _onWeathertopSettingsChanged = onWeathertopSettingsChanged;
         }
 
         /// <summary>
@@ -525,6 +532,23 @@ namespace Armada.Server.Routes
                     }
                 }
 
+                try
+                {
+                    if (body.Weathertop?.BaseUrl != null)
+                        WeathertopSettings.NormalizeBaseUrl(body.Weathertop.BaseUrl);
+                    if (body.PromptVariantCompactMaxContextTokens.HasValue
+                        && (body.PromptVariantCompactMaxContextTokens.Value < 0 || body.PromptVariantCompactMaxContextTokens.Value > ModelEndpoint.MaxContextLength))
+                        throw new ArgumentOutOfRangeException(nameof(SettingsUpdateRequest.PromptVariantCompactMaxContextTokens), "Must be between 0 and " + ModelEndpoint.MaxContextLength);
+                    if (body.PromptVariantLeanMaxContextTokens.HasValue
+                        && (body.PromptVariantLeanMaxContextTokens.Value < 0 || body.PromptVariantLeanMaxContextTokens.Value > ModelEndpoint.MaxContextLength))
+                        throw new ArgumentOutOfRangeException(nameof(SettingsUpdateRequest.PromptVariantLeanMaxContextTokens), "Must be between 0 and " + ModelEndpoint.MaxContextLength);
+                }
+                catch (ArgumentException ex)
+                {
+                    req.Http.Response.StatusCode = 400;
+                    return new ApiErrorResponse { Error = ApiResultEnum.BadRequest, Message = ex.Message };
+                }
+
                 if (body.AdmiralPort.HasValue)
                     _settings.AdmiralPort = body.AdmiralPort.Value;
 
@@ -611,10 +635,46 @@ namespace Armada.Server.Routes
                 if (body.ModelProviders != null)
                     _settings.ModelProviders = body.ModelProviders;
 
+                bool weathertopChanged = body.Weathertop != null;
+                if (weathertopChanged)
+                {
+                    body.Weathertop!.ApplyTo(_settings.Weathertop);
+                    _logging.Info(_Header + "weathertop settings updated via API: enabled=" + _settings.Weathertop.Enabled
+                        + " historyEnabled=" + _settings.Weathertop.HistoryEnabled
+                        + " refreshIntervalMinutes=" + _settings.Weathertop.RefreshIntervalMinutes);
+                }
+
+                if (body.PromptVariantCompactMaxContextTokens.HasValue)
+                    _settings.PromptVariantCompactMaxContextTokens = body.PromptVariantCompactMaxContextTokens.Value;
+
+                if (body.PromptVariantLeanMaxContextTokens.HasValue)
+                    _settings.PromptVariantLeanMaxContextTokens = body.PromptVariantLeanMaxContextTokens.Value;
+
+                if (body.OutputRepairNormalizerCaptainId != null)
+                    _settings.OutputRepairNormalizerCaptainId = body.OutputRepairNormalizerCaptainId;
+
+                if (body.StageTime != null)
+                    body.StageTime.ApplyTo(_settings.StageTime);
+
+                if (body.StageSpeed != null)
+                    body.StageSpeed.ApplyTo(_settings.StageSpeed);
+
+                if (body.ArchitectSliceCapSmall.HasValue)
+                    _settings.ArchitectSliceCapSmall = body.ArchitectSliceCapSmall.Value;
+
+                if (body.ArchitectSliceCapMedium.HasValue)
+                    _settings.ArchitectSliceCapMedium = body.ArchitectSliceCapMedium.Value;
+
+                if (body.ArchitectSliceCapLarge.HasValue)
+                    _settings.ArchitectSliceCapLarge = body.ArchitectSliceCapLarge.Value;
+
                 await _settings.SaveAsync().ConfigureAwait(false);
 
                 if (remoteControlChanged && _onRemoteControlSettingsChanged != null)
                     await _onRemoteControlSettingsChanged().ConfigureAwait(false);
+
+                if (weathertopChanged)
+                    _onWeathertopSettingsChanged?.Invoke();
 
                 _logging.Info(_Header + "settings updated via API");
                 List<Captain> roster = await _database.Captains.EnumerateAsync().ConfigureAwait(false);
@@ -745,6 +805,15 @@ namespace Armada.Server.Routes
                 ModelProviders = _settings.ModelProviders,
                 ModelProvidersHotReload = false,
                 AdditionalAssetsHotReload = false,
+                Weathertop = _settings.Weathertop,
+                PromptVariantCompactMaxContextTokens = _settings.PromptVariantCompactMaxContextTokens,
+                PromptVariantLeanMaxContextTokens = _settings.PromptVariantLeanMaxContextTokens,
+                OutputRepairNormalizerCaptainId = _settings.OutputRepairNormalizerCaptainId,
+                StageTime = _settings.StageTime,
+                StageSpeed = _settings.StageSpeed,
+                ArchitectSliceCapSmall = _settings.ArchitectSliceCapSmall,
+                ArchitectSliceCapMedium = _settings.ArchitectSliceCapMedium,
+                ArchitectSliceCapLarge = _settings.ArchitectSliceCapLarge,
                 PersonaModelHealth = BuildPersonaModelHealth(_settings.ModelTier, _settings.ModelTier.UsageRouting, captains)
             };
         }

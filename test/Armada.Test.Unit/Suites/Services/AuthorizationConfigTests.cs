@@ -179,6 +179,39 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertEqual(PermissionLevel.AdminOnly, AuthorizationConfig.GetPermissionLevel("POST", "/api/v1/workspace/vessels/vsl_abc/exec"));
                 AssertEqual(PermissionLevel.Authenticated, AuthorizationConfig.GetPermissionLevel("GET", "/api/v1/workspace/vessels/vsl_abc/tree"));
             });
+
+            await RunTest("CentralIntegrationRoutes FollowLeastPrivilege", () =>
+            {
+                // Weathertop: reads are Authenticated (handler scopes to caller); refresh is AdminOnly.
+                AssertEqual(PermissionLevel.Authenticated, AuthorizationConfig.GetPermissionLevel("GET", "/api/v1/usage/pricing"));
+                AssertEqual(PermissionLevel.Authenticated, AuthorizationConfig.GetPermissionLevel("GET", "/api/v1/usage/pricing/estimate"));
+                AssertEqual(PermissionLevel.AdminOnly, AuthorizationConfig.GetPermissionLevel("POST", "/api/v1/usage/pricing/refresh"));
+
+                // Full Evaluate & Battery cancel: fleet-wide admin operations.
+                AssertEqual(PermissionLevel.AdminOnly, AuthorizationConfig.GetPermissionLevel("POST", "/api/v1/evaluations/full"));
+                AssertEqual(PermissionLevel.AdminOnly, AuthorizationConfig.GetPermissionLevel("GET", "/api/v1/evaluations/full"));
+                AssertEqual(PermissionLevel.AdminOnly, AuthorizationConfig.GetPermissionLevel("GET", "/api/v1/evaluations/full/fev_example"));
+                AssertEqual(PermissionLevel.AdminOnly, AuthorizationConfig.GetPermissionLevel("POST", "/api/v1/battery/runs/bat_example/cancel"));
+
+                // Reliability & Incident auto-close holds: tenant administrator or global administrator.
+                AssertEqual(PermissionLevel.TenantAdmin, AuthorizationConfig.GetPermissionLevel("GET", "/api/v1/reliability/models"));
+                AssertEqual(PermissionLevel.TenantAdmin, AuthorizationConfig.GetPermissionLevel("GET", "/api/v1/reliability/pipelines"));
+                AssertEqual(PermissionLevel.TenantAdmin, AuthorizationConfig.GetPermissionLevel("POST", "/api/v1/incidents/inc_example/auto-close-hold"));
+                AssertEqual(PermissionLevel.TenantAdmin, AuthorizationConfig.GetPermissionLevel("DELETE", "/api/v1/incidents/inc_example/auto-close-hold"));
+
+                // Read-only caller-scoped reads stay Authenticated (enforced in route/service scope).
+                AssertEqual(PermissionLevel.Authenticated, AuthorizationConfig.GetPermissionLevel("GET", "/api/v1/voyages/vyg_example/blockers"));
+                AssertEqual(PermissionLevel.Authenticated, AuthorizationConfig.GetPermissionLevel("GET", "/api/v1/missions/msn_example/submissions"));
+                AssertEqual(PermissionLevel.Authenticated, AuthorizationConfig.GetPermissionLevel("GET", "/api/v1/captains/cpt_example/first-response"));
+                AssertEqual(PermissionLevel.Authenticated, AuthorizationConfig.GetPermissionLevel("GET", "/api/v1/model-endpoints/mep_example/first-response"));
+                AssertEqual(PermissionLevel.Authenticated, AuthorizationConfig.GetPermissionLevel("GET", "/api/v1/stage-speed"));
+                AssertEqual(PermissionLevel.Authenticated, AuthorizationConfig.GetPermissionLevel("GET", "/api/v1/captains/cpt_example/stage-speed"));
+
+                // Built-in fleet actions & run follow-ups: AdminOnly under /api/v1/fleet-actions* and /api/v1/fleet-action-runs*.
+                AssertEqual(PermissionLevel.AdminOnly, AuthorizationConfig.GetPermissionLevel("POST", "/api/v1/fleet-action-runs/far_example/follow-up"));
+                AssertEqual(PermissionLevel.AdminOnly, AuthorizationConfig.GetPermissionLevel("GET", "/api/v1/fleet-actions/built-ins/catalog"));
+                AssertEqual(PermissionLevel.AdminOnly, AuthorizationConfig.GetPermissionLevel("POST", "/api/v1/fleet-actions/built-ins/stale/install"));
+            });
         }
     }
 }

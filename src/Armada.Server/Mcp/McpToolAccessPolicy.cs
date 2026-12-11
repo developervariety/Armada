@@ -116,7 +116,9 @@ namespace Armada.Server.Mcp
             "delete_persona",
             "create_pipeline",
             "update_pipeline",
-            "delete_pipeline"
+            "delete_pipeline",
+            McpReliabilityTools.ModelScorecardToolName,
+            McpReliabilityTools.PipelineToolName
         };
 
         #endregion

@@ -150,6 +150,17 @@ namespace Armada.Test.Unit.Suites.Services
                 AssertFalse(OutputRepairService.Evaluate(pendingRowOriginal, Reply(continuationInflated), "PASS", new[] { "Gate stays green", "CHANGELOG names the behaviour" }, _ => true).Accepted,
                     "R2: non-MET PENDING row cannot be converted into an extra MET row");
 
+                string qualifiedNegationOriginal =
+                    "## Completeness\nDetailed review narrative.\n" +
+                    "## Acceptance Criteria\n" +
+                    "| Criterion | Met | Evidence |\n" +
+                    "| --- | --- | --- |\n" +
+                    "| Gate stays green | MET | src/Gate.cs:40 |\n" +
+                    "| CHANGELOG names the behaviour | PARTIALLY MET | |\n" +
+                    "[ARMADA:VERDICT] PASS";
+                AssertFalse(OutputRepairService.Evaluate(qualifiedNegationOriginal, Reply(continuationInflated), "PASS", new[] { "Gate stays green", "CHANGELOG names the behaviour" }, _ => true).Accepted,
+                    "NB-R3-1: header row and qualified non-MET rows cannot inflate MET budget");
+
                 string passWithMarkerFinding =
                     Original + "\n## Findings\n" +
                     "[ARMADA:FINDING] {\"id\":\"b1\",\"text\":\"Real issue at Gate.cs:40\",\"frequency\":9,\"severity\":9,\"criterion\":null,\"rule\":null}";

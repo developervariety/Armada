@@ -83,6 +83,11 @@ namespace Armada.Core.Authorization
             // A health sweep probes endpoints across all tenants; individual validation stays caller-scoped.
             if (method == "POST" && path.TrimEnd('/') == "/api/v1/model-endpoints/health-check") return PermissionLevel.AdminOnly;
             if (path.StartsWith("/api/v1/backup")) return PermissionLevel.AdminOnly;
+            // Usage pricing refresh fetches remote rate cards, so only a global administrator may trigger it.
+            // Reading pricing or estimates stays caller-scoped inside WeathertopRoutes.
+            if (method == "POST" && path.TrimEnd('/') == "/api/v1/usage/pricing/refresh") return PermissionLevel.AdminOnly;
+            // Full Evaluate runs a fleet-wide battery and probes captains, so only a global administrator may start or read it.
+            if (path == "/api/v1/evaluations/full" || path.StartsWith("/api/v1/evaluations/full/")) return PermissionLevel.AdminOnly;
             // A battery run dispatches real captain work and spends its tokens, and every run reads fleet-wide state.
             if (path == "/api/v1/battery" || path.StartsWith("/api/v1/battery/")) return PermissionLevel.AdminOnly;
             // The inventory lists server-wide paths, sizes and database tables across every tenant.
@@ -171,6 +176,8 @@ namespace Armada.Core.Authorization
             if (path.StartsWith("/api/v1/workspace/") && method != "GET") return PermissionLevel.TenantAdmin;
             if (path.StartsWith("/api/v1/token-usage") && method != "GET") return PermissionLevel.TenantAdmin;
 
+            // Reliability reports aggregate across a tenant's users and pipelines, requiring a tenant or global administrator.
+            if (path == "/api/v1/reliability" || path.StartsWith("/api/v1/reliability/")) return PermissionLevel.TenantAdmin;
             // Check runs execute commands in a vessel's working directory and write the evidence the Judge and voyage
             // gates read, so running, importing, retrying, syncing or deleting one needs a tenant administrator.
             // A command override is refused inside the service for every caller that is not a global administrator.

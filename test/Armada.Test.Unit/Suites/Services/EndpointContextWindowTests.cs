@@ -161,11 +161,17 @@ namespace Armada.Test.Unit.Suites.Services
                         BaseUrl = "http://127.0.0.1:11434",
                         Provider = ModelProviderEnum.Ollama,
                         Kind = ModelEndpointKindEnum.Inference,
-                        Model = "qwen-b"
+                        Model = "qwen-b",
+                        FirstResponseTimeoutMs = 15000
                     }).ConfigureAwait(false);
                     AssertNull(changedModel.DiscoveredContextLength, "changing Model clears stale discovered context");
                     AssertNull(changedModel.DiscoveredContextSource, "changing Model clears stale discovered source");
                     AssertNull(changedModel.DiscoveredContextUtc, "changing Model clears stale discovered timestamp");
+                    AssertEqual(15000, changedModel.FirstResponseTimeoutMs, "ModelEndpointService.UpdateAsync persists FirstResponseTimeoutMs");
+
+                    ModelEndpoint toollessCopy = changedModel.CopyWithLaunchOptions(new EndpointLaunchOptions { ToolsEnabled = false });
+                    AssertFalse(toollessCopy.LaunchOptions.ToolsEnabled, "CopyWithLaunchOptions sets ToolsEnabled=false on copy");
+                    AssertTrue(changedModel.LaunchOptions.ToolsEnabled, "CopyWithLaunchOptions leaves original endpoint unchanged");
                 }
             });
 

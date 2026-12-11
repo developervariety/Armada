@@ -166,6 +166,18 @@ namespace Armada.Test.Runtimes.Suites
                 AssertFalse(args.Contains("--tools"), "A prompting launch does not narrow the native tools: the owner decides each one");
                 AssertEqual(((90 + ClaudeCodeRuntime.PermissionPromptTimeoutMarginSeconds) * 1000).ToString(), prompting.LaunchVariables()["MCP_TOOL_TIMEOUT"], "Claude Code waits longer than Armada's expiry");
 
+                InspectableClaudeCodeRuntime toolless = CreateRuntime();
+                toolless.DisableAllTools = true;
+                toolless.PermissionPromptTool = "mcp__armada__armada_cli_permission_prompt";
+                List<string> toollessArgs = toolless.Args("Restate this output");
+                int toolsIdx = toollessArgs.IndexOf("--tools");
+                AssertTrue(toolsIdx >= 0 && toolsIdx + 1 < toollessArgs.Count && toollessArgs[toolsIdx + 1] == String.Empty,
+                    "DisableAllTools passes an empty --tools argument");
+                AssertFalse(toollessArgs.Contains("--allowedTools"), "DisableAllTools passes no --allowedTools");
+                AssertFalse(toollessArgs.Contains("--permission-prompt-tool"), "DisableAllTools passes no --permission-prompt-tool");
+                AssertFalse(toollessArgs.Contains("--dangerously-skip-permissions"), "DisableAllTools never skips permissions");
+                AssertTrue(toollessArgs.Contains("--disallowedTools"), "DisableAllTools retains disallowed-tool rules");
+
                 InspectableClaudeCodeRuntime mission = CreateRuntime();
                 List<string> missionArgs = mission.Args("Do the work");
                 AssertFalse(missionArgs.Contains("--permission-prompt-tool"), "A launch without the prompt tool, such as a mission, never carries the flag");

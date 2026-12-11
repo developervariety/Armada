@@ -1340,7 +1340,16 @@ namespace Armada.Test.Unit.Suites.Services
                             VesselId = vessel.Id, MissionId = mission.Id, Source = CheckRunSourceEnum.Armada,
                             Type = CheckRunTypeEnum.UnitTest, Status = CheckRunStatusEnum.Passed, ExitCode = 0,
                             Command = "dotnet test --fixture private-staged-value", CommitHash = mission.CommitHash, Output = raw,
-                            SatisfiedBy = new CheckRunSatisfiedBy { MissionId = mission.Id, CommitHash = mission.CommitHash!, Label = "unit-test" }
+                            SatisfiedBy = new CheckRunSatisfiedBy
+                            {
+                                MissionId = mission.Id,
+                                CommitHash = mission.CommitHash!,
+                                Label = "unit-test",
+                                SourceCheckRunId = "chk_prior_reuse",
+                                TreeHash = new string('b', 40),
+                                WorkflowProfileId = profile.Id,
+                                SiblingShas = new List<string> { "sibling@cccccccc" }
+                            }
                         }).ConfigureAwait(false);
                         CheckRun foreign = await testDb.Driver.CheckRuns.CreateAsync(new CheckRun
                         {
@@ -1399,6 +1408,10 @@ namespace Armada.Test.Unit.Suites.Services
                             AssertEqual(0, record.ExitCode ?? -1);
                             AssertEqual(mission.CommitHash, record.CommitHash);
                             AssertEqual(mission.Id, record.Adoption!.MissionId);
+                            AssertEqual("chk_prior_reuse", record.Adoption!.SourceCheckRunId);
+                            AssertEqual(new string('b', 40), record.Adoption!.TreeHash);
+                            AssertEqual(profile.Id, record.Adoption!.WorkflowProfileId);
+                            AssertTrue(record.Adoption!.SiblingShas != null && record.Adoption!.SiblingShas.Count == 1 && record.Adoption!.SiblingShas[0] == "sibling@cccccccc");
                             AssertFalse(record.Adoption!.ExecutedByThisCheck);
                             AssertEqual("bounded_head_and_tail_middle_omitted", record.OutputCoverage);
                             AssertTrue(record.OutputRedacted);

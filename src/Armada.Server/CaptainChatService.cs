@@ -128,6 +128,44 @@ namespace Armada.Server
             return ChatWithScopeAsync(caller, captainId, request, null, null, token);
         }
 
+        /// <summary>
+        /// Run one tool-less format-only repair restatement using the requested normalizer captain. No Armada MCP
+        /// credential, no Ask system prompt, and no native coding tools are provided; any tool call attempted by a
+        /// CLI runtime is still counted on the reply so <see cref="OutputRepairService"/> can refuse it.
+        /// </summary>
+        /// <param name="request">Format-only repair request.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>The restated output and tool-call count.</returns>
+        public async Task<OutputRepairReply> RunToollessRepairAsync(OutputRepairRequest request, CancellationToken token = default)
+        {
+            if (request == null) throw new ArgumentNullException(nameof(request));
+            if (String.IsNullOrWhiteSpace(request.NormalizerCaptainId))
+            {
+                return new OutputRepairReply { Success = false, Error = "Normalizer captain identifier is required." };
+            }
+
+            ChatToolCallRecorder toolRecorder = new ChatToolCallRecorder();
+            CaptainChatRequest chatRequest = new CaptainChatRequest { Message = request.Prompt };
+            CaptainChatResponse response = await RunChatTurnAsync(
+                caller: null,
+                captainId: request.NormalizerCaptainId,
+                request: chatRequest,
+                liveScope: Armada.Server.WebSocket.WebSocketDeliveryScope.AdminOnly,
+                savedTurn: null,
+                toolRecorder: toolRecorder,
+                token: token,
+                toollessRepair: true).ConfigureAwait(false);
+            if (response.ToolCalls.Count == 0) response.ToolCalls = toolRecorder.Snapshot();
+
+            return new OutputRepairReply
+            {
+                Success = response.Success,
+                Text = response.Reply ?? String.Empty,
+                ToolCallCount = response.ToolCalls.Count,
+                Error = response.Error
+            };
+        }
+
         private async Task<CaptainChatResponse> ChatWithScopeAsync(AuthContext? caller, string captainId, CaptainChatRequest request, Armada.Server.WebSocket.WebSocketDeliveryScope? liveScope, AskTurn? savedTurn, CancellationToken token)
         {
             ChatToolCallRecorder toolRecorder = new ChatToolCallRecorder();
@@ -139,7 +177,7 @@ namespace Armada.Server
             return response;
         }
 
-        private async Task<CaptainChatResponse> RunChatTurnAsync(AuthContext? caller, string captainId, CaptainChatRequest request, Armada.Server.WebSocket.WebSocketDeliveryScope? liveScope, AskTurn? savedTurn, ChatToolCallRecorder toolRecorder, CancellationToken token)
+        private async Task<CaptainChatResponse> RunChatTurnAsync(AuthContext? caller, string captainId, CaptainChatRequest request, Armada.Server.WebSocket.WebSocketDeliveryScope? liveScope, AskTurn? savedTurn, ChatToolCallRecorder toolRecorder, CancellationToken token, bool toollessRepair = false)
         {
             Armada.Server.WebSocket.WebSocketDeliveryScope turnScope = liveScope ?? (caller == null || !caller.IsAuthenticated
                 ? Armada.Server.WebSocket.WebSocketDeliveryScope.AdminOnly
@@ -150,15 +188,16 @@ namespace Armada.Server
             if (request == null) throw new ArgumentNullException(nameof(request));
             CollectionLimits.Require(request.History, "History", CollectionLimits.MaxRequestItems);
             if (String.IsNullOrWhiteSpace(request.Message)) return Fail("A message is required.");
-            if (!String.IsNullOrWhiteSpace(caller?.MissionId)) return Fail("Mission credentials cannot start captain chat.");
-            if (!String.IsNullOrWhiteSpace(caller?.AskThreadId) || !String.IsNullOrWhiteSpace(caller?.AskTurnId)) return Fail("Saved-turn credentials cannot start nested captain chat.");
+            if (!toollessRepair && !String.IsNullOrWhiteSpace(caller?.MissionId)) return Fail("Mission credentials cannot start captain chat.");
+            if (!toollessRepair && (!String.IsNullOrWhiteSpace(caller?.AskThreadId) || !String.IsNullOrWhiteSpace(caller?.AskTurnId))) return Fail("Saved-turn credentials cannot start nested captain chat.");
 
             Captain? captain = await _Database.Captains.ReadAsync(captainId, token).ConfigureAwait(false);
             if (captain == null) return Fail("Captain not found.");
 
             // The editable Ask Armada system prompt (Configuration > Prompts, template 'ask.system').
+            // Tool-less output repair omits ask.system and captain chat instructions so the normalizer stays on the strict restatement prompt.
             string? askSystemPrompt = null;
-            if (_PromptTemplates != null)
+            if (!toollessRepair && _PromptTemplates != null)
             {
                 try
                 {
@@ -168,11 +207,12 @@ namespace Armada.Server
                 catch { }
             }
 
-            string prompt = BuildPrompt(captain, request, askSystemPrompt);
+            string prompt = toollessRepair ? request.Message : BuildPrompt(captain, request, askSystemPrompt);
             string workingDirectory = Path.Combine(Path.GetTempPath(), "armada-chat-" + Guid.NewGuid().ToString("N"));
             string finalMessageFilePath = Path.Combine(workingDirectory, "reply.txt");
 
             IAgentRuntime? runtime = null;
+            IDisposable? claudeHomeLease = null;
             int processId = -1;
 
             try
@@ -186,9 +226,11 @@ namespace Armada.Server
                 // environment. A CLI runtime carries the token in its scoped MCP configuration by variable
                 // name; an API-endpoint runtime carries the same token in-process. A turn with no
                 // authenticated caller carries no token and reaches no MCP tool.
-                CallerMcpToolAccess? callerMcpAccess = savedTurn == null
-                    ? CreateCallerMcpToolAccess(caller)
-                    : CallerMcpToolAccessFactory.CreateForAskTurn(caller, savedTurn.ThreadId, savedTurn.RequestId, _SessionTokens, _Settings.McpPort, _Logging);
+                CallerMcpToolAccess? callerMcpAccess = toollessRepair
+                    ? null
+                    : savedTurn == null
+                        ? CreateCallerMcpToolAccess(caller)
+                        : CallerMcpToolAccessFactory.CreateForAskTurn(caller, savedTurn.ThreadId, savedTurn.RequestId, _SessionTokens, _Settings.McpPort, _Logging);
                 McpCredentialReference chatCredential = callerMcpAccess != null
                     ? McpCredentialReference.ForChat(callerMcpAccess.SessionToken)
                     : McpCredentialReference.ChatUnauthenticated;
@@ -200,8 +242,8 @@ namespace Armada.Server
                 CaptainLaunchIsolationPlanner.ApplyAccountFromSettings(isolationPlan, captain, _Settings.ModelTier.UsageRouting);
 
                 // The native shell and file tools of an Ask turn follow the Ask setting, not the mission launch
-                // defaults. The restriction rides on this turn's own plan, so no shared setting changes.
-                isolationPlan.NativeToolAccess = _Settings.Ask.NativeToolAccess;
+                // defaults. Tool-less output repair always stays ReadOnly.
+                isolationPlan.NativeToolAccess = toollessRepair ? NativeToolAccessEnum.ReadOnly : _Settings.Ask.NativeToolAccess;
                 MaterializeIsolationPlan(isolationPlan, runtimeConfigDirectory);
 
                 try
@@ -218,7 +260,10 @@ namespace Armada.Server
                         string? admissionError = AgentLifecycleHandler.ValidateApiEndpointAdmission(captain, endpoint, _Settings.ApiCaptainCloudProviders);
                         if (admissionError != null)
                             return Fail(admissionError);
-                        runtime = _RuntimeFactory.Create(endpoint!);
+                        ModelEndpoint effectiveEndpoint = toollessRepair
+                            ? endpoint!.CopyWithLaunchOptions(new EndpointLaunchOptions { ToolsEnabled = false })
+                            : endpoint!;
+                        runtime = _RuntimeFactory.Create(effectiveEndpoint);
                         if (runtime is ApiAgentRuntime apiRuntime)
                             apiRuntime.McpToolAccess = callerMcpAccess;
                     }
@@ -244,13 +289,24 @@ namespace Armada.Server
                 if (runtime is ClaudeCodeRuntime claudeRuntime)
                 {
                     claudeRuntime.StreamJsonOutput = true;
+                    if (toollessRepair)
+                    {
+                        claudeRuntime.DisableAllTools = true;
+                        claudeRuntime.PermissionPromptTool = null;
+                    }
 
                     // An attended saved turn can route native tool permission prompts to its owner. The prompt tool
                     // is reachable only with this turn's scoped credential, and a request with no decision is denied.
-                    if (savedTurn != null && callerMcpAccess != null && _Settings.Ask.ApproveNativeToolsInArmada)
+                    if (!toollessRepair && savedTurn != null && callerMcpAccess != null && _Settings.Ask.ApproveNativeToolsInArmada)
                     {
                         claudeRuntime.PermissionPromptTool = ClaudeCodeRuntime.ArmadaMcpAllowRule + "__" + Armada.Server.Mcp.AskToolPolicy.PermissionPromptToolName;
                         claudeRuntime.PermissionPromptTimeoutSeconds = _Settings.Ask.ToolApprovalTimeoutSeconds;
+                    }
+
+                    if (isolationPlan.EnvironmentOverrides.TryGetValue(Armada.Core.Services.CaptainAccountLaunch.ClaudeConfigDirVariable, out string? claudeHomeDir)
+                        && !String.IsNullOrWhiteSpace(claudeHomeDir))
+                    {
+                        claudeHomeLease = Armada.Core.Services.ClaudeHomeLeases.Shared.AcquireShared(claudeHomeDir);
                     }
                 }
 
@@ -615,6 +671,8 @@ namespace Armada.Server
             }
             finally
             {
+                try { claudeHomeLease?.Dispose(); }
+                catch { }
                 try { if (Directory.Exists(workingDirectory)) Directory.Delete(workingDirectory, true); }
                 catch { }
             }

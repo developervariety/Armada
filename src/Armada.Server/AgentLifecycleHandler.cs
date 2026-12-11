@@ -137,6 +137,10 @@ namespace Armada.Server
         /// </summary>
         private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _PendingLaunchOwners = new System.Collections.Concurrent.ConcurrentDictionary<string, long>();
 
+        /// <summary>Shared Claude login-home leases held while local Claude Code mission processes run, keyed by launch state owner.</summary>
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<long, IDisposable> _ClaudeHomeLeases =
+            new System.Collections.Concurrent.ConcurrentDictionary<long, IDisposable>();
+
         private long _LastMissionStateOwner;
 
         /// <summary>
@@ -929,6 +933,13 @@ namespace Armada.Server
                         dock).ConfigureAwait(false);
 
                     string workingDirectory = dock.WorktreePath ?? throw new InvalidOperationException("Dock worktree path is null");
+                    if (captain.Runtime == AgentRuntimeEnum.ClaudeCode
+                        && launchIsolation != null
+                        && launchIsolation.EnvironmentOverrides.TryGetValue(CaptainAccountLaunch.ClaudeConfigDirVariable, out string? claudeHomeDir)
+                        && !String.IsNullOrWhiteSpace(claudeHomeDir))
+                    {
+                        _ClaudeHomeLeases[stateOwner] = ClaudeHomeLeases.Shared.AcquireShared(claudeHomeDir);
+                    }
                     launchIntent = await launchIntents.RecordAsync(mission, captain, workingDirectory).ConfigureAwait(false);
                     processId = await runtime.StartAsync(
                         workingDirectory,
@@ -2493,12 +2504,26 @@ namespace Armada.Server
             }
         }
 
+        private void ReleaseClaudeHomeLease(long owner)
+        {
+            if (!_ClaudeHomeLeases.TryRemove(owner, out IDisposable? lease)) return;
+            try
+            {
+                lease.Dispose();
+            }
+            catch (Exception ex)
+            {
+                _Logging.Debug(_Header + "error releasing Claude home lease for launch " + owner + ": " + ex.Message);
+            }
+        }
+
         /// <summary>
         /// Release all of a mission's per-process state, and its ownership, while the given launch owns it.
         /// </summary>
         private void ReleaseMissionState(long owner, string missionId)
         {
             _ReplayGenerationByOwner.TryRemove(owner, out _);
+            ReleaseClaudeHomeLease(owner);
             CloseProviderErrorSource(owner);
             RemoveProviderErrorsForOwner(owner);
             lock (_MissionStateOwners)

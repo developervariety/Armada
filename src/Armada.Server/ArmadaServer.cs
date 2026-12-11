@@ -19,10 +19,11 @@ using WatsonWebserver.Core.Routing;
     using Armada.Core.Models;
     using Armada.Core.Recovery;
     using Armada.Core.Services;
-    using Armada.Core.Storage;
     using Armada.Core.Services.Archive;
-    using Armada.Core.Services.TypedDecisions;
     using Armada.Core.Services.Interfaces;
+    using Armada.Core.Services.Pricing;
+    using Armada.Core.Services.TypedDecisions;
+    using Armada.Core.Storage;
     using Armada.Core.Settings;
     using Armada.Runtimes;
     using Armada.Server.Mcp;
@@ -213,6 +214,17 @@ using WatsonWebserver.Core.Routing;
         private HistoricalTimelineService _HistoricalTimelineService = null!;
         private ModelEndpointService _ModelEndpointService = null!;
         private CaptainModelProbeService _CaptainModelProbe = null!;
+        private WeathertopPricingService _WeathertopPricing = null!;
+        private ClaudeCredentialRenewalService _ClaudeCredentialRenewal = null!;
+        private ReliabilityAttemptProjection _ReliabilityProjection = null!;
+        private ModelReliabilityScorecardService _ModelReliabilityScorecard = null!;
+        private PipelineReliabilityService _PipelineReliability = null!;
+        private VoyageBlockerService _VoyageBlockers = null!;
+        private FullEvaluateService _FullEvaluate = null!;
+        private StageSubmissionService _StageSubmissions = null!;
+        private StageSpeedStatistics _StageSpeedStatistics = null!;
+        private StageSpeedService _StageSpeed = null!;
+        private CaptainChatService _CaptainChat = null!;
 
         private ISessionTokenService _SessionTokenService = null!;
         private IAuthenticationService _AuthenticationService = null!;
@@ -305,6 +317,11 @@ using WatsonWebserver.Core.Routing;
             // One reload path for the manual endpoint and the file watcher: both read the bound
             // settings file and validate the candidate against the live captain roster.
             _SettingsReload = new SettingsReloadService(_Settings, token => _Database.Captains.EnumerateAsync(token));
+            _SettingsReload.OnApplied = () => _WeathertopPricing?.Reconfigure();
+
+            _ClaudeCredentialRenewal = new ClaudeCredentialRenewalService(ClaudeHomeLeases.Shared);
+            UsageRoutingService.For(_Settings).ProviderCollector =
+                _ClaudeCredentialRenewal.WrapCollector(UsageRoutingService.CollectFromProviderAsync);
 
             // The host-wide command slots are process-global; they take the configured count before any
             // gate, check or merge-queue test can ask for one, and the reload path keeps them current.
@@ -885,6 +902,27 @@ using WatsonWebserver.Core.Routing;
                 new BatteryTaskDispatcher(_Admiral, _Database, _Logging, (voyage, token) => _MissionOperations.CancelVoyageAsync(voyage, token)));
             _BatteryRuns.CancelVoyage = (voyage, token) => _MissionOperations.CancelVoyageAsync(voyage, token);
 
+            _CaptainChat = new CaptainChatService(_Database, _RuntimeFactory, _WebSocketHub, _PromptTemplateService, _Logging, _Settings, _SessionTokenService);
+            if (_MissionService is MissionService repairableMissionService)
+                repairableMissionService.OnRepairOutput = (request, repairToken) => _CaptainChat.RunToollessRepairAsync(request, repairToken);
+
+            _CaptainModelProbe = new CaptainModelProbeService(
+                _Database,
+                _AgentLifecycle.ValidateCaptainModelDetailedAsync,
+                (auth, endpointId, probeToken) => _ModelEndpointService.ValidateAsync(auth, endpointId, probeToken));
+
+            _WeathertopPricing = new WeathertopPricingService(_Settings.Weathertop, _Logging);
+            _WeathertopPricing.Start();
+
+            _ReliabilityProjection = ReliabilityAttemptProjection.Create(_Settings.Database);
+            _ModelReliabilityScorecard = new ModelReliabilityScorecardService(_ReliabilityProjection);
+            _PipelineReliability = new PipelineReliabilityService(_ReliabilityProjection);
+            _VoyageBlockers = new VoyageBlockerService(_Database);
+            _FullEvaluate = new FullEvaluateService(_Database, _Logging, _BatteryRuns, _CaptainModelProbe.ProbeAsync);
+            _StageSubmissions = new StageSubmissionService(_Database, _Logging);
+            _StageSpeedStatistics = StageSpeedStatistics.Create(_Settings.Database);
+            _StageSpeed = new StageSpeedService(_Database, _Settings, _StageSpeedStatistics);
+
             // WebSocket create_voyage dispatches through the same shared service as REST and MCP. The factory
             // reads the fields when a command runs, so services wired later in startup are included.
             _WebSocketHub.SetVoyageDispatchFactory(() => new VoyageDispatchService(
@@ -1080,6 +1118,18 @@ using WatsonWebserver.Core.Routing;
             if (launchIdentities.UnverifiedProcessIds.Count > 0)
                 _Logging.Warn(_Header + "stored agent process(es) " + String.Join(", ", launchIdentities.UnverifiedProcessIds)
                     + " have no stored start time (process_identity_unverified); they are not killed by identifier alone");
+
+            // Close any local launch intent that stayed open when an earlier admiral crashed before recording its child PID.
+            MissionLaunchIntentRecovery launchIntentRecovery = await new MissionLaunchIntentService(_Database, _Logging)
+                .RecoverAsync(_TokenSource.Token)
+                .ConfigureAwait(false);
+            if (launchIntentRecovery.OpenIntents > 0 || launchIntentRecovery.Failures.Count > 0)
+            {
+                _Logging.Warn(_Header + "launch intent recovery checked " + launchIntentRecovery.OpenIntents
+                    + " open intent(s), closed " + launchIntentRecovery.IntentsClosed
+                    + ", stopped " + launchIntentRecovery.StoppedProcessIds.Count
+                    + " orphan process(es), remaining failures=" + launchIntentRecovery.Failures.Count);
+            }
 
             // Watson 7 StartAsync is long-running; Start() binds and returns after
             // scheduling the accept loop.
@@ -1361,6 +1411,11 @@ using WatsonWebserver.Core.Routing;
                 RunStopStep("OpenCode server stop", () => _OpenCodeServerLauncher?.Dispose());
                 // Pending account logins own CLI processes; stop them with the Admiral.
                 RunStopStep("account login stop", () => _AccountLogins?.Dispose());
+                RunStopStep("Weathertop pricing stop", () =>
+                {
+                    _WeathertopPricing?.Dispose();
+                    _WeathertopPricing = null!;
+                });
                 RunStopStep("settings watcher stop", () =>
                 {
                     _SettingsWatcher?.Dispose();
@@ -1637,7 +1692,7 @@ using WatsonWebserver.Core.Routing;
 
             // Status, health, doctor, settings, server control
             new StatusRoutes(_Database, _Settings, _Admiral, () => Stop(), _StartUtc, _JsonOptions, _Logging, _BuildDriftService, _RemoteTunnel.GetStatus, _RemoteTunnel.ReloadAsync,
-                () => (_MissionService as MissionService)?.CapacityEscalationAdapter, _TypedDecisionKeys, _SettingsReload)
+                () => (_MissionService as MissionService)?.CapacityEscalationAdapter, _TypedDecisionKeys, _SettingsReload, () => _WeathertopPricing?.Reconfigure())
                 .Register(_App, authenticate, _AuthorizationService);
 
             // Typed-decision modes and the provider key file (administrator only; never request-history captured)
@@ -1755,10 +1810,6 @@ using WatsonWebserver.Core.Routing;
                 .Register(_App, authenticate, _AuthorizationService);
 
             // Captains
-            _CaptainModelProbe = new CaptainModelProbeService(
-                _Database,
-                _AgentLifecycle.ValidateCaptainModelDetailedAsync,
-                (auth, endpointId, probeToken) => _ModelEndpointService.ValidateAsync(auth, endpointId, probeToken));
             new CaptainRoutes(_Database, _Admiral, _Settings, _RuntimeFactory, _AgentLifecycle, _CaptainTools, EmitEventAsync, _JsonOptions, _PlanningSessions, _ObjectiveRefinementSessions, _Logging, _CaptainQuarantine, _CaptainAdministration, _CaptainModelProbe)
                 .Register(_App, authenticate, _AuthorizationService);
 
@@ -1844,20 +1895,30 @@ using WatsonWebserver.Core.Routing;
                 .Register(_App, authenticate, _AuthorizationService);
 
             // Ask Armada assistant
-            CaptainChatService captainChat = new CaptainChatService(_Database, _RuntimeFactory, _WebSocketHub, _PromptTemplateService, _Logging, _Settings, _SessionTokenService);
             new AskRoutes(
                 new AskArmadaService(_Database, _Admiral, _Logging),
-                captainChat,
+                _CaptainChat,
                 _JsonOptions)
                 .Register(_App, authenticate, _AuthorizationService);
 
-            _AskThreads = new AskThreadService(_Database, captainChat);
+            _AskThreads = new AskThreadService(_Database, _CaptainChat);
             _AskToolPermissions = new AskToolPermissionService(_Database, _Settings.Ask, _Logging);
             new AskThreadRoutes(_AskThreads, _AskToolPermissions)
                 .Register(_App, authenticate, _AuthorizationService);
             new AskActionRoutes(_AskActions).Register(_App, authenticate, _AuthorizationService);
 
             new FleetActionRoutes(_FleetActions).Register(_App, authenticate, _AuthorizationService);
+
+            // Weathertop optional API-equivalent pricing, incident auto-close holds, reliability,
+            // voyage blockers, full evaluations, typed stage submissions, stage time and stage speed
+            new WeathertopRoutes(_WeathertopPricing, _Database).Register(_App, authenticate, _AuthorizationService);
+            new IncidentAutoCloseHoldRoutes(_IncidentService).Register(_App, authenticate, _AuthorizationService);
+            new ReliabilityRoutes(_ModelReliabilityScorecard, _PipelineReliability).Register(_App, authenticate, _AuthorizationService);
+            new VoyageBlockerRoutes(_VoyageBlockers).Register(_App, authenticate, _AuthorizationService);
+            new FullEvaluateRoutes(_FullEvaluate, _JsonOptions).Register(_App, authenticate, _AuthorizationService);
+            new StageSubmissionRoutes(_Database).Register(_App, authenticate, _AuthorizationService);
+            new StageTimeRoutes(_Database, _ModelEndpointService, _Settings).Register(_App, authenticate, _AuthorizationService);
+            new StageSpeedRoutes(_Database, _StageSpeed).Register(_App, authenticate, _AuthorizationService);
         }
 
         private void InitializeDashboard()
@@ -2271,7 +2332,13 @@ using WatsonWebserver.Core.Routing;
                 captainModelProbe: _CaptainModelProbe,
                 askThreads: _AskThreads,
                 askToolPermissions: _AskToolPermissions,
-                batteryRuns: _BatteryRuns);
+                batteryRuns: _BatteryRuns,
+                weathertopPricing: _WeathertopPricing,
+                modelReliabilityScorecard: _ModelReliabilityScorecard,
+                pipelineReliability: _PipelineReliability,
+                voyageBlockers: _VoyageBlockers,
+                stageSubmissions: _StageSubmissions,
+                stageSpeed: _StageSpeed);
         }
 
         /// <summary>

@@ -238,11 +238,15 @@ namespace Armada.Test.Unit.Suites.Services
 
                     Mission worker = await CreateRunningMissionAsync(testDb, "Worker").ConfigureAwait(false);
                     StageSubmission resultSub = await StorePayloadAsync(testDb, worker, true, "## Summary\nDone cleanly.\n[ARMADA:RESULT] COMPLETE", null).ConfigureAwait(false);
-                    string? combinedResult = StageSubmissionService.CombineOutput("- Pending criterion stays incomplete.\n[ARMADA:RESULT] BLOCKED\nOld question?", resultSub);
+                    string? combinedResult = StageSubmissionService.CombineOutput(
+                        MissionOutputArtifact.StreamTruncationMarker + "\n- Acceptance criterion 1 is not met.\n[ARMADA:RESULT] BLOCKED\nOld question?",
+                        resultSub);
                     AssertFalse(CaptainBlockedResult.TryFindMarker(combinedResult, out ProgressParser.MarkerLine _),
                         "superseded printed BLOCKED marker is ignored once quoted");
                     AssertFalse(ReportIncompleteResult.TryRead(combinedResult, null, out string _),
                         "NB-R1: ReportIncompleteResult ignores unmet statements in quoted archived draft");
+                    AssertFalse(ReportIncompleteResult.TryReadTruncation(combinedResult, out string _),
+                        "NB-R3-2: ReportIncompleteResult ignores stream truncation marker in quoted archived draft");
                 }
             });
 

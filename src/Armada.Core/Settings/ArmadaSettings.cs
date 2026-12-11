@@ -1534,6 +1534,7 @@ namespace Armada.Core.Settings
             ArchitectSliceCapSmall = source.ArchitectSliceCapSmall;
             ArchitectSliceCapMedium = source.ArchitectSliceCapMedium;
             ArchitectSliceCapLarge = source.ArchitectSliceCapLarge;
+            Weathertop.CopyFrom(source.Weathertop);
         }
 
         /// <summary>

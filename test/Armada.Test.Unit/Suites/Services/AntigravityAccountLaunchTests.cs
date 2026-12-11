@@ -190,6 +190,15 @@ namespace Armada.Test.Unit.Suites.Services
                 {
                     [CaptainAccountLaunch.AntigravityFileTokenStorageVariable] = "true"
                 }), "an account login switch stays on the admiral host");
+                AssertThrows<Armada.Core.Harbor.HarborLaunchException>(() => Armada.Core.Harbor.HarborLaunchEnvironment.ValidateArguments(new List<string>
+                {
+                    CaptainAccountLaunch.AntigravityProfileArgument,
+                    "/tmp/agy-home"
+                }), "runner refuses --gemini_dir switch");
+                AssertThrows<Armada.Core.Harbor.HarborLaunchException>(() => Armada.Core.Harbor.HarborLaunchEnvironment.ValidateArguments(new List<string>
+                {
+                    CaptainAccountLaunch.AntigravityProfileArgument + "=/tmp/agy-home"
+                }), "runner refuses --gemini_dir= switch");
             });
         }
 

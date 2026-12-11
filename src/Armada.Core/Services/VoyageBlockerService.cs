@@ -138,7 +138,7 @@ namespace Armada.Core.Services
                     StageOrder = mission.StageOrder,
                     MissionStatus = mission.Status
                 };
-                Classify(blocker, mission, byId, externalDependencies, checks, dispatchHold, vesselHolds, showHoldReasons);
+                Classify(blocker, voyage.Status, mission, byId, externalDependencies, checks, dispatchHold, vesselHolds, showHoldReasons);
                 report.Blockers.Add(blocker);
             }
 
@@ -187,6 +187,7 @@ namespace Armada.Core.Services
 
         private static void Classify(
             VoyageBlocker blocker,
+            VoyageStatusEnum voyageStatus,
             Mission mission,
             Dictionary<string, Mission> byId,
             Dictionary<string, Mission>? externalDependencies,
@@ -257,7 +258,7 @@ namespace Armada.Core.Services
                         mission.CaptainId, VoyageBlockerActionEnum.Wait, "Captain " + (mission.CaptainId ?? "(unknown)") + " is working the stage.");
                     return;
                 case MissionStatusEnum.Pending:
-                    ClassifyPending(blocker, mission, byId, externalDependencies, dispatchHold, vesselHolds, showHoldReasons, since);
+                    ClassifyPending(blocker, voyageStatus, mission, byId, externalDependencies, dispatchHold, vesselHolds, showHoldReasons, since);
                     return;
                 default:
                     Set(blocker, VoyageBlockerReasonEnum.Unknown, since, VoyageBlockerOwnerEnum.Operator, null, VoyageBlockerActionEnum.Wait,
@@ -290,6 +291,7 @@ namespace Armada.Core.Services
 
         private static void ClassifyPending(
             VoyageBlocker blocker,
+            VoyageStatusEnum voyageStatus,
             Mission mission,
             Dictionary<string, Mission> byId,
             Dictionary<string, Mission>? externalDependencies,
@@ -333,6 +335,13 @@ namespace Armada.Core.Services
                 return;
             }
 
+            if (voyageStatus == VoyageStatusEnum.Building)
+            {
+                Set(blocker, VoyageBlockerReasonEnum.WaitingForCapacity, since, VoyageBlockerOwnerEnum.Admiral, null,
+                    VoyageBlockerActionEnum.Wait, "The voyage is still being built and waits for creation to finish before assigning stages.");
+                return;
+            }
+
             string hold = Suffix(mission.AssignmentHoldReason);
             switch (mission.AssignmentState)
             {
@@ -364,8 +373,11 @@ namespace Armada.Core.Services
                         VoyageBlockerActionEnum.Wait, "The stage's dock is being provisioned" + hold + ".");
                     return;
                 case MissionAssignmentStateEnum.LaunchFailing:
+                    string launchDetail = !String.IsNullOrWhiteSpace(mission.AssignmentHoldReason)
+                        ? hold
+                        : Suffix(mission.FailureReason);
                     Set(blocker, VoyageBlockerReasonEnum.WaitingForCapacity, since, VoyageBlockerOwnerEnum.Admiral, mission.AssignmentHoldEntityId,
-                        VoyageBlockerActionEnum.Wait, "The stage's launch or dock provisioning is failing and backing off" + hold + ".");
+                        VoyageBlockerActionEnum.Wait, "The stage's launch or dock provisioning is failing and backing off" + launchDetail + ".");
                     return;
                 case MissionAssignmentStateEnum.WaitingForVesselMutex:
                 case MissionAssignmentStateEnum.WaitingForIdleCaptain:

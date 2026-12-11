@@ -38,7 +38,9 @@ namespace Armada.Core.Services
         private static readonly Regex _Word = new Regex(@"[A-Za-z][A-Za-z0-9_]*", RegexOptions.Compiled | RegexOptions.CultureInvariant);
         private static readonly Regex _Number = new Regex(@"(?<![A-Za-z0-9_])[0-9]+(?![A-Za-z0-9_])", RegexOptions.Compiled | RegexOptions.CultureInvariant);
         private static readonly Regex _NotMetWord = new Regex(@"\bNOT\s+MET\b", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex _QualifiedNonMetWord = new Regex(@"\b(?:NOT(?:\s+(?:YET|FULLY))?|PARTIALLY|PARTLY)\s+MET\b", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly Regex _MetWord = new Regex(@"\bMET\b", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex _TableSeparatorLine = new Regex(@"^\|\s*:?-{2,}", RegexOptions.Compiled | RegexOptions.CultureInvariant);
         private static readonly Regex _FileLineEvidence = new Regex(@"[\w./\-]+:[1-9]\d*\b", RegexOptions.Compiled | RegexOptions.CultureInvariant);
         private static readonly Regex _CommandEvidence = new Regex(@"\bcommand\s*:\s*(`[^`\r\n]+`)", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -380,14 +382,52 @@ namespace Armada.Core.Services
             {
                 string trimmed = rawLine.Trim();
                 if (trimmed.StartsWith("[ARMADA:", StringComparison.OrdinalIgnoreCase)
-                    || trimmed.StartsWith("[verdict]", StringComparison.OrdinalIgnoreCase))
+                    || trimmed.StartsWith("[verdict]", StringComparison.OrdinalIgnoreCase)
+                    || _TableSeparatorLine.IsMatch(trimmed)
+                    || IsMarkdownTableHeaderRow(trimmed))
                 {
                     continue;
                 }
-                if (_MetWord.IsMatch(rawLine)) count++;
+
+                string scrubbed = _QualifiedNonMetWord.Replace(rawLine, " ");
+                if (_MetWord.IsMatch(scrubbed)) count++;
             }
 
             return count;
+        }
+
+        private static bool IsMarkdownTableHeaderRow(string trimmedLine)
+        {
+            if (!trimmedLine.StartsWith("|", StringComparison.Ordinal) || !trimmedLine.EndsWith("|", StringComparison.Ordinal))
+                return false;
+
+            string[] cells = trimmedLine.Trim('|').Split('|');
+            if (cells.Length < 2) return false;
+
+            bool hasMetHeader = false;
+            foreach (string rawCell in cells)
+            {
+                string cell = rawCell.Trim();
+                if (String.Equals(cell, "Met", StringComparison.OrdinalIgnoreCase)
+                    || String.Equals(cell, "Status", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasMetHeader = true;
+                }
+            }
+
+            if (!hasMetHeader) return false;
+            foreach (string rawCell in cells)
+            {
+                string cell = rawCell.Trim();
+                if (String.Equals(cell, "Criterion", StringComparison.OrdinalIgnoreCase)
+                    || String.Equals(cell, "Acceptance Criterion", StringComparison.OrdinalIgnoreCase)
+                    || String.Equals(cell, "Evidence", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static void AddTokens(string? text, HashSet<string> words, HashSet<string> numbers)
