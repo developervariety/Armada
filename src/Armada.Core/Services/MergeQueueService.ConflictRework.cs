@@ -143,7 +143,13 @@ namespace Armada.Core.Services
             mission.LastUpdateUtc = DateTime.UtcNow;
             try
             {
-                await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
+                // A status another writer changed since the read wins: the rework does not run.
+                if (!await MissionStatusWrites.TryWriteAsync(_Database.Missions, mission, token).ConfigureAwait(false))
+                {
+                    _Logging.Info(_Header + "landing conflict rework skipped for mission " + mission.Id
+                        + ": its status moved to " + mission.Status + " after it was read");
+                    return false;
+                }
             }
             catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
             {
