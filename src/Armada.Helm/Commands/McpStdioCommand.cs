@@ -253,12 +253,13 @@ namespace Armada.Helm.Commands
                 : null;
             TerminalVoyageMissionReconciler terminalVoyageMissions = new TerminalVoyageMissionReconciler(logging, database, git);
             DiskLifecycleService diskLifecycle = new DiskLifecycleService(database, armadaSettings, logging);
-            Armada.Core.Database.ReliabilityAttemptProjection reliabilityProjection = Armada.Core.Database.ReliabilityAttemptProjection.Create(armadaSettings.Database);
+            Armada.Core.Services.Pricing.WeathertopPricingService weathertopPricing = new Armada.Core.Services.Pricing.WeathertopPricingService(armadaSettings.Weathertop, logging);
+            Armada.Core.Database.ReliabilityAttemptProjection reliabilityProjection = Armada.Core.Database.ReliabilityAttemptProjection.Create(database);
             ModelReliabilityScorecardService modelReliabilityScorecard = new ModelReliabilityScorecardService(reliabilityProjection);
             PipelineReliabilityService pipelineReliability = new PipelineReliabilityService(reliabilityProjection);
             VoyageBlockerService voyageBlockers = new VoyageBlockerService(database);
             StageSubmissionService stageSubmissions = new StageSubmissionService(database, logging);
-            Armada.Core.Database.StageSpeedStatistics stageSpeedStatistics = Armada.Core.Database.StageSpeedStatistics.Create(armadaSettings.Database);
+            Armada.Core.Database.StageSpeedStatistics stageSpeedStatistics = Armada.Core.Database.StageSpeedStatistics.Create(database);
             StageSpeedService stageSpeed = new StageSpeedService(database, armadaSettings, stageSpeedStatistics);
 
             McpToolRegistrar.RegisterAll(
@@ -295,6 +296,7 @@ namespace Armada.Helm.Commands
                 objectiveDispatchPreviewService: objectiveDispatchPreviewService,
                 statusTransitions: statusTransitions,
                 missionService: missionService,
+                weathertopPricing: weathertopPricing,
                 modelReliabilityScorecard: modelReliabilityScorecard,
                 pipelineReliability: pipelineReliability,
                 voyageBlockers: voyageBlockers,

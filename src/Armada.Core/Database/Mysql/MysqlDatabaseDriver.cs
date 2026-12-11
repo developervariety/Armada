@@ -28,6 +28,14 @@ namespace Armada.Core.Database.Mysql
         #region Internal-Members
 
         /// <summary>
+        /// Connection string for the MySQL database.
+        /// </summary>
+        internal string ConnectionString
+        {
+            get { return _ConnectionString; }
+        }
+
+        /// <summary>
         /// How this provider's stored values convert to model values. MySQL stores booleans as
         /// TINYINT integers where 1 is true, and timestamps as DATETIME(6) or ISO 8601 text depending on the column.
         /// </summary>

@@ -1,7 +1,9 @@
 namespace Armada.Test.Unit.Suites.Services
 {
     using System.Linq;
+    using System.Reflection;
     using Armada.Core.Database;
+    using Armada.Core.Database.Interfaces;
     using Armada.Core.Database.Sqlite;
     using Armada.Core.Enums;
     using Armada.Core.Models;
@@ -564,6 +566,195 @@ namespace Armada.Test.Unit.Suites.Services
                     }
                 }
             });
+
+            await RunTest("VoyageCancellation recalls racing captain and retries when Pending mission moves to Assigned during cancel", async () =>
+            {
+                LoggingModule logging = CreateLogging();
+                string dbPath = Path.Combine(Path.GetTempPath(), "armada_cancel_race_assigned_" + Guid.NewGuid().ToString("N") + ".db");
+                try
+                {
+                    RacingMissionSqliteDriver db = new RacingMissionSqliteDriver("Data Source=" + dbPath, logging);
+                    try
+                    {
+                        await db.InitializeAsync().ConfigureAwait(false);
+
+                        Captain racingCaptain = await db.Captains.CreateAsync(new Captain("race-captain") { State = CaptainStateEnum.Idle }).ConfigureAwait(false);
+                        Voyage voyage = await db.Voyages.CreateAsync(new Voyage("race-cancel-voyage") { Status = VoyageStatusEnum.Open }).ConfigureAwait(false);
+
+                        Mission pending = new Mission("Racing pending mission");
+                        pending.VoyageId = voyage.Id;
+                        pending.Status = MissionStatusEnum.Pending;
+                        pending = await db.Missions.CreateAsync(pending).ConfigureAwait(false);
+
+                        Mission stable = new Mission("Stable pending mission");
+                        stable.VoyageId = voyage.Id;
+                        stable.Status = MissionStatusEnum.Pending;
+                        stable = await db.Missions.CreateAsync(stable).ConfigureAwait(false);
+
+                        db.ArmOnFirstCas(pending.Id, async (_) =>
+                        {
+                            Mission? stored = await db.InnerMissions.ReadAsync(pending.Id).ConfigureAwait(false);
+                            AssertNotNull(stored);
+                            stored!.Status = MissionStatusEnum.Assigned;
+                            stored.CaptainId = racingCaptain.Id;
+                            await MissionStatusWrites.TryWriteAsync(db.InnerMissions, stored).ConfigureAwait(false);
+
+                            Captain cap = (await db.Captains.ReadAsync(racingCaptain.Id).ConfigureAwait(false))!;
+                            cap.State = CaptainStateEnum.Working;
+                            cap.CurrentMissionId = stored.Id;
+                            await db.Captains.UpdateAsync(cap).ConfigureAwait(false);
+                        });
+
+                        List<string> recalled = new List<string>();
+                        VoyageCancellationResult result = await VoyageCancellation.CancelAsync(
+                            db,
+                            voyage,
+                            VoyageCancellation.OperatorCancelReason,
+                            (captainId, _) =>
+                            {
+                                recalled.Add(captainId);
+                                return Task.CompletedTask;
+                            }).ConfigureAwait(false);
+
+                        AssertEqual(2, result.CancelledMissions.Count, "Both missions cancel cleanly after CAS retry");
+                        AssertTrue(recalled.Contains(racingCaptain.Id), "Racing captain was recalled before cancellation retry");
+
+                        Mission storedPending = (await db.InnerMissions.ReadAsync(pending.Id).ConfigureAwait(false))!;
+                        Mission storedStable = (await db.InnerMissions.ReadAsync(stable.Id).ConfigureAwait(false))!;
+                        AssertEqual(MissionStatusEnum.Cancelled, storedPending.Status);
+                        AssertEqual(MissionStatusEnum.Cancelled, storedStable.Status);
+
+                        Captain storedCaptain = (await db.Captains.ReadAsync(racingCaptain.Id).ConfigureAwait(false))!;
+                        AssertEqual(CaptainStateEnum.Idle, storedCaptain.State);
+                        AssertNull(storedCaptain.CurrentMissionId);
+                    }
+                    finally
+                    {
+                        db.Dispose();
+                    }
+                }
+                finally
+                {
+                    if (File.Exists(dbPath)) File.Delete(dbPath);
+                }
+            });
+
+            await RunTest("VoyageCancellation preserves Complete status when Pending mission moves to Complete during cancel", async () =>
+            {
+                LoggingModule logging = CreateLogging();
+                string dbPath = Path.Combine(Path.GetTempPath(), "armada_cancel_race_complete_" + Guid.NewGuid().ToString("N") + ".db");
+                try
+                {
+                    RacingMissionSqliteDriver db = new RacingMissionSqliteDriver("Data Source=" + dbPath, logging);
+                    try
+                    {
+                        await db.InitializeAsync().ConfigureAwait(false);
+
+                        Voyage voyage = await db.Voyages.CreateAsync(new Voyage("race-complete-voyage") { Status = VoyageStatusEnum.Open }).ConfigureAwait(false);
+
+                        Mission pending = new Mission("Racing complete mission");
+                        pending.VoyageId = voyage.Id;
+                        pending.Status = MissionStatusEnum.Pending;
+                        pending = await db.Missions.CreateAsync(pending).ConfigureAwait(false);
+
+                        db.ArmOnFirstCas(pending.Id, async (_) =>
+                        {
+                            Mission? stored = await db.InnerMissions.ReadAsync(pending.Id).ConfigureAwait(false);
+                            AssertNotNull(stored);
+                            stored!.Status = MissionStatusEnum.Complete;
+                            stored.CompletedUtc = DateTime.UtcNow;
+                            await db.InnerMissions.UpdateAsync(stored).ConfigureAwait(false);
+                        });
+
+                        VoyageCancellationResult result = await VoyageCancellation.CancelAsync(
+                            db,
+                            voyage,
+                            VoyageCancellation.OperatorCancelReason,
+                            (_, _) => Task.CompletedTask).ConfigureAwait(false);
+
+                        AssertEqual(0, result.CancelledMissions.Count, "Terminal Complete mission is not counted or overwritten as Cancelled");
+                        Mission storedMission = (await db.InnerMissions.ReadAsync(pending.Id).ConfigureAwait(false))!;
+                        AssertEqual(MissionStatusEnum.Complete, storedMission.Status);
+                    }
+                    finally
+                    {
+                        db.Dispose();
+                    }
+                }
+                finally
+                {
+                    if (File.Exists(dbPath)) File.Delete(dbPath);
+                }
+            });
+        }
+
+        private sealed class RacingMissionSqliteDriver : SqliteDatabaseDriver
+        {
+            private readonly MissionCasRaceProxy _Proxy;
+
+            public IMissionMethods InnerMissions { get; }
+
+            public RacingMissionSqliteDriver(string connectionString, LoggingModule logging)
+                : base(connectionString, logging)
+            {
+                InnerMissions = base.Missions;
+                _Proxy = MissionCasRaceProxy.Create(InnerMissions, out IMissionMethods wrapped);
+                Missions = wrapped;
+            }
+
+            public void ArmOnFirstCas(string missionId, Func<Mission, Task> onRace)
+            {
+                _Proxy.Arm(missionId, onRace);
+            }
+        }
+
+        private class MissionCasRaceProxy : DispatchProxy
+        {
+            private IMissionMethods _Inner = null!;
+            private string? _TargetMissionId = null;
+            private Func<Mission, Task>? _OnFirstTryUpdateIfStatus = null;
+            private bool _Triggered = false;
+
+            public static MissionCasRaceProxy Create(IMissionMethods inner, out IMissionMethods proxy)
+            {
+                IMissionMethods created = DispatchProxy.Create<IMissionMethods, MissionCasRaceProxy>();
+                MissionCasRaceProxy handler = (MissionCasRaceProxy)(object)created;
+                handler._Inner = inner;
+                proxy = created;
+                return handler;
+            }
+
+            public void Arm(string missionId, Func<Mission, Task> onRace)
+            {
+                _TargetMissionId = missionId;
+                _OnFirstTryUpdateIfStatus = onRace;
+                _Triggered = false;
+            }
+
+            protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            {
+                if (targetMethod == null) throw new ArgumentNullException(nameof(targetMethod));
+                if (String.Equals(targetMethod.Name, nameof(IMissionMethods.TryUpdateIfStatusAsync), StringComparison.Ordinal)
+                    && !_Triggered
+                    && args != null
+                    && args.Length >= 1
+                    && args[0] is Mission mission
+                    && String.Equals(mission.Id, _TargetMissionId, StringComparison.Ordinal))
+                {
+                    _Triggered = true;
+                    return RunRaceAndDelegateAsync(targetMethod, args, mission);
+                }
+
+                return targetMethod.Invoke(_Inner, args);
+            }
+
+            private async Task<bool> RunRaceAndDelegateAsync(MethodInfo targetMethod, object?[] args, Mission mission)
+            {
+                if (_OnFirstTryUpdateIfStatus != null)
+                    await _OnFirstTryUpdateIfStatus(mission).ConfigureAwait(false);
+                object? raw = targetMethod.Invoke(_Inner, args);
+                return await ((Task<bool>)raw!).ConfigureAwait(false);
+            }
         }
 
         private static string HangCommand()

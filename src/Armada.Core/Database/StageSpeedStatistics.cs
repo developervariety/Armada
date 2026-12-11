@@ -87,6 +87,19 @@ namespace Armada.Core.Database
             }
         }
 
+        /// <summary>
+        /// Create a reader bound to an initialized database driver's connection factory.
+        /// </summary>
+        /// <param name="driver">Initialized database driver.</param>
+        /// <returns>The reader.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when driver is null.</exception>
+        /// <exception cref="ArgumentException">Thrown for an unsupported database driver type.</exception>
+        public static StageSpeedStatistics Create(DatabaseDriver driver)
+        {
+            Func<DbConnection> connectionFactory = ReliabilityAttemptProjection.CreateConnectionFactory(driver, out DatabaseTypeEnum provider);
+            return new StageSpeedStatistics(connectionFactory, provider);
+        }
+
         #endregion
 
         #region Public-Methods

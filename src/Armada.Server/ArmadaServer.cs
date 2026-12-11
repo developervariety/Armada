@@ -914,13 +914,13 @@ using WatsonWebserver.Core.Routing;
             _WeathertopPricing = new WeathertopPricingService(_Settings.Weathertop, _Logging);
             _WeathertopPricing.Start();
 
-            _ReliabilityProjection = ReliabilityAttemptProjection.Create(_Settings.Database);
+            _ReliabilityProjection = ReliabilityAttemptProjection.Create(_Database);
             _ModelReliabilityScorecard = new ModelReliabilityScorecardService(_ReliabilityProjection);
             _PipelineReliability = new PipelineReliabilityService(_ReliabilityProjection);
             _VoyageBlockers = new VoyageBlockerService(_Database);
             _FullEvaluate = new FullEvaluateService(_Database, _Logging, _BatteryRuns, _CaptainModelProbe.ProbeAsync);
             _StageSubmissions = new StageSubmissionService(_Database, _Logging);
-            _StageSpeedStatistics = StageSpeedStatistics.Create(_Settings.Database);
+            _StageSpeedStatistics = StageSpeedStatistics.Create(_Database);
             _StageSpeed = new StageSpeedService(_Database, _Settings, _StageSpeedStatistics);
 
             // WebSocket create_voyage dispatches through the same shared service as REST and MCP. The factory

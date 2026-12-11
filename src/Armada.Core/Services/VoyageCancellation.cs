@@ -2,6 +2,7 @@ namespace Armada.Core.Services
 {
     using System;
     using System.Collections.Generic;
+    using System.Linq;
     using System.Threading;
     using System.Threading.Tasks;
     using Armada.Core.Database;
@@ -75,12 +76,14 @@ namespace Armada.Core.Services
 
             List<Mission> missions = await database.Missions.EnumerateByVoyageAsync(voyage.Id, token).ConfigureAwait(false);
             Dictionary<string, string> recalledActiveMissions = new Dictionary<string, string>(StringComparer.Ordinal);
+            HashSet<string> recalledMissionIds = new HashSet<string>(StringComparer.Ordinal);
             if (recallCaptain != null)
             {
                 List<string> assignedCaptains = new List<string>();
                 foreach (Mission mission in missions)
                 {
                     if (String.IsNullOrEmpty(mission.CaptainId) || !MissionStateMachine.IsActive(mission.Status)) continue;
+                    recalledMissionIds.Add(mission.Id);
                     if (assignedCaptains.Contains(mission.CaptainId!, StringComparer.OrdinalIgnoreCase)) continue;
                     if (mission.Status == MissionStatusEnum.Testing || mission.Status == MissionStatusEnum.Review)
                     {
@@ -127,44 +130,106 @@ namespace Armada.Core.Services
 
             foreach (Mission mission in missions)
             {
-                bool failedByThisRecall = mission.Status == MissionStatusEnum.Failed
-                    && recalledActiveMissions.TryGetValue(mission.Id, out string? recalledCaptainId)
-                    && String.Equals(mission.CaptainId, recalledCaptainId, StringComparison.Ordinal);
-                if (MissionStateMachine.IsCancelledWithVoyage(mission.Status) || failedByThisRecall)
-                {
-                    if (!String.IsNullOrEmpty(mission.CaptainId))
-                    {
-                        Captain? captain = await database.Captains.ReadAsync(mission.CaptainId, token).ConfigureAwait(false);
-                        if (captain != null && String.Equals(captain.CurrentMissionId, mission.Id, StringComparison.Ordinal))
-                        {
-                            List<Mission> otherActive = await database.Missions
-                                .EnumerateByCaptainAsync(captain.Id, token).ConfigureAwait(false);
-                            if (!otherActive.Any(other =>
-                                !String.Equals(other.Id, mission.Id, StringComparison.Ordinal)
-                                && (other.Status == MissionStatusEnum.InProgress || other.Status == MissionStatusEnum.Assigned)))
-                            {
-                                captain.State = CaptainStateEnum.Idle;
-                                captain.CurrentMissionId = null;
-                                captain.CurrentDockId = null;
-                                captain.ProcessId = null;
-                                captain.RecoveryAttempts = 0;
-                                captain.LastUpdateUtc = DateTime.UtcNow;
-                                await database.Captains.UpdateAsync(captain, token).ConfigureAwait(false);
-                            }
-                        }
-                    }
-
-                    mission.Status = MissionStatusEnum.Cancelled;
-                    mission.FailureReason = reason;
-                    mission.ProcessId = null;
-                    mission.CompletedUtc = DateTime.UtcNow;
-                    mission.LastUpdateUtc = DateTime.UtcNow;
-                    await MissionStatusWrites.WriteAsync(database.Missions, mission, null, token).ConfigureAwait(false);
-                    result.CancelledMissions.Add(mission);
-                }
+                Mission? cancelled = await TryCancelMissionAsync(
+                    database,
+                    mission,
+                    reason,
+                    recallCaptain,
+                    recalledActiveMissions,
+                    recalledMissionIds,
+                    token).ConfigureAwait(false);
+                if (cancelled != null)
+                    result.CancelledMissions.Add(cancelled);
             }
 
             return result;
+        }
+
+        private static async Task<Mission?> TryCancelMissionAsync(
+            DatabaseDriver database,
+            Mission initialMission,
+            string? reason,
+            Func<string, CancellationToken, Task>? recallCaptain,
+            Dictionary<string, string> recalledActiveMissions,
+            HashSet<string> recalledMissionIds,
+            CancellationToken token)
+        {
+            const int maxAttempts = 3;
+            Mission? currentMission = initialMission;
+            for (int attempt = 0; attempt < maxAttempts && currentMission != null; attempt++)
+            {
+                bool failedByThisRecall = currentMission.Status == MissionStatusEnum.Failed
+                    && recalledActiveMissions.TryGetValue(currentMission.Id, out string? recalledCaptainId)
+                    && String.Equals(currentMission.CaptainId, recalledCaptainId, StringComparison.Ordinal);
+                if (!MissionStateMachine.IsCancelledWithVoyage(currentMission.Status) && !failedByThisRecall)
+                    return null;
+
+                if (recallCaptain != null
+                    && !String.IsNullOrEmpty(currentMission.CaptainId)
+                    && MissionStateMachine.IsActive(currentMission.Status)
+                    && !recalledMissionIds.Contains(currentMission.Id))
+                {
+                    bool shouldRecall = true;
+                    if (currentMission.Status == MissionStatusEnum.Testing || currentMission.Status == MissionStatusEnum.Review)
+                    {
+                        Captain? owner = await database.Captains.ReadAsync(currentMission.CaptainId!, token).ConfigureAwait(false);
+                        shouldRecall = owner != null && String.Equals(owner.CurrentMissionId, currentMission.Id, StringComparison.Ordinal);
+                    }
+
+                    if (shouldRecall)
+                    {
+                        string racingCaptainId = currentMission.CaptainId!;
+                        bool wasActiveRun = currentMission.Status == MissionStatusEnum.Assigned
+                            || currentMission.Status == MissionStatusEnum.InProgress;
+                        recalledMissionIds.Add(currentMission.Id);
+                        await recallCaptain(racingCaptainId, CancellationToken.None).ConfigureAwait(false);
+                        if (wasActiveRun) recalledActiveMissions[currentMission.Id] = racingCaptainId;
+
+                        currentMission = await database.Missions.ReadAsync(currentMission.Id, token).ConfigureAwait(false);
+                        if (currentMission == null) return null;
+
+                        bool updatedFailedByRecall = currentMission.Status == MissionStatusEnum.Failed
+                            && recalledActiveMissions.TryGetValue(currentMission.Id, out string? recalledId)
+                            && String.Equals(currentMission.CaptainId, recalledId, StringComparison.Ordinal);
+                        if (!MissionStateMachine.IsCancelledWithVoyage(currentMission.Status) && !updatedFailedByRecall)
+                            return null;
+                    }
+                }
+
+                if (!String.IsNullOrEmpty(currentMission.CaptainId))
+                {
+                    Captain? captain = await database.Captains.ReadAsync(currentMission.CaptainId, token).ConfigureAwait(false);
+                    if (captain != null && String.Equals(captain.CurrentMissionId, currentMission.Id, StringComparison.Ordinal))
+                    {
+                        List<Mission> otherActive = await database.Missions
+                            .EnumerateByCaptainAsync(captain.Id, token).ConfigureAwait(false);
+                        if (!otherActive.Any(other =>
+                            !String.Equals(other.Id, currentMission.Id, StringComparison.Ordinal)
+                            && (other.Status == MissionStatusEnum.InProgress || other.Status == MissionStatusEnum.Assigned)))
+                        {
+                            captain.State = CaptainStateEnum.Idle;
+                            captain.CurrentMissionId = null;
+                            captain.CurrentDockId = null;
+                            captain.ProcessId = null;
+                            captain.RecoveryAttempts = 0;
+                            captain.LastUpdateUtc = DateTime.UtcNow;
+                            await database.Captains.UpdateAsync(captain, token).ConfigureAwait(false);
+                        }
+                    }
+                }
+
+                currentMission.Status = MissionStatusEnum.Cancelled;
+                currentMission.FailureReason = reason;
+                currentMission.ProcessId = null;
+                currentMission.CompletedUtc = DateTime.UtcNow;
+                currentMission.LastUpdateUtc = DateTime.UtcNow;
+                if (await MissionStatusWrites.TryWriteAsync(database.Missions, currentMission, token).ConfigureAwait(false))
+                    return currentMission;
+
+                currentMission = await database.Missions.ReadAsync(currentMission.Id, token).ConfigureAwait(false);
+            }
+
+            return null;
         }
     }
 }

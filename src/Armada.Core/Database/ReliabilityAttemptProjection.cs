@@ -72,6 +72,41 @@ namespace Armada.Core.Database
             }
         }
 
+        /// <summary>
+        /// Create a projection bound to an initialized database driver's connection factory.
+        /// </summary>
+        /// <param name="driver">Initialized database driver.</param>
+        /// <returns>The projection.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when driver is null.</exception>
+        /// <exception cref="ArgumentException">Thrown for an unsupported database driver type.</exception>
+        public static ReliabilityAttemptProjection Create(DatabaseDriver driver)
+        {
+            Func<DbConnection> connectionFactory = CreateConnectionFactory(driver, out DatabaseTypeEnum provider);
+            return new ReliabilityAttemptProjection(connectionFactory, provider);
+        }
+
+        internal static Func<DbConnection> CreateConnectionFactory(DatabaseDriver driver, out DatabaseTypeEnum provider)
+        {
+            if (driver == null) throw new ArgumentNullException(nameof(driver));
+            switch (driver)
+            {
+                case Sqlite.SqliteDatabaseDriver sqlite:
+                    provider = DatabaseTypeEnum.Sqlite;
+                    return () => new Microsoft.Data.Sqlite.SqliteConnection(sqlite.ConnectionString);
+                case Postgresql.PostgresqlDatabaseDriver pg:
+                    provider = DatabaseTypeEnum.Postgresql;
+                    return () => new Npgsql.NpgsqlConnection(pg.ConnectionString);
+                case Mysql.MysqlDatabaseDriver my:
+                    provider = DatabaseTypeEnum.Mysql;
+                    return () => new MySqlConnector.MySqlConnection(my.ConnectionString);
+                case SqlServer.SqlServerDatabaseDriver ms:
+                    provider = DatabaseTypeEnum.SqlServer;
+                    return () => new Microsoft.Data.SqlClient.SqlConnection(ms.ConnectionString);
+                default:
+                    throw new ArgumentException("Unsupported database driver type: " + driver.GetType().FullName, nameof(driver));
+            }
+        }
+
         #endregion
 
         #region Public-Methods
