@@ -285,8 +285,9 @@ namespace Armada.Core.Services
         internal static bool TryRead(string? agentOutput, PendingReviewObligations? obligations, out string statement)
         {
             statement = String.Empty;
-            if (String.IsNullOrEmpty(agentOutput)) return false;
-            string output = agentOutput.Replace("\r\n", "\n").Replace('\r', '\n');
+            string active = OutputRepairService.StripArchivedOriginal(agentOutput);
+            if (String.IsNullOrEmpty(active)) return false;
+            string output = active.Replace("\r\n", "\n").Replace('\r', '\n');
             if (!ProgressParser.TryFindFinalOutcome(output, out ProgressParser.ProgressSignal signal, out ProgressParser.MarkerLine finalOutcome))
                 return false;
             if (!String.Equals(signal.Type, "result", StringComparison.Ordinal)) return false;
@@ -396,13 +397,14 @@ namespace Armada.Core.Services
         public static bool TryReadTruncation(string? agentOutput, out string reason)
         {
             reason = String.Empty;
-            if (String.IsNullOrWhiteSpace(agentOutput)) return false;
-            if (agentOutput!.StartsWith(MissionOutputArtifact.StreamTruncationMarker, StringComparison.Ordinal))
+            string active = OutputRepairService.StripArchivedOriginal(agentOutput);
+            if (String.IsNullOrWhiteSpace(active)) return false;
+            if (active.StartsWith(MissionOutputArtifact.StreamTruncationMarker, StringComparison.Ordinal))
             {
                 reason = StreamCaptureLimitReason;
                 return true;
             }
-            if (HasClosingMarker(agentOutput)) return false;
+            if (HasClosingMarker(active)) return false;
             reason = ClosingMarkerMissingReason;
             return true;
         }

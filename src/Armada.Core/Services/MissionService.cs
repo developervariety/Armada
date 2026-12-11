@@ -3870,7 +3870,7 @@ namespace Armada.Core.Services
                 {
                     bool findingFormatRepaired = false;
                     findingTriage = await EvaluateJudgeFindingsAsync(mission, verdict == JudgeVerdict.Pass, token).ConfigureAwait(false);
-                    if (!findingTriage.IsValid && !JudgeFindingTriage.HasCorrection(mission.Description))
+                    if (!findingTriage.IsValid && verdict != JudgeVerdict.Pass && !JudgeFindingTriage.HasCorrection(mission.Description))
                     {
                         // One tool-less format-only restatement before the full re-run. It is accepted only when
                         // the same finding check passes and it adds no verdict, evidence, finding, score or mission.

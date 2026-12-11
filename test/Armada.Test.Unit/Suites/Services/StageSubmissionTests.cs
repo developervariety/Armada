@@ -237,10 +237,12 @@ namespace Armada.Test.Unit.Suites.Services
                     AssertEqual(ArchitectParseVerdict.Valid, parsedPlan.Verdict, "unclosed printed fence never breaks valid submitted plan");
 
                     Mission worker = await CreateRunningMissionAsync(testDb, "Worker").ConfigureAwait(false);
-                    StageSubmission resultSub = await StorePayloadAsync(testDb, worker, true, "## Summary\nDone cleanly.", null).ConfigureAwait(false);
-                    string? combinedResult = StageSubmissionService.CombineOutput("[ARMADA:RESULT] BLOCKED\nOld question?", resultSub);
+                    StageSubmission resultSub = await StorePayloadAsync(testDb, worker, true, "## Summary\nDone cleanly.\n[ARMADA:RESULT] COMPLETE", null).ConfigureAwait(false);
+                    string? combinedResult = StageSubmissionService.CombineOutput("- Pending criterion stays incomplete.\n[ARMADA:RESULT] BLOCKED\nOld question?", resultSub);
                     AssertFalse(CaptainBlockedResult.TryFindMarker(combinedResult, out ProgressParser.MarkerLine _),
                         "superseded printed BLOCKED marker is ignored once quoted");
+                    AssertFalse(ReportIncompleteResult.TryRead(combinedResult, null, out string _),
+                        "NB-R1: ReportIncompleteResult ignores unmet statements in quoted archived draft");
                 }
             });
 
@@ -295,6 +297,16 @@ namespace Armada.Test.Unit.Suites.Services
                         "## Acceptance Criteria\n- Narrowed gate passes: MET (Gate.cs:42)\n";
                     StageSubmissionOutcome rightCriteria = await service.SubmitAsync(caller, null, StageSubmissionKindEnum.Verdict, narrowedPass, "PASS").ConfigureAwait(false);
                     AssertTrue(rightCriteria.Valid, "PASS covering live narrowed objective criteria is accepted: " + String.Join("; ", rightCriteria.Errors));
+
+                    string nonBlockingWithCustomThreshold = narrowedPass
+                        + "## Findings\n[ARMADA:FINDING] {\"id\":\"f1\",\"text\":\"Minor style note at Gate.cs:42\",\"frequency\":4,\"severity\":4,\"criterion\":null,\"rule\":null}\n";
+                    StageSubmissionOutcome customThresholdPass = await service.SubmitAsync(caller, null, StageSubmissionKindEnum.Verdict, nonBlockingWithCustomThreshold, "PASS").ConfigureAwait(false);
+                    AssertTrue(customThresholdPass.Valid, "NB-R2: score 16 is non-blocking under vessel threshold 20: " + String.Join("; ", customThresholdPass.Errors));
+
+                    string blockingWithCustomThreshold = narrowedPass
+                        + "## Findings\n[ARMADA:FINDING] {\"id\":\"f1\",\"text\":\"Blocking concern at Gate.cs:42\",\"frequency\":5,\"severity\":4,\"criterion\":null,\"rule\":null}\n";
+                    StageSubmissionOutcome blockedByThreshold = await service.SubmitAsync(caller, null, StageSubmissionKindEnum.Verdict, blockingWithCustomThreshold, "PASS").ConfigureAwait(false);
+                    AssertFalse(blockedByThreshold.Valid, "NB-R2: score 20 equals vessel threshold 20 and blocks PASS submission");
                 }
             });
         }

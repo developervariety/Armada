@@ -39,8 +39,6 @@ namespace Armada.Core.Services
         private static readonly Regex _Number = new Regex(@"(?<![A-Za-z0-9_])[0-9]+(?![A-Za-z0-9_])", RegexOptions.Compiled | RegexOptions.CultureInvariant);
         private static readonly Regex _NotMetWord = new Regex(@"\bNOT\s+MET\b", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly Regex _MetWord = new Regex(@"\bMET\b", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        private static readonly Regex _TableDividerLine = new Regex(@"^\s*\|?[\s:\-|]+\|?\s*$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-        private static readonly Regex _TableHeaderLine = new Regex(@"^\s*\|[^|\r\n]*(?:criterion|requirement)\b.*\|", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly Regex _FileLineEvidence = new Regex(@"[\w./\-]+:[1-9]\d*\b", RegexOptions.Compiled | RegexOptions.CultureInvariant);
         private static readonly Regex _CommandEvidence = new Regex(@"\bcommand\s*:\s*(`[^`\r\n]+`)", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -266,16 +264,28 @@ namespace Armada.Core.Services
 
             int originalFindings = CountPrefixLines(originalOutput, "[ARMADA:FINDING]");
             int restatedFindings = CountPrefixLines(restatement, "[ARMADA:FINDING]");
-            if (expected == "PASS" && restatedFindings > originalFindings)
-                return "the restatement adds an [ARMADA:FINDING] marker";
-            if (expected != "PASS")
+            if (originalFindings > 0)
             {
-                if (originalFindings > 0 && restatedFindings > originalFindings)
+                if (restatedFindings < originalFindings)
+                    return "the restatement removes an [ARMADA:FINDING] marker";
+                if (restatedFindings > originalFindings)
                     return "the restatement adds an [ARMADA:FINDING] marker";
-                if (originalFindings == 0 && restatedFindings > 0)
+            }
+            else
+            {
+                string? originalFindingsSection = JudgeAcceptanceWalk.ExtractSection(originalOutput, "Findings");
+                int substantiveFindingLines = originalFindingsSection != null
+                    ? CountNonEmptyContentLines(originalFindingsSection)
+                    : 0;
+                if (substantiveFindingLines > 0 && restatedFindings == 0)
+                    return "the restatement drops findings from the Findings section";
+                if (expected == "PASS" && substantiveFindingLines == 0 && restatedFindings > 0)
+                    return "the restatement adds an [ARMADA:FINDING] marker";
+                if (restatedFindings > 0)
                 {
-                    string findingsSource = JudgeAcceptanceWalk.ExtractSection(originalOutput, "Findings") ?? originalOutput;
-                    int maxOriginalLines = CountNonEmptyContentLines(findingsSource);
+                    int maxOriginalLines = originalFindingsSection != null
+                        ? substantiveFindingLines
+                        : CountNonEmptyContentLines(originalOutput);
                     if (restatedFindings > maxOriginalLines)
                         return "the restatement adds more findings than the original output";
                 }
@@ -290,9 +300,9 @@ namespace Armada.Core.Services
                     if (String.IsNullOrWhiteSpace(originalWalk))
                         return "the restatement adds an Acceptance Criteria section missing from the original";
 
-                    int originalCriterionLines = CountWalkCriterionLines(originalWalk!);
+                    int originalMetLines = CountMetLines(originalWalk!);
                     int restatedMetLines = CountMetLines(restatedWalk!);
-                    if (restatedMetLines > originalCriterionLines)
+                    if (restatedMetLines > originalMetLines)
                         return "the restatement adds more MET criteria than the original Acceptance Criteria section";
 
                     foreach (Match evidence in _FileLineEvidence.Matches(restatedWalk!))
@@ -349,32 +359,14 @@ namespace Armada.Core.Services
                 if (trimmed.Length == 0 || trimmed.StartsWith("#", StringComparison.Ordinal)
                     || trimmed.StartsWith("[ARMADA:VERDICT]", StringComparison.OrdinalIgnoreCase)
                     || trimmed == "---"
-                    || String.Equals(trimmed, "(none)", StringComparison.OrdinalIgnoreCase))
+                    || String.Equals(trimmed, "none", StringComparison.OrdinalIgnoreCase)
+                    || String.Equals(trimmed, "(none)", StringComparison.OrdinalIgnoreCase)
+                    || String.Equals(trimmed, "no findings", StringComparison.OrdinalIgnoreCase)
+                    || String.Equals(trimmed, "(no findings)", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
 
-                count++;
-            }
-
-            return count;
-        }
-
-        private static int CountWalkCriterionLines(string walkSection)
-        {
-            int count = 0;
-            foreach (string rawLine in walkSection.Replace("\r\n", "\n").Split('\n'))
-            {
-                string trimmed = rawLine.Trim();
-                if (trimmed.Length == 0) continue;
-                if (trimmed.StartsWith("[ARMADA:", StringComparison.OrdinalIgnoreCase)
-                    || trimmed.StartsWith("[verdict]", StringComparison.OrdinalIgnoreCase)
-                    || trimmed.StartsWith("#", StringComparison.Ordinal)
-                    || trimmed == "---")
-                {
-                    continue;
-                }
-                if (_TableDividerLine.IsMatch(trimmed) || _TableHeaderLine.IsMatch(trimmed)) continue;
                 count++;
             }
 

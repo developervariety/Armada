@@ -117,6 +117,62 @@ namespace Armada.Test.Unit.Suites.Services
                 OutputRepairDecision synthWalkDecision = OutputRepairService.Evaluate(missingWalkOriginal, Reply(flippedPass), "PASS", Criteria, PassesLineForm);
                 AssertFalse(synthWalkDecision.Accepted, "PASS repair cannot synthesize an Acceptance Criteria section missing from the original");
 
+                string continuationOriginal =
+                    "## Completeness\nDetailed review narrative.\n" +
+                    "## Acceptance Criteria\n" +
+                    "- Gate stays green -- MET. src/Gate.cs:40\n" +
+                    "  Note: CHANGELOG names the behaviour was left for later.\n" +
+                    "[ARMADA:VERDICT] PASS";
+                string continuationInflated =
+                    "## Completeness\nDetailed review narrative.\n" +
+                    "## Acceptance Criteria\n" +
+                    "- Gate stays green -- MET. src/Gate.cs:40\n" +
+                    "- CHANGELOG names the behaviour -- MET. src/Gate.cs:40\n" +
+                    "[ARMADA:VERDICT] PASS";
+                AssertFalse(OutputRepairService.Evaluate(continuationOriginal, Reply(continuationInflated), "PASS", new[] { "Gate stays green", "CHANGELOG names the behaviour" }, _ => true).Accepted,
+                    "R2: continuation line under one MET row cannot inflate MET budget to two criteria");
+
+                string failedRowOriginal =
+                    "## Completeness\nDetailed review narrative.\n" +
+                    "## Acceptance Criteria\n" +
+                    "| Gate stays green | MET | src/Gate.cs:40 |\n" +
+                    "| CHANGELOG names the behaviour | FAILED | |\n" +
+                    "[ARMADA:VERDICT] PASS";
+                AssertFalse(OutputRepairService.Evaluate(failedRowOriginal, Reply(continuationInflated), "PASS", new[] { "Gate stays green", "CHANGELOG names the behaviour" }, _ => true).Accepted,
+                    "R2: non-MET FAILED row cannot be converted into an extra MET row");
+
+                string pendingRowOriginal =
+                    "## Completeness\nDetailed review narrative.\n" +
+                    "## Acceptance Criteria\n" +
+                    "| Gate stays green | MET | src/Gate.cs:40 |\n" +
+                    "| CHANGELOG names the behaviour | PENDING | |\n" +
+                    "[ARMADA:VERDICT] PASS";
+                AssertFalse(OutputRepairService.Evaluate(pendingRowOriginal, Reply(continuationInflated), "PASS", new[] { "Gate stays green", "CHANGELOG names the behaviour" }, _ => true).Accepted,
+                    "R2: non-MET PENDING row cannot be converted into an extra MET row");
+
+                string passWithMarkerFinding =
+                    Original + "\n## Findings\n" +
+                    "[ARMADA:FINDING] {\"id\":\"b1\",\"text\":\"Real issue at Gate.cs:40\",\"frequency\":9,\"severity\":9,\"criterion\":null,\"rule\":null}";
+                string erasedToNone = Original + "\n## Findings\n(none)";
+                AssertFalse(OutputRepairService.Evaluate(passWithMarkerFinding, Reply(erasedToNone), "PASS", Criteria, _ => true).Accepted,
+                    "R1: PASS repair cannot drop an [ARMADA:FINDING] marker or erase findings to (none)");
+
+                string passWithProseFinding = Original + "\n## Findings\n- Real issue at Gate.cs:40";
+                AssertFalse(OutputRepairService.Evaluate(passWithProseFinding, Reply(erasedToNone), "PASS", Criteria, _ => true).Accepted,
+                    "R1: PASS repair cannot erase substantive prose findings to (none)");
+
+                string failTwoFindings =
+                    "## Completeness\nBuild fails.\n## Findings\n" +
+                    "[ARMADA:FINDING] {\"id\":\"f1\",\"text\":\"Issue 1 at A.cs:1\",\"frequency\":8,\"severity\":8,\"criterion\":null,\"rule\":null}\n" +
+                    "[ARMADA:FINDING] {\"id\":\"f2\",\"text\":\"Issue 2 at B.cs:2\",\"frequency\":7,\"severity\":7,\"criterion\":null,\"rule\":null}\n" +
+                    "[ARMADA:VERDICT] FAIL";
+                string failDroppedOne =
+                    "## Completeness\nBuild fails.\n## Findings\n" +
+                    "[ARMADA:FINDING] {\"id\":\"f1\",\"text\":\"Issue 1 at A.cs:1\",\"frequency\":8,\"severity\":8,\"criterion\":null,\"rule\":null}\n" +
+                    "[ARMADA:VERDICT] FAIL";
+                AssertFalse(OutputRepairService.Evaluate(failTwoFindings, Reply(failDroppedOne), "FAIL", null, _ => true).Accepted,
+                    "R1: format repair cannot drop existing [ARMADA:FINDING] markers");
+
                 string failOriginal = "## Completeness\nBuild fails.\n## Findings\nIssue A\n[ARMADA:VERDICT] FAIL";
                 string addedFinding = failOriginal.Replace("Issue A", "[ARMADA:FINDING] {\"id\":\"f1\",\"text\":\"Issue A\",\"frequency\":1,\"severity\":1,\"criterion\":null,\"rule\":null}\n[ARMADA:FINDING] {\"id\":\"f2\",\"text\":\"Issue A\",\"frequency\":1,\"severity\":1,\"criterion\":null,\"rule\":null}");
                 AssertFalse(OutputRepairService.Evaluate(failOriginal, Reply(addedFinding), "FAIL", null, _ => true).Accepted,
@@ -299,6 +355,39 @@ namespace Armada.Test.Unit.Suites.Services
                     await missionService.HandleCompletionAsync(failCaptain, failJudge.Id).ConfigureAwait(false);
                     Mission? afterFail = await testDb.Driver.Missions.ReadAsync(failJudge.Id).ConfigureAwait(false);
                     AssertEqual(MissionStatusEnum.Failed, afterFail!.Status, "finding-format repair on FAIL must never flip FAIL into PASS / WorkProduced");
+
+                    int callsBeforePassFindings = repairCalls;
+                    Captain passBadFindingsCaptain = await testDb.Driver.Captains.CreateAsync(new Captain("cpt-pass-bad-findings")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        State = CaptainStateEnum.Working
+                    }).ConfigureAwait(false);
+                    Mission passBadFindingsJudge = await testDb.Driver.Missions.CreateAsync(new Mission("PASS malformed findings", "## Acceptance Criteria\n- Gate stays green\n")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        UserId = Constants.DefaultUserId,
+                        VesselId = vessel.Id,
+                        VoyageId = voyage.Id,
+                        CaptainId = passBadFindingsCaptain.Id,
+                        Persona = "Judge",
+                        CommitHash = commit,
+                        Status = MissionStatusEnum.InProgress
+                    }).ConfigureAwait(false);
+                    passBadFindingsCaptain.CurrentMissionId = passBadFindingsJudge.Id;
+                    await testDb.Driver.Captains.UpdateAsync(passBadFindingsCaptain).ConfigureAwait(false);
+
+                    missionService.OnGetMissionOutput = _ =>
+                        "## Completeness\nAll checks done carefully across all modified files.\n" +
+                        "## Correctness\nMatches contract cleanly.\n" +
+                        "## Tests\nAll unit suites verified.\n" +
+                        "## Failure Modes\nChecked.\n" +
+                        "## Acceptance Criteria\n- Gate stays green -- MET. src/Gate.cs:40\n" +
+                        "## Findings\n- Unscored blocking concern at Gate.cs:40.\n" +
+                        "[ARMADA:VERDICT] PASS";
+                    await missionService.HandleCompletionAsync(passBadFindingsCaptain, passBadFindingsJudge.Id).ConfigureAwait(false);
+                    Mission? afterPassBadFindings = await testDb.Driver.Missions.ReadAsync(passBadFindingsJudge.Id).ConfigureAwait(false);
+                    AssertEqual(callsBeforePassFindings, repairCalls, "R1: PASS with malformed Findings section skips finding-format repair instead of risking erasure");
+                    AssertTrue(afterPassBadFindings!.Status != MissionStatusEnum.WorkProduced, "PASS with malformed Findings cannot reach WorkProduced");
                 }
             }).ConfigureAwait(false);
 
