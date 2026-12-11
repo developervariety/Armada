@@ -142,7 +142,8 @@ namespace Armada.Test.Unit.Suites.Services
                     List<ArmadaEvent> events = await testDb.Driver.Events.EnumerateByMissionAsync(slice.Id, 50).ConfigureAwait(false);
                     ArmadaEvent? rework = events.FirstOrDefault(e => e.EventType == MergeQueueService.LandingConflictReworkEventType);
                     AssertNotNull(rework, "the rework event is recorded");
-                    LandingConflictReworkPayload? payload = JsonSerializer.Deserialize<LandingConflictReworkPayload>(rework!.Payload!);
+                    AssertEqual(origCaptain.Id, rework!.CaptainId, "rework event preserves the captain that produced the conflicted branch");
+                    LandingConflictReworkPayload? payload = JsonSerializer.Deserialize<LandingConflictReworkPayload>(rework.Payload!);
                     AssertEqual("src/shared/Registry.cs,src/shared/List.cs", String.Join(",", payload!.ConflictedFiles));
                     AssertEqual(entry.Id, payload.MergeEntryId);
 
@@ -350,6 +351,52 @@ namespace Armada.Test.Unit.Suites.Services
                         Dock rootDock = (await testDb.Driver.Docks.ReadAsync(reassignedRoot.DockId!).ConfigureAwait(false))!;
                         string? rootWorktreeHead = await git.GetHeadCommitHashAsync(rootDock.WorktreePath!).ConfigureAwait(false);
                         AssertEqual(rootSha, rootWorktreeHead, "root rework dock preserves prior slice commit");
+
+                        // Verify missing branch on conflict rework holds cleanly without cutting a fresh branch.
+                        reassignedRoot.Status = MissionStatusEnum.Complete;
+                        await testDb.Driver.Missions.UpdateAsync(reassignedRoot).ConfigureAwait(false);
+                        await docks.ReclaimAsync(rootDock.Id).ConfigureAwait(false);
+
+                        const string missingBranch = "armada/cpt-orig/slice-missing";
+                        Mission missingRefSlice = await testDb.Driver.Missions.CreateAsync(new Mission("Missing branch rework slice", "<!-- ARMADA:ARCHITECT-HANDOFF -->\nImplement missing slice")
+                        {
+                            Persona = "Worker",
+                            DependsOnMissionId = architect.Id,
+                            StartFromRef = baseSha,
+                            BranchName = missingBranch,
+                            CaptainId = origCaptain.Id,
+                            VesselId = vessel.Id,
+                            VoyageId = voyage.Id,
+                            OwnedPaths = new List<string> { "src/c/**" },
+                            Status = MissionStatusEnum.WorkProduced
+                        }).ConfigureAwait(false);
+                        MergeEntry missingEntry = await testDb.Driver.MergeEntries.CreateAsync(new MergeEntry
+                        {
+                            MissionId = missingRefSlice.Id,
+                            VesselId = vessel.Id,
+                            BranchName = missingBranch,
+                            TargetBranch = "main",
+                            Status = MergeStatusEnum.Failed,
+                            CreatedUtc = DateTime.UtcNow,
+                            LastUpdateUtc = DateTime.UtcNow
+                        }).ConfigureAwait(false);
+                        AssertTrue(await mergeQueue.TryLandingConflictReworkAsync(missingEntry, true, new List<string> { "src/shared.cs" }, default).ConfigureAwait(false));
+
+                        Captain replacementC = await testDb.Driver.Captains.CreateAsync(new Captain("cpt_rework_c")
+                        {
+                            Id = "cpt_rework_c",
+                            State = CaptainStateEnum.Idle,
+                            AllowedPersonas = "[\"Worker\"]"
+                        }).ConfigureAwait(false);
+
+                        Mission refreshedMissing = (await testDb.Driver.Missions.ReadAsync(missingRefSlice.Id).ConfigureAwait(false))!;
+                        AssertFalse(await missionService.TryAssignAsync(refreshedMissing, vessel).ConfigureAwait(false),
+                            "missing conflict-rework branch must refuse assignment rather than cutting fresh");
+                        Mission heldMissing = (await testDb.Driver.Missions.ReadAsync(missingRefSlice.Id).ConfigureAwait(false))!;
+                        AssertEqual(MissionAssignmentHold.RootContinuationRefMissing, heldMissing.AssignmentHoldReason);
+                        AssertEqual(missingBranch, heldMissing.BranchName, "held mission preserves the expected branch name");
+                        AssertFalse((await RunGitAsync(bareDir, "show-ref", "--heads").ConfigureAwait(false)).Contains("cpt_rework_c"),
+                            "no fresh branch is cut for the replacement captain when the rework branch ref vanished");
                     }
                 }
                 finally

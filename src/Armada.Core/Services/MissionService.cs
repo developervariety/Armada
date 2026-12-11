@@ -1758,11 +1758,11 @@ namespace Armada.Core.Services
                 {
                     _HandlingCompletionOf.Value = missionId;
                     await HandleCompletionCoreAsync(captain, missionId, token).ConfigureAwait(false);
-                    ReleaseSliceReservation(missionId);
                     handledSuccessfully = true;
                 }
                 finally
                 {
+                    ReleaseSliceReservation(missionId);
                     gate.TrySetResult(true);
                     if (!handledSuccessfully)
                     {

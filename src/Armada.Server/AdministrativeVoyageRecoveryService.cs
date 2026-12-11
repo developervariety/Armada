@@ -182,8 +182,15 @@ namespace Armada.Server
         private static bool IsDigest(string value) => value != null && value.Length == 64 && value.All(Uri.IsHexDigit);
 
         /// <summary>Consume one exact-owner permit through the supported restart surface. No generic restart rule changes.</summary>
-        public async Task<Mission> ConsumeRestartPermitAsync(AuthContext caller, string missionId, string permitId,
+        public Task<Mission> ConsumeRestartPermitAsync(AuthContext caller, string missionId, string permitId,
             string? title = null, string? description = null, CancellationToken token = default)
+        {
+            return ConsumeRestartPermitAsync(caller, missionId, permitId, title, description, false, null, token);
+        }
+
+        /// <summary>Consume one exact-owner permit through the supported restart surface and apply an optional requested captain atomically inside the reset transaction.</summary>
+        public async Task<Mission> ConsumeRestartPermitAsync(AuthContext caller, string missionId, string permitId,
+            string? title, string? description, bool updateRequestedCaptainId, string? requestedCaptainId, CancellationToken token = default)
         {
             AuthContext actor = await _Operators.RequireOperatorAsync(caller, token).ConfigureAwait(false);
             ArmadaEvent stored = await _Database.Events.ReadAsync(actor.TenantId!, actor.UserId!, permitId, token).ConfigureAwait(false)
@@ -212,10 +219,25 @@ namespace Armada.Server
                     throw new InvalidOperationException("A completion, landing or rescue owns this stage.");
                 if (_Admiral.DispatchHold?.Snapshot() is DispatchHoldSnapshot hold)
                     throw new InvalidOperationException(DispatchHold.RefusalMessage(hold));
+                string? normalizedRequestedCaptain = String.IsNullOrWhiteSpace(requestedCaptainId) ? null : requestedCaptainId.Trim();
+                if (updateRequestedCaptainId && normalizedRequestedCaptain != null)
+                {
+                    Captain? candidateCaptain = await _Database.Captains.ReadAsync(normalizedRequestedCaptain, token).ConfigureAwait(false);
+                    if (candidateCaptain != null && !OwnershipPolicy.SameTenant(candidateCaptain.TenantId, target.TenantId))
+                        candidateCaptain = null;
+                    CaptainEligibilityFinding? finding = RequestedCaptainAssignmentRule.EvaluateAssignment(
+                        candidateCaptain, target.Persona, target.TenantId, _Settings.ModelTier);
+                    if (finding != null)
+                    {
+                        throw new InvalidOperationException("requested_captain_invalid: Requested captain "
+                            + normalizedRequestedCaptain + " is " + finding.Reason + ".");
+                    }
+                }
                 List<Mission> stages = await _Database.Missions.EnumerateByVoyageAsync(permit.VoyageId, token).ConfigureAwait(false);
                 AdministrativeVoyageRecoveryRequest request = new AdministrativeVoyageRecoveryRequest
                 { SourceCommit = permit.PlanningSourceCommit, HistoricalWork = permit.Disposition,
-                    RestartTitle = permit.RestartTitle, RestartDescription = permit.RestartDescription };
+                    RestartTitle = permit.RestartTitle, RestartDescription = permit.RestartDescription,
+                    UpdateRequestedCaptainId = updateRequestedCaptainId, RequestedCaptainId = normalizedRequestedCaptain };
                 request.CapturedSourceEvidence = await CaptureSourceEvidenceAsync(actor, stages, request, token).ConfigureAwait(false);
                 if (!request.CapturedHistoricalEvidence || request.CapturedSourceEvidence != permit.SourceEvidence)
                     throw new InvalidOperationException("The retained source, target or cancellation evidence changed; the permit is stale.");

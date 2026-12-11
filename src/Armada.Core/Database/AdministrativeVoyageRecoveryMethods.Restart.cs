@@ -59,11 +59,14 @@ namespace Armada.Core.Database
                 // Deterministic event identity is the durable one-use fence, inside the same transaction as reset.
                 await InsertEventAsync(connection, transaction, consumed, token).ConfigureAwait(false);
                 DateTime now = DateTime.UtcNow;
+                string requestedCaptainClause = verifiedRequest.UpdateRequestedCaptainId ? ",requested_captain_id=@requested_captain_id" : String.Empty;
                 using (DbCommand command = Command(connection, transaction,
-                    "UPDATE missions SET status='Pending',mission_assignment_state='Pending',assignment_hold_reason=NULL,assignment_hold_entity_id=NULL,captain_id=NULL,branch_name=NULL,dock_id=NULL,process_id=NULL,process_started_utc=NULL,pr_url=NULL,commit_hash=NULL,diff_snapshot=NULL,agent_output=NULL,failure_reason=NULL,reconciled_utc=NULL,reconciled_reason=NULL,started_utc=NULL,completed_utc=NULL,start_from_ref=@source,title=@title,description=@description,last_update_utc=@updated WHERE id=@id AND status='Cancelled';", missionId))
+                    "UPDATE missions SET status='Pending',mission_assignment_state='Pending',assignment_hold_reason=NULL,assignment_hold_entity_id=NULL,captain_id=NULL,branch_name=NULL,dock_id=NULL,process_id=NULL,process_started_utc=NULL,pr_url=NULL,commit_hash=NULL,diff_snapshot=NULL,agent_output=NULL,failure_reason=NULL,reconciled_utc=NULL,reconciled_reason=NULL,started_utc=NULL,completed_utc=NULL,start_from_ref=@source,title=@title,description=@description"
+                    + requestedCaptainClause + ",last_update_utc=@updated WHERE id=@id AND status='Cancelled';", missionId))
                 {
                     Add(command, "@source", receipt.SourceCommit); Add(command, "@title", String.IsNullOrWhiteSpace(permit.RestartTitle) ? target.Title : permit.RestartTitle);
                     Add(command, "@description", String.IsNullOrWhiteSpace(permit.RestartDescription) ? target.Description : permit.RestartDescription);
+                    if (verifiedRequest.UpdateRequestedCaptainId) Add(command, "@requested_captain_id", verifiedRequest.RequestedCaptainId);
                     _Sql.Binder.AddTimestamp(command, "@updated", "missions", "last_update_utc", now);
                     if (await command.ExecuteNonQueryAsync(token).ConfigureAwait(false) != 1)
                         throw new InvalidOperationException("The target stage changed; the permit consumption was rolled back.");

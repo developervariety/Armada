@@ -298,41 +298,19 @@ namespace Armada.Server
                 if (captainRefusal != null) return MissionRestartResult.Refused(mission, "requested_captain_invalid", captainRefusal);
             }
 
-            string? previousRequested = mission.RequestedCaptainId;
-            bool requestedWritten = false;
-            if (options != null && options.RequestedCaptainId != null && MissionRestartService.FindIneligibility(mission, out _) == null)
-            {
-                string? requested = String.IsNullOrWhiteSpace(options.RequestedCaptainId) ? null : options.RequestedCaptainId.Trim();
-                if (!String.Equals(requested, mission.RequestedCaptainId, StringComparison.Ordinal))
-                {
-                    mission.RequestedCaptainId = requested;
-                    await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
-                    requestedWritten = true;
-                }
-            }
+            bool updateRequestedCaptain = options != null && options.RequestedCaptainId != null;
+            string? requestedCaptain = updateRequestedCaptain && !String.IsNullOrWhiteSpace(options!.RequestedCaptainId)
+                ? options.RequestedCaptainId!.Trim()
+                : null;
 
-            MissionRestartResult result;
-            try
-            {
-                result = await RestartMissionCoreAsync(mission, title, description, token).ConfigureAwait(false);
-            }
-            catch
-            {
-                if (requestedWritten) await RestoreRequestedCaptainAsync(mission.Id, previousRequested, token).ConfigureAwait(false);
-                throw;
-            }
-
-            if (!result.Succeeded)
-            {
-                if (requestedWritten) await RestoreRequestedCaptainAsync(mission.Id, previousRequested, token).ConfigureAwait(false);
-                return result;
-            }
+            MissionRestartResult result = await RestartMissionCoreAsync(mission, title, description, updateRequestedCaptain, requestedCaptain, token).ConfigureAwait(false);
+            if (!result.Succeeded) return result;
 
             await ApplyStageTimeRestartAsync(result.Mission, options, token).ConfigureAwait(false);
             return result;
         }
 
-        private async Task<MissionRestartResult> RestartMissionCoreAsync(Mission mission, string? title, string? description, CancellationToken token)
+        private async Task<MissionRestartResult> RestartMissionCoreAsync(Mission mission, string? title, string? description, bool updateRequestedCaptain, string? requestedCaptain, CancellationToken token)
         {
             string? ineligible = MissionRestartService.FindIneligibility(mission, out string? code);
             if (ineligible != null) return MissionRestartResult.Refused(mission, code ?? MissionRestartService.NotRestartableCode, ineligible);
@@ -349,7 +327,7 @@ namespace Armada.Server
             Mission restarted;
             try
             {
-                restarted = await restarter.RestartAsync(mission, title, description, token).ConfigureAwait(false);
+                restarted = await restarter.RestartAsync(mission, title, description, updateRequestedCaptain, requestedCaptain, token).ConfigureAwait(false);
             }
             catch (InvalidOperationException ex) when (ex is not FleetCapacityAdmissionException)
             {
@@ -395,21 +373,6 @@ namespace Armada.Server
             return "Requested captain " + captainId + " is " + finding.Reason + ".";
         }
 
-        private async Task RestoreRequestedCaptainAsync(string missionId, string? previousRequested, CancellationToken token)
-        {
-            try
-            {
-                Mission? current = await _Database.Missions.ReadAsync(missionId, token).ConfigureAwait(false);
-                if (current == null || String.Equals(current.RequestedCaptainId, previousRequested, StringComparison.Ordinal)) return;
-                current.RequestedCaptainId = previousRequested;
-                await _Database.Missions.UpdateAsync(current, token).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (!(ex is OperationCanceledException))
-            {
-                _Logging?.Warn(_Header + "could not restore the requested captain of mission " + missionId + " after a refused restart: " + ex.Message);
-            }
-        }
-
         private async Task ApplyStageTimeRestartAsync(Mission restarted, MissionRestartOptions? options, CancellationToken token)
         {
             try
@@ -451,29 +414,17 @@ namespace Armada.Server
         {
             if (mission == null) throw new ArgumentNullException(nameof(mission));
             if (git == null) return MissionRestartResult.Refused(mission, "administrative_restart_unavailable", "A source verifier is required.");
-            if (options != null && options.RequestedCaptainId != null)
-            {
-                string? captainRefusal = await ValidateRequestedCaptainAsync(mission, options.RequestedCaptainId, token).ConfigureAwait(false);
-                if (captainRefusal != null) return MissionRestartResult.Refused(mission, "requested_captain_invalid", captainRefusal);
-            }
 
-            string? previousRequested = mission.RequestedCaptainId;
-            bool requestedWritten = false;
-            if (options != null && options.RequestedCaptainId != null)
-            {
-                string? requested = String.IsNullOrWhiteSpace(options.RequestedCaptainId) ? null : options.RequestedCaptainId.Trim();
-                if (!String.Equals(requested, mission.RequestedCaptainId, StringComparison.Ordinal))
-                {
-                    mission.RequestedCaptainId = requested;
-                    await _Database.Missions.UpdateAsync(mission, token).ConfigureAwait(false);
-                    requestedWritten = true;
-                }
-            }
+            bool updateRequestedCaptain = options != null && options.RequestedCaptainId != null;
+            string? requestedCaptain = updateRequestedCaptain && !String.IsNullOrWhiteSpace(options!.RequestedCaptainId)
+                ? options.RequestedCaptainId!.Trim()
+                : null;
 
             try
             {
                 AdministrativeVoyageRecoveryService service = new AdministrativeVoyageRecoveryService(_Database, admiral, git, _Settings, Notifier);
-                Mission restarted = await service.ConsumeRestartPermitAsync(caller, mission.Id, permitId, title, description, token).ConfigureAwait(false);
+                Mission restarted = await service.ConsumeRestartPermitAsync(caller, mission.Id, permitId, title, description,
+                    updateRequestedCaptain, requestedCaptain, token).ConfigureAwait(false);
                 await ApplyStageTimeRestartAsync(restarted, options, token).ConfigureAwait(false);
                 await Notifier.EmitAsync("mission.restarted", "Same mission restarted by one-use administrative permit",
                     "mission", restarted.Id, null, restarted.Id, restarted.VesselId, restarted.VoyageId).ConfigureAwait(false);
@@ -481,18 +432,17 @@ namespace Armada.Server
             }
             catch (UnauthorizedAccessException)
             {
-                if (requestedWritten) await RestoreRequestedCaptainAsync(mission.Id, previousRequested, token).ConfigureAwait(false);
                 return MissionRestartResult.Refused(mission, "administrative_restart_forbidden", "Current exact-owner global operator authority is required.");
             }
             catch (InvalidOperationException ex) when (ex is not FleetCapacityAdmissionException)
             {
-                if (requestedWritten) await RestoreRequestedCaptainAsync(mission.Id, previousRequested, token).ConfigureAwait(false);
+                const string captainInvalidPrefix = "requested_captain_invalid:";
+                if (ex.Message.StartsWith(captainInvalidPrefix, StringComparison.Ordinal))
+                {
+                    return MissionRestartResult.Refused(mission, "requested_captain_invalid",
+                        ex.Message.Substring(captainInvalidPrefix.Length).TrimStart());
+                }
                 return MissionRestartResult.Refused(mission, "administrative_restart_refused", ex.Message);
-            }
-            catch
-            {
-                if (requestedWritten) await RestoreRequestedCaptainAsync(mission.Id, previousRequested, token).ConfigureAwait(false);
-                throw;
             }
         }
 

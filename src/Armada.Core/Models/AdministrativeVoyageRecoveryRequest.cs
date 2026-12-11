@@ -21,5 +21,11 @@ namespace Armada.Core.Models
         /// <summary>Server-verified repository facts; clients cannot supply this evidence.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         public string? CapturedSourceEvidence { get; set; }
+        /// <summary>True when permit consumption updates <c>requested_captain_id</c> inside the atomic reset transaction.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool UpdateRequestedCaptainId { get; set; }
+        /// <summary>Requested captain identifier (or null to clear) applied inside the atomic reset transaction.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string? RequestedCaptainId { get; set; }
     }
 }

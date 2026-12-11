@@ -273,10 +273,32 @@ namespace Armada.Core.Services
         /// guidance for the Worker rework stage, and the verifier keeps its brief.</param>
         /// <param name="token">Cancellation token.</param>
         /// <returns>The restarted mission, or the Worker rework stage for a blocked verifier.</returns>
-        public async Task<Mission> RestartAsync(
+        public Task<Mission> RestartAsync(
             Mission mission,
             string? title = null,
             string? description = null,
+            CancellationToken token = default)
+        {
+            return RestartAsync(mission, title, description, false, null, token);
+        }
+
+        /// <summary>
+        /// Restart one mission and optionally update its requested captain inside the same checked mission status write,
+        /// after eligibility, voyage-reopen and fleet-capacity checks pass.
+        /// </summary>
+        /// <param name="mission">Mission to restart.</param>
+        /// <param name="title">Optional new title; blank keeps the current one.</param>
+        /// <param name="description">Optional new description; blank keeps the current one.</param>
+        /// <param name="updateRequestedCaptainId">True to set or clear <see cref="Mission.RequestedCaptainId"/> in the restart write.</param>
+        /// <param name="requestedCaptainId">Requested captain identifier, or null to clear.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>The restarted mission, or the Worker rework stage for a blocked verifier.</returns>
+        public async Task<Mission> RestartAsync(
+            Mission mission,
+            string? title,
+            string? description,
+            bool updateRequestedCaptainId,
+            string? requestedCaptainId,
             CancellationToken token = default)
         {
             if (mission == null) throw new ArgumentNullException(nameof(mission));
@@ -330,6 +352,8 @@ namespace Armada.Core.Services
                 mission.StartedUtc = null;
                 mission.CompletedUtc = null;
                 mission.LastUpdateUtc = DateTime.UtcNow;
+                if (updateRequestedCaptainId)
+                    mission.RequestedCaptainId = String.IsNullOrWhiteSpace(requestedCaptainId) ? null : requestedCaptainId.Trim();
                 if (reopen != null && voyage != null) await ApplyReopenAsync(mission, voyage, vessel, reopen, token).ConfigureAwait(false);
                 Mission? rework = null;
                 if (reworkSource != null)

@@ -293,6 +293,93 @@ namespace Armada.Test.Unit.Suites.Routes
                     }
                 }
             }).ConfigureAwait(false);
+
+            await RunTest("Historical permit restart applies RequestedCaptainId and StageBudgetMinutes atomically and refuses unauthorized or invalid calls with zero writes", async () =>
+            {
+                using (SurfaceParityHarness harness = await SurfaceParityHarness.StartAsync().ConfigureAwait(false))
+                {
+                    HistoricalFixture fixture = await SeedHistoricalPermitAsync(harness, reviewContinuation: false).ConfigureAwait(false);
+                    Mission worker = fixture.Base.Stages.Single(m => m.Id == fixture.Disposition.MissionId);
+                    AdministrativeVoyageRecoveryPlan signed = await HistoricalPreviewAsync(harness, fixture).ConfigureAwait(false);
+                    fixture.Disposition.GraphFingerprint = signed.Fingerprint;
+                    SurfaceReply issuedReply = await harness.RestAsync(HttpMethod.Post,
+                        "/api/v1/voyages/" + fixture.Base.Voyage.Id + "/administrative-completion-correction",
+                        new
+                        {
+                            dryRun = false,
+                            sourceCommit = fixture.Base.Source,
+                            historicalWork = fixture.Disposition,
+                            expectedFingerprint = signed.Fingerprint,
+                            restartDescription = "Continue the preserved source; retain every role and charge."
+                        }).ConfigureAwait(false);
+                    AssertEqual(200, issuedReply.Status, issuedReply.Body);
+                    AdministrativeVoyageRecoveryPlan issued = JsonSerializer.Deserialize<AdministrativeVoyageRecoveryPlan>(issuedReply.Body, ReplayReplyJson)!;
+                    AssertNotNull(issued.RestartPermitId);
+
+                    Captain eligibleCaptain = await harness.Driver.Captains.CreateAsync(new Captain("cpt-permit-eligible")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        State = CaptainStateEnum.Idle,
+                        AllowedPersonas = JsonSerializer.Serialize(new[] { worker.Persona })
+                    }).ConfigureAwait(false);
+                    Captain benchedCaptain = await harness.Driver.Captains.CreateAsync(new Captain("cpt-permit-benched")
+                    {
+                        TenantId = Constants.DefaultTenantId,
+                        State = CaptainStateEnum.Benched,
+                        AllowedPersonas = JsonSerializer.Serialize(new[] { worker.Persona })
+                    }).ConfigureAwait(false);
+
+                    Mission beforeRefusals = (await harness.Driver.Missions.ReadAsync(worker.Id).ConfigureAwait(false))!;
+                    string[] beforeSnapshot = (await harness.Driver.Missions.EnumerateByVoyageAsync(fixture.Base.Voyage.Id).ConfigureAwait(false))
+                        .OrderBy(m => m.Id, StringComparer.Ordinal).Select(m => JsonSerializer.Serialize(m)).ToArray();
+
+                    // 1. Unauthorized mission-scoped token passing permit + requestedCaptainId must not mutate the mission row.
+                    string scopedToken = harness.CreateMissionToken(Constants.DefaultTenantId, Constants.DefaultUserId, worker.Id);
+                    SurfaceReply unauthorized = await harness.RestAsync(HttpMethod.Post, "/api/v1/missions/" + worker.Id + "/restart",
+                        new { administrativeRestartPermitId = issued.RestartPermitId, requestedCaptainId = eligibleCaptain.Id }, scopedToken).ConfigureAwait(false);
+                    AssertTrue(unauthorized.Status == 403 || unauthorized.Status == 409, "unauthorized scoped token refused: " + unauthorized.Body);
+
+                    // 2. Bogus permit + requestedCaptainId must not mutate the mission row.
+                    SurfaceReply bogusPermit = await harness.RestAsync(HttpMethod.Post, "/api/v1/missions/" + worker.Id + "/restart",
+                        new { administrativeRestartPermitId = "evt_missing_permit", requestedCaptainId = eligibleCaptain.Id }).ConfigureAwait(false);
+                    AssertEqual(409, bogusPermit.Status, bogusPermit.Body);
+
+                    // 3. Ordinary restart + requestedCaptainId on this cancelled mission with pending permit must refuse without bumping last_update_utc.
+                    SurfaceReply ordinaryRefused = await harness.RestAsync(HttpMethod.Post, "/api/v1/missions/" + worker.Id + "/restart",
+                        new { requestedCaptainId = eligibleCaptain.Id }).ConfigureAwait(false);
+                    AssertEqual(409, ordinaryRefused.Status, ordinaryRefused.Body);
+
+                    // 4. Benched captain fails eligibility inside the locked scope without mutating the mission row.
+                    SurfaceReply ineligibleCaptainReply = await harness.RestAsync(HttpMethod.Post, "/api/v1/missions/" + worker.Id + "/restart",
+                        new { administrativeRestartPermitId = issued.RestartPermitId, requestedCaptainId = benchedCaptain.Id }).ConfigureAwait(false);
+                    AssertEqual(409, ineligibleCaptainReply.Status, ineligibleCaptainReply.Body);
+
+                    Mission afterRefusals = (await harness.Driver.Missions.ReadAsync(worker.Id).ConfigureAwait(false))!;
+                    AssertEqual(beforeRefusals.LastUpdateUtc, afterRefusals.LastUpdateUtc, "refused calls must never bump last_update_utc");
+                    AssertEqual(beforeRefusals.RequestedCaptainId, afterRefusals.RequestedCaptainId);
+                    AssertEqual(MissionStatusEnum.Cancelled, afterRefusals.Status);
+                    string[] afterSnapshot = (await harness.Driver.Missions.EnumerateByVoyageAsync(fixture.Base.Voyage.Id).ConfigureAwait(false))
+                        .OrderBy(m => m.Id, StringComparer.Ordinal).Select(m => JsonSerializer.Serialize(m)).ToArray();
+                    AssertTrue(beforeSnapshot.SequenceEqual(afterSnapshot), "all refused restarts leave every mission row byte-identical");
+
+                    // 5. Exact-owner operator consuming the exact same permit with requestedCaptainId + stageBudgetMinutes succeeds atomically.
+                    SurfaceReply consumed = await harness.RestAsync(HttpMethod.Post, "/api/v1/missions/" + worker.Id + "/restart",
+                        new
+                        {
+                            administrativeRestartPermitId = issued.RestartPermitId,
+                            requestedCaptainId = eligibleCaptain.Id,
+                            stageBudgetMinutes = 45
+                        }).ConfigureAwait(false);
+                    AssertEqual(200, consumed.Status, consumed.Body);
+
+                    Mission resumed = (await harness.Driver.Missions.ReadAsync(worker.Id).ConfigureAwait(false))!;
+                    AssertEqual(MissionStatusEnum.Pending, resumed.Status);
+                    AssertEqual(eligibleCaptain.Id, resumed.RequestedCaptainId, "requestedCaptainId applies inside the atomic permit transaction");
+                    AssertEqual(0L, resumed.StageRunMs);
+                    List<ArmadaEvent> missionEvents = await harness.Driver.Events.EnumerateByMissionAsync(worker.Id, 50).ConfigureAwait(false);
+                    AssertEqual(45, StageTimeBudgetService.LatestRestartBudget(missionEvents));
+                }
+            }).ConfigureAwait(false);
         }
 
         private sealed class PermitErrorReply

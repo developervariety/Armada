@@ -134,6 +134,7 @@ namespace Armada.Core.Services
                 return false;
             }
 
+            string? previousCaptainId = mission.CaptainId;
             string note = BuildConflictReworkNote(entry.TargetBranch, conflictedFiles);
             mission.Description = String.IsNullOrEmpty(mission.Description)
                 ? note
@@ -192,7 +193,7 @@ namespace Armada.Core.Services
                 EventOwnerScope.ApplyFromMission(evt, mission);
                 evt.EntityType = "mission";
                 evt.EntityId = mission.Id;
-                evt.CaptainId = mission.CaptainId;
+                evt.CaptainId = previousCaptainId;
                 evt.MissionId = mission.Id;
                 evt.VesselId = mission.VesselId;
                 evt.VoyageId = mission.VoyageId;

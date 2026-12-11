@@ -338,6 +338,7 @@ namespace Armada.Core.Services
             await ResetStageRunAsync(current, token).ConfigureAwait(false);
             _StageRunTracks.TryRemove(current.Id, out _);
             StageTimeObservations.ClearOverBudget(current.Id);
+            (_Missions as MissionService)?.ReleaseSliceReservation(current.Id);
             await _Captains.ReleaseAsync(captain, token).ConfigureAwait(false);
 
             if (!String.IsNullOrEmpty(overBudgetMessage))
@@ -410,6 +411,7 @@ namespace Armada.Core.Services
 
             StageTimeObservations.ClearOverBudget(current.Id);
             _StageRunTracks.TryRemove(current.Id, out _);
+            (_Missions as MissionService)?.ReleaseSliceReservation(current.Id);
 
             if (!String.IsNullOrEmpty(overBudgetMessage))
             {
