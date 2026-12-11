@@ -3422,6 +3422,20 @@ namespace Armada.Test.Unit.Suites.Services
 
                     try
                     {
+                        string probePath = OperatingSystem.IsWindows()
+                            ? Path.Combine(worktreePath, "fake-claude-probe.cmd")
+                            : Path.Combine(worktreePath, "fake-claude-probe.sh");
+                        if (OperatingSystem.IsWindows())
+                        {
+                            File.WriteAllText(probePath, "@echo {\"loggedIn\":true}\r\n@exit /b 0\r\n");
+                        }
+                        else
+                        {
+                            File.WriteAllText(probePath, "#!/bin/sh\necho '{\"loggedIn\":true}'\nexit 0\n");
+                            File.SetUnixFileMode(probePath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                        }
+                        UsageRoutingService.For(settings).LoginProbeExecutable = _ => probePath;
+
                         Mission mission1 = new Mission("Stale exit mission 1")
                         {
                             Persona = "Worker",
